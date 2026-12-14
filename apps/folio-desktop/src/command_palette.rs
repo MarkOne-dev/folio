@@ -1,0 +1,57 @@
+//! Minimalist command palette identifiers and filtering helpers.
+
+use folio_i18n::MessageKey;
+use folio_i18n::locales::keys;
+
+/// Actions exposed through Folio's command palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteCommand {
+    OpenFolder,
+    SaveDocument,
+    ToggleSidebar,
+    TogglePreview,
+    ToggleDiagnostics,
+    ToggleTheme,
+    SwitchLocale,
+}
+
+impl PaletteCommand {
+    /// All available commands in display order.
+    pub const ALL: &'static [Self] = &[
+        Self::OpenFolder,
+        Self::SaveDocument,
+        Self::ToggleSidebar,
+        Self::TogglePreview,
+        Self::ToggleDiagnostics,
+        Self::ToggleTheme,
+        Self::SwitchLocale,
+    ];
+
+    /// Stable identifier used to build `ElementId`s.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::OpenFolder => "cmd:open-folder",
+            Self::SaveDocument => "cmd:save-document",
+            Self::ToggleSidebar => "cmd:toggle-sidebar",
+            Self::TogglePreview => "cmd:toggle-preview",
+            Self::ToggleDiagnostics => "cmd:toggle-diagnostics",
+            Self::ToggleTheme => "cmd:toggle-theme",
+            Self::SwitchLocale => "cmd:switch-locale",
+        }
+    }
+
+    /// Semantic localization key for this command's display label.
+    #[must_use]
+    pub const fn label_key(self) -> MessageKey {
+        match self {
+            Self::OpenFolder => keys::SHELL_ACTION_OPEN_FOLDER,
+            Self::SaveDocument => keys::EDITOR_ACTION_SAVE,
+            Self::ToggleSidebar => keys::SHELL_ACTION_TOGGLE_SIDEBAR,
+            Self::TogglePreview => keys::PREVIEW_ACTION_TOGGLE,
+            Self::ToggleDiagnostics => keys::DIAGNOSTICS_ACTION_TOGGLE,
+            Self::ToggleTheme => keys::SHELL_ACTION_TOGGLE_THEME,
+            Self::SwitchLocale => keys::SHELL_ACTION_SWITCH_LOCALE,
+        }
+    }
+}
