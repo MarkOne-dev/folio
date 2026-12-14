@@ -115,20 +115,18 @@ impl DocumentBuffer {
             });
         }
 
-        let Some(start_char) = self.rope.try_byte_to_char(start_byte).ok() else {
-            return Err(WorkspaceError::InvalidByteRange {
+        let start_char =
+            exact_char_offset(&self.rope, start_byte).ok_or(WorkspaceError::InvalidByteRange {
                 start: start_byte,
                 end: end_byte,
                 len,
-            });
-        };
-        let Some(end_char) = self.rope.try_byte_to_char(end_byte).ok() else {
-            return Err(WorkspaceError::InvalidByteRange {
+            })?;
+        let end_char =
+            exact_char_offset(&self.rope, end_byte).ok_or(WorkspaceError::InvalidByteRange {
                 start: start_byte,
                 end: end_byte,
                 len,
-            });
-        };
+            })?;
 
         if start_byte == end_byte && replacement.is_empty() {
             return Ok(());
@@ -166,4 +164,10 @@ impl DocumentBuffer {
             self.rope.to_string(),
         )
     }
+}
+
+/// Converts a byte offset to a char index only if it lands on a UTF-8 char boundary.
+fn exact_char_offset(rope: &Rope, byte_offset: usize) -> Option<usize> {
+    let char_idx = rope.try_byte_to_char(byte_offset).ok()?;
+    (rope.try_char_to_byte(char_idx).ok()? == byte_offset).then_some(char_idx)
 }
