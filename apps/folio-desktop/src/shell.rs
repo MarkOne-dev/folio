@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use folio_analyzer::default_analyzer;
+use folio_config::{FolioConfig, LocalePreference, ThemePreference};
 use folio_core::{Diagnostic, DocumentFormat, DocumentId, WorkspaceFileResolver};
 use folio_engine_typst::TypstEngine;
 use folio_i18n::locales::{self, keys};
@@ -37,6 +38,7 @@ use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::git_panel::{ActiveDiff, status_letter};
 use crate::preview::{PreviewContent, render_preview_pane};
+use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
 
 /// Active view shown inside the left sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,9 @@ pub struct FolioShell {
     preview_open: bool,
     diagnostics_open: bool,
     palette_open: bool,
+    settings_open: bool,
+    settings_category: SettingsCategory,
+    config: FolioConfig,
     palette_input: Entity<InputState>,
     palette_query: String,
     locale: UiLocale,
@@ -111,10 +116,19 @@ pub struct FolioShell {
 }
 
 impl FolioShell {
-    /// Creates a new shell initialized in English with explorer and live preview panes open.
+    /// Creates a new shell initialized from persisted user configuration.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let locale = UiLocale::English;
-        let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(true));
+        let config = FolioConfig::load_global().unwrap_or_default();
+        let locale = match config.general.locale {
+            LocalePreference::En => UiLocale::English,
+            LocalePreference::Es => UiLocale::Spanish,
+        };
+        let theme_mode = match config.general.theme {
+            ThemePreference::Light => ThemeMode::Light,
+            ThemePreference::Dark => ThemeMode::Dark,
+        };
+        Theme::change(theme_mode, Some(window), cx);
+        let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(config.editor.soft_wrap));
         let editor_sub = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && !this.syncing_editor {
                 this.on_editor_changed(editor.read(cx).value().as_ref(), cx);
@@ -174,9 +188,12 @@ impl FolioShell {
         Self {
             sidebar_open: true,
             sidebar_mode: SidebarMode::Explorer,
-            preview_open: true,
+            preview_open: config.preview.open_by_default,
             diagnostics_open: false,
             palette_open: false,
+            settings_open: false,
+            settings_category: SettingsCategory::General,
+            config,
             palette_input,
             palette_query: String::new(),
             locale,
@@ -291,7 +308,9 @@ impl FolioShell {
         {
             buffer.set_text(text);
             self.status_error = None;
-            self.refresh_preview_for_active();
+            if self.config.preview.auto_compile {
+                self.refresh_preview_for_active();
+            }
             cx.notify();
         }
     }
@@ -452,25 +471,48 @@ impl FolioShell {
             PaletteCommand::TogglePreview => self.toggle_preview(&dummy, window, cx),
             PaletteCommand::ToggleDiagnostics => self.toggle_diagnostics(&dummy, window, cx),
             PaletteCommand::ToggleGitView => self.toggle_git_view(&dummy, window, cx),
+            PaletteCommand::OpenSettings => self.toggle_settings(&dummy, window, cx),
             PaletteCommand::ToggleTheme => self.toggle_theme(&dummy, window, cx),
             PaletteCommand::SwitchLocale => self.toggle_locale(&dummy, window, cx),
         }
     }
 
-    fn toggle_locale(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.locale = self.locale.toggle();
-        self.active_catalog = self.locale.catalog();
+    fn persist_config(&self) {
+        let _ = self.config.save_global();
+    }
+
+    fn toggle_settings(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if self.settings_open {
+            self.active_diff = None;
+        }
         cx.notify();
     }
 
-    // Required signature for `Context::listener`.
-    #[expect(clippy::unused_self)]
-    fn toggle_theme(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let next = if cx.theme().mode.is_dark() {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
+    fn close_settings(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        cx.notify();
+    }
+
+    fn toggle_locale(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.locale = self.locale.toggle();
+        self.active_catalog = self.locale.catalog();
+        self.config.general.locale = match self.locale {
+            UiLocale::English => LocalePreference::En,
+            UiLocale::Spanish => LocalePreference::Es,
         };
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn toggle_theme(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (next, pref) = if cx.theme().mode.is_dark() {
+            (ThemeMode::Light, ThemePreference::Light)
+        } else {
+            (ThemeMode::Dark, ThemePreference::Dark)
+        };
+        self.config.general.theme = pref;
+        self.persist_config();
         Theme::change(next, Some(window), cx);
         cx.notify();
     }
@@ -571,6 +613,7 @@ impl FolioShell {
         let text = buffer.text();
         let format = buffer.format().clone();
         self.active_diff = None;
+        self.settings_open = false;
         self.active_doc = Some(doc_id);
         self.status_error = None;
 
@@ -997,43 +1040,64 @@ impl FolioShell {
             cx.theme().muted_foreground
         };
 
+        let settings_color = if self.settings_open {
+            cx.theme().foreground
+        } else {
+            cx.theme().muted_foreground
+        };
+        let settings_tooltip = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
+
         div()
             .w(px(38.0))
             .h_full()
             .v_flex()
             .items_center()
+            .justify_between()
             .py_2()
-            .gap_1()
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().border)
             .child(
-                Button::new("dock-rail-explorer")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(LucideIcon::FolderTree).text_color(explorer_color))
-                    .tooltip(explorer_tooltip)
-                    .on_click(cx.listener(Self::show_explorer)),
-            )
-            .child(
                 div()
                     .v_flex()
                     .items_center()
+                    .gap_1()
                     .child(
-                        Button::new("dock-rail-git")
+                        Button::new("dock-rail-explorer")
                             .ghost()
                             .small()
-                            .icon(Icon::new(LucideIcon::GitBranch).text_color(git_color))
-                            .tooltip(git_tooltip)
-                            .on_click(cx.listener(Self::toggle_git_view)),
+                            .icon(Icon::new(LucideIcon::FolderTree).text_color(explorer_color))
+                            .tooltip(explorer_tooltip)
+                            .on_click(cx.listener(Self::show_explorer)),
                     )
-                    .children((changes > 0).then(|| {
+                    .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().primary)
-                            .child(changes.to_string())
-                    })),
+                            .v_flex()
+                            .items_center()
+                            .child(
+                                Button::new("dock-rail-git")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(LucideIcon::GitBranch).text_color(git_color))
+                                    .tooltip(git_tooltip)
+                                    .on_click(cx.listener(Self::toggle_git_view)),
+                            )
+                            .children((changes > 0).then(|| {
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().primary)
+                                    .child(changes.to_string())
+                            })),
+                    ),
+            )
+            .child(
+                Button::new("dock-rail-settings")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(LucideIcon::Settings).text_color(settings_color))
+                    .tooltip(settings_tooltip)
+                    .on_click(cx.listener(Self::toggle_settings)),
             )
     }
 
@@ -1108,14 +1172,20 @@ impl FolioShell {
             cx.theme().muted_foreground
         };
         let indent = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0 + 18.0);
-        let git_badge = self.git_status_for_path(&relative_path).map(|st| {
-            let color = match st {
-                FileStatus::Added | FileStatus::Untracked => cx.theme().success,
-                FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
-                FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
-            };
-            (status_letter(st), color)
-        });
+        let git_badge = self
+            .config
+            .git
+            .show_tree_badges
+            .then(|| self.git_status_for_path(&relative_path))
+            .flatten()
+            .map(|st| {
+                let color = match st {
+                    FileStatus::Added | FileStatus::Untracked => cx.theme().success,
+                    FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
+                    FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
+                };
+                (status_letter(st), color)
+            });
         let element_id = ElementId::Name(format!("tree-file:{id}").into());
 
         div()
@@ -1405,7 +1475,248 @@ impl FolioShell {
             .child(div().flex_1().min_h_0().w_full().child(body))
     }
 
+    // Flat declarative dispatch over the five settings categories.
+    #[expect(clippy::too_many_lines)]
+    fn render_settings_body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        match self.settings_category {
+            SettingsCategory::General => {
+                let theme_label = if cx.theme().mode.is_dark() {
+                    self.t(&LocalizedMessage::new(keys::SHELL_THEME_DARK))
+                } else {
+                    self.t(&LocalizedMessage::new(keys::SHELL_THEME_LIGHT))
+                };
+                div()
+                    .v_flex()
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)),
+                        Button::new("settings-locale-btn")
+                            .ghost()
+                            .small()
+                            .label(self.locale.short_code())
+                            .on_click(cx.listener(Self::toggle_locale)),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME)),
+                        Button::new("settings-theme-btn")
+                            .ghost()
+                            .small()
+                            .label(theme_label)
+                            .on_click(cx.listener(Self::toggle_theme)),
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            SettingsCategory::Editor => div()
+                .v_flex()
+                .child(render_toggle_row(
+                    "settings-soft-wrap",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
+                    self.config.editor.soft_wrap,
+                    cx.listener(|this, checked: &bool, window, cx| {
+                        this.config.editor.soft_wrap = *checked;
+                        this.editor.update(cx, |state, cx| {
+                            state.set_soft_wrap(*checked, window, cx);
+                        });
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-auto-save",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
+                    self.config.editor.auto_save,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.editor.auto_save = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .into_any_element(),
+            SettingsCategory::Preview => div()
+                .v_flex()
+                .child(render_toggle_row(
+                    "settings-preview-default",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
+                    self.config.preview.open_by_default,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.preview.open_by_default = *checked;
+                        this.preview_open = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-preview-autocompile",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
+                    self.config.preview.auto_compile,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.preview.auto_compile = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .into_any_element(),
+            SettingsCategory::Analyzer => div()
+                .v_flex()
+                .child(render_toggle_row(
+                    "settings-rule-broken-link",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_ANALYZER_BROKEN_LINK)),
+                    self.config.analyzer.broken_link_rule,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.analyzer.broken_link_rule = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-rule-missing-asset",
+                    self.t(&LocalizedMessage::new(
+                        keys::SETTINGS_ANALYZER_MISSING_ASSET,
+                    )),
+                    self.config.analyzer.missing_asset_rule,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.analyzer.missing_asset_rule = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .into_any_element(),
+            SettingsCategory::Git => div()
+                .v_flex()
+                .child(render_toggle_row(
+                    "settings-git-tree-badges",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
+                    self.config.git.show_tree_badges,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.show_tree_badges = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-git-auto-refresh",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
+                    self.config.git.auto_refresh_on_save,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.auto_refresh_on_save = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .into_any_element(),
+        }
+    }
+
+    fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
+        let mut categories = div().v_flex().w(px(180.0)).gap_1().pr_4();
+        for cat in SettingsCategory::ALL {
+            let active = self.settings_category == *cat;
+            let bg = if active {
+                cx.theme().secondary
+            } else {
+                cx.theme().background
+            };
+            let fg = if active {
+                cx.theme().foreground
+            } else {
+                cx.theme().muted_foreground
+            };
+            let label = self.t(&LocalizedMessage::new(cat.label_key()));
+            let selected = *cat;
+            categories = categories.child(
+                div()
+                    .id(ElementId::Name(cat.id().into()))
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .bg(bg)
+                    .text_sm()
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings_category = selected;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let heading = self.t(&LocalizedMessage::new(self.settings_category.label_key()));
+        let body = self.render_settings_body(cx);
+
+        div()
+            .size_full()
+            .v_flex()
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(40.0))
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(title),
+                    )
+                    .child(
+                        Button::new("settings-close-button")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(Self::close_settings)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .h_flex()
+                    .px_6()
+                    .py_6()
+                    .gap_6()
+                    .child(categories)
+                    .child(
+                        div()
+                            .flex_1()
+                            .max_w(px(640.0))
+                            .v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(heading),
+                            )
+                            .child(body),
+                    ),
+            )
+    }
+
     fn render_editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.settings_open {
+            return self.render_settings_view(cx).into_any_element();
+        }
         if let Some(active_diff) = self.active_diff.clone() {
             return self.render_diff_pane(&active_diff, cx).into_any_element();
         }

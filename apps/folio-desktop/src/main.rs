@@ -5,6 +5,7 @@ mod diagnostics_panel;
 mod file_tree;
 mod git_panel;
 mod preview;
+mod settings_view;
 mod shell;
 
 use gpui_kit::{AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};

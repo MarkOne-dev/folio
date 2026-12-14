@@ -12,6 +12,7 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 folio-analyzer.workspace = true
+folio-config.workspace = true
 folio-core.workspace = true
 folio-engine-typst.workspace = true
 folio-i18n.workspace = true
