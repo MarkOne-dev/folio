@@ -1,5 +1,6 @@
 //! Folio desktop application entry point.
 
+mod preview;
 mod shell;
 
 use gpui_kit::{AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};

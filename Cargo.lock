@@ -2107,11 +2107,15 @@ dependencies = [
 name = "folio-desktop"
 version = "0.1.0"
 dependencies = [
+ "folio-analyzer",
  "folio-core",
+ "folio-engine-typst",
  "folio-i18n",
+ "folio-runtime",
  "folio-vcs",
  "folio-workspace",
  "gpui-kit",
+ "tokio",
 ]
 
 [[package]]
