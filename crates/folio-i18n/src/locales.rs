@@ -64,6 +64,16 @@ pub mod keys {
         MessageKey::from_static("editor.select_file_hint");
     /// Error label when saving a document fails (`reason`).
     pub const EDITOR_SAVE_FAILED: MessageKey = MessageKey::from_static("editor.save_failed");
+    /// Header title for the live preview pane.
+    pub const PREVIEW_TITLE: MessageKey = MessageKey::from_static("preview.title");
+    /// Tooltip for toggling the live preview pane.
+    pub const PREVIEW_ACTION_TOGGLE: MessageKey = MessageKey::from_static("preview.action.toggle");
+    /// Placeholder shown while the active document compiles.
+    pub const PREVIEW_COMPILING: MessageKey = MessageKey::from_static("preview.compiling");
+    /// Placeholder shown when no preview pages have been rendered yet.
+    pub const PREVIEW_EMPTY: MessageKey = MessageKey::from_static("preview.empty");
+    /// Message shown when no preview engine supports the active format.
+    pub const PREVIEW_UNSUPPORTED: MessageKey = MessageKey::from_static("preview.unsupported");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -113,6 +123,14 @@ pub fn english() -> InMemoryCatalog {
             "Choose a file from the Explorer sidebar to open it here.",
         )
         .with_message(keys::EDITOR_SAVE_FAILED, "Could not save file: {reason}")
+        .with_message(keys::PREVIEW_TITLE, "Preview")
+        .with_message(keys::PREVIEW_ACTION_TOGGLE, "Toggle preview")
+        .with_message(keys::PREVIEW_COMPILING, "Compiling…")
+        .with_message(keys::PREVIEW_EMPTY, "No preview available")
+        .with_message(
+            keys::PREVIEW_UNSUPPORTED,
+            "Preview is not available for this format yet.",
+        )
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -173,5 +191,16 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(
             keys::EDITOR_SAVE_FAILED,
             "No se pudo guardar el archivo: {reason}",
+        )
+        .with_message(keys::PREVIEW_TITLE, "Vista previa")
+        .with_message(
+            keys::PREVIEW_ACTION_TOGGLE,
+            "Mostrar u ocultar vista previa",
+        )
+        .with_message(keys::PREVIEW_COMPILING, "Compilando…")
+        .with_message(keys::PREVIEW_EMPTY, "Sin vista previa disponible")
+        .with_message(
+            keys::PREVIEW_UNSUPPORTED,
+            "La vista previa aún no está disponible para este formato.",
         )
 }
