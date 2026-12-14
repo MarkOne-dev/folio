@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{
-    CommitDetail, CommitSummary, FileDiff, FileStatus, FileStatusEntry, RepoStatus, VcsError,
-    VcsProvider,
+    BranchInfo, CommitDetail, CommitSummary, FileDiff, FileStatus, FileStatusEntry, RepoStatus,
+    VcsError, VcsProvider,
 };
 
 /// [`VcsProvider`] implementation backed by the system `git` executable.
@@ -118,6 +118,43 @@ impl VcsProvider for GitCliProvider {
             files_changed,
             patch,
         })
+    }
+
+    fn list_branches(&self, repo_root: &Path) -> Result<Vec<BranchInfo>, VcsError> {
+        let stdout = Self::run_git(
+            repo_root,
+            &[
+                "for-each-ref",
+                "--format=%(HEAD)|%(refname:short)",
+                "refs/heads",
+            ],
+        )?;
+        let mut branches: Vec<BranchInfo> = stdout
+            .lines()
+            .filter_map(|line| {
+                let (head_flag, name) = line.split_once('|')?;
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                Some(BranchInfo {
+                    name: trimmed.to_owned(),
+                    is_current: head_flag.trim() == "*",
+                })
+            })
+            .collect();
+        branches.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(branches)
+    }
+
+    fn checkout_branch(&self, repo_root: &Path, name: &str) -> Result<(), VcsError> {
+        let _ = Self::run_git(repo_root, &["checkout", name])?;
+        Ok(())
+    }
+
+    fn create_branch(&self, repo_root: &Path, name: &str) -> Result<(), VcsError> {
+        let _ = Self::run_git(repo_root, &["checkout", "-b", name])?;
+        Ok(())
     }
 }
 

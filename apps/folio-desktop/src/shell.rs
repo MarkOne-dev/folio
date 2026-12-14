@@ -15,7 +15,8 @@ use folio_runtime::{
     spawn_runtime,
 };
 use folio_vcs::{
-    CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider, layout_graph,
+    BranchInfo, CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider,
+    layout_graph,
 };
 use folio_workspace::Workspace;
 use gpui_kit::assets::IconName as LucideIcon;
@@ -91,6 +92,10 @@ pub struct FolioShell {
     diagnostics_open: bool,
     palette_open: bool,
     settings_open: bool,
+    branch_switcher_open: bool,
+    branch_input: Entity<InputState>,
+    branch_query: String,
+    branches: Vec<BranchInfo>,
     settings_category: SettingsCategory,
     config: FolioConfig,
     palette_input: Entity<InputState>,
@@ -120,10 +125,13 @@ pub struct FolioShell {
     runtime_handle: FolioRuntimeHandle,
     _editor_sub: Subscription,
     _palette_sub: Subscription,
+    _branch_sub: Subscription,
 }
 
 impl FolioShell {
     /// Creates a new shell initialized from persisted user configuration.
+    // Initializes all retained entities, subscriptions, and the background Tokio bridge.
+    #[expect(clippy::too_many_lines)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config = FolioConfig::load_global().unwrap_or_default();
         let locale = match config.general.locale {
@@ -150,6 +158,13 @@ impl FolioShell {
         });
         let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx));
         let commit_input = cx.new(|cx| InputState::new(window, cx));
+        let branch_input = cx.new(|cx| InputState::new(window, cx));
+        let branch_sub = cx.subscribe(&branch_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.branch_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
 
         let tokio_runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -199,6 +214,10 @@ impl FolioShell {
             diagnostics_open: false,
             palette_open: false,
             settings_open: false,
+            branch_switcher_open: false,
+            branch_input,
+            branch_query: String::new(),
+            branches: Vec::new(),
             settings_category: SettingsCategory::General,
             config,
             palette_input,
@@ -228,6 +247,7 @@ impl FolioShell {
             runtime_handle,
             _editor_sub: editor_sub,
             _palette_sub: palette_sub,
+            _branch_sub: branch_sub,
         }
     }
 
@@ -338,6 +358,74 @@ impl FolioShell {
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.diagnostics_open = !self.diagnostics_open;
         cx.notify();
+    }
+
+    fn open_branch_switcher(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let placeholder = self.t(&LocalizedMessage::new(keys::GIT_BRANCH_PLACEHOLDER));
+        self.branches = GitCliProvider::new()
+            .list_branches(workspace.root())
+            .unwrap_or_default();
+        self.branch_switcher_open = true;
+        self.palette_open = false;
+        self.branch_query.clear();
+        self.branch_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+            state.set_value("", window, cx);
+            state.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_branch_switcher(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.branch_switcher_open = false;
+        self.branch_query.clear();
+        cx.notify();
+    }
+
+    fn on_branch_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key.eq_ignore_ascii_case("escape") {
+            self.branch_switcher_open = false;
+            self.branch_query.clear();
+            cx.notify();
+        }
+    }
+
+    fn switch_to_branch(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        if GitCliProvider::new()
+            .checkout_branch(workspace.root(), name)
+            .is_ok()
+        {
+            self.branch_switcher_open = false;
+            self.branch_query.clear();
+            self.refresh_git_status(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn create_new_branch(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        if GitCliProvider::new()
+            .create_branch(workspace.root(), name)
+            .is_ok()
+        {
+            self.branch_switcher_open = false;
+            self.branch_query.clear();
+            self.refresh_git_status(window, cx);
+            cx.notify();
+        }
     }
 
     fn toggle_git_view(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -511,6 +599,7 @@ impl FolioShell {
             PaletteCommand::TogglePreview => self.toggle_preview(&dummy, window, cx),
             PaletteCommand::ToggleDiagnostics => self.toggle_diagnostics(&dummy, window, cx),
             PaletteCommand::ToggleGitView => self.toggle_git_view(&dummy, window, cx),
+            PaletteCommand::SwitchBranch => self.open_branch_switcher(&dummy, window, cx),
             PaletteCommand::OpenSettings => self.toggle_settings(&dummy, window, cx),
             PaletteCommand::ToggleTheme => self.toggle_theme(&dummy, window, cx),
             PaletteCommand::SwitchLocale => self.toggle_locale(&dummy, window, cx),
@@ -2050,6 +2139,129 @@ impl FolioShell {
             )
     }
 
+    // Declarative overlay combining filter input, create row, and branch list.
+    #[expect(clippy::too_many_lines)]
+    fn render_branch_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.branch_query.trim().to_owned();
+        let query_lower = query.to_lowercase();
+        let empty_label = self.t(&LocalizedMessage::new(keys::GIT_BRANCH_EMPTY));
+
+        let matches: Vec<BranchInfo> = self
+            .branches
+            .iter()
+            .filter(|b| query_lower.is_empty() || b.name.to_lowercase().contains(&query_lower))
+            .cloned()
+            .collect();
+        let exact_exists = self.branches.iter().any(|b| b.name == query);
+
+        let mut list = div().v_flex().gap_1().w_full().py_1();
+        if !query.is_empty() && !exact_exists {
+            let create_name = query.clone();
+            let create_label = self
+                .t(&LocalizedMessage::new(keys::GIT_BRANCH_CREATE).with_arg("name", query.clone()));
+            list = list.child(
+                div()
+                    .id("branch-create-new")
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .text_sm()
+                    .text_color(cx.theme().primary)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .child(Icon::new(IconName::Plus).xsmall())
+                    .child(create_label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.create_new_branch(&create_name, window, cx);
+                    })),
+            );
+        }
+
+        if matches.is_empty() && query.is_empty() {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(empty_label),
+            );
+        } else {
+            for branch in matches {
+                let name = branch.name.clone();
+                let row_id = ElementId::Name(format!("branch-item:{name}").into());
+                list = list.child(
+                    div()
+                        .id(row_id)
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_2()
+                        .rounded(cx.theme().radius)
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(cx.theme().secondary))
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(LucideIcon::GitBranch).xsmall())
+                                .child(SharedString::from(branch.name)),
+                        )
+                        .children(
+                            branch
+                                .is_current
+                                .then(|| Icon::new(IconName::Check).xsmall()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_to_branch(&name, window, cx);
+                        })),
+                );
+            }
+        }
+
+        div()
+            .id("branch-switcher-backdrop")
+            .size_full()
+            .absolute()
+            .top_0()
+            .left_0()
+            .v_flex()
+            .items_center()
+            .pt(px(88.0))
+            .px_4()
+            .bg(cx.theme().background.opacity(0.6))
+            .on_key_down(cx.listener(Self::on_branch_key_down))
+            .on_click(cx.listener(Self::close_branch_switcher))
+            .child(
+                div()
+                    .id("branch-switcher-surface")
+                    .w_full()
+                    .max_w(px(460.0))
+                    .v_flex()
+                    .bg(cx.theme().popover)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius_lg)
+                    .overflow_hidden()
+                    .p_2()
+                    .gap_2()
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(Input::new(&self.branch_input))
+                    .child(list),
+            )
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let branch: SharedString = self.git_branch.as_deref().map_or_else(
             || self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)),
@@ -2092,12 +2304,13 @@ impl FolioShell {
                     .items_center()
                     .gap_4()
                     .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(Icon::new(LucideIcon::GitBranch).xsmall())
-                            .child(branch),
+                        Button::new("status-branch-switcher")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::GitBranch)
+                            .label(branch)
+                            .tooltip(self.t(&LocalizedMessage::new(keys::GIT_BRANCH_SWITCH)))
+                            .on_click(cx.listener(Self::open_branch_switcher)),
                     )
                     .child(state_label),
             )
@@ -2141,6 +2354,9 @@ impl Render for FolioShell {
         let palette = self
             .palette_open
             .then(|| self.render_command_palette(cx).into_any_element());
+        let branch_switcher = self
+            .branch_switcher_open
+            .then(|| self.render_branch_switcher(cx).into_any_element());
         let diagnostics_panel = self.diagnostics_open.then(|| {
             let source_text = self
                 .workspace
@@ -2186,6 +2402,7 @@ impl Render for FolioShell {
             .children(diagnostics_panel)
             .child(status_bar)
             .children(palette)
+            .children(branch_switcher)
     }
 }
 
