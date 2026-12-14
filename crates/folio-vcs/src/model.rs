@@ -1,0 +1,195 @@
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+/// Errors returned by VCS providers.
+#[derive(Debug, Error)]
+pub enum VcsError {
+    /// Directory is not inside a recognized repository.
+    #[error("not a git repository: {0}")]
+    NotARepository(PathBuf),
+
+    /// Requested VCS command exited with a non-zero status.
+    #[error("vcs command failed: {message}")]
+    CommandFailed {
+        /// Diagnostic error text captured from the VCS backend.
+        message: String,
+    },
+
+    /// Underlying I/O or process spawn failure.
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Change state of a file inside a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileStatus {
+    /// Newly added file.
+    Added,
+    /// Modified existing file.
+    Modified,
+    /// Deleted file.
+    Deleted,
+    /// Renamed file.
+    Renamed,
+    /// Untracked file not yet added to version control.
+    Untracked,
+    /// File has unresolved merge conflicts.
+    Conflicted,
+}
+
+/// Status entry for a single workspace-relative path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileStatusEntry {
+    path: PathBuf,
+    staged: Option<FileStatus>,
+    unstaged: Option<FileStatus>,
+}
+
+impl FileStatusEntry {
+    /// Creates a new status entry.
+    #[must_use]
+    pub const fn new(
+        path: PathBuf,
+        staged: Option<FileStatus>,
+        unstaged: Option<FileStatus>,
+    ) -> Self {
+        Self {
+            path,
+            staged,
+            unstaged,
+        }
+    }
+
+    /// Returns the workspace-relative file path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns the staged status, if any.
+    #[must_use]
+    pub const fn staged(&self) -> Option<FileStatus> {
+        self.staged
+    }
+
+    /// Returns the unstaged working-tree status, if any.
+    #[must_use]
+    pub const fn unstaged(&self) -> Option<FileStatus> {
+        self.unstaged
+    }
+}
+
+/// Summary of a repository's current branch and file changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoStatus {
+    branch: Option<String>,
+    entries: Vec<FileStatusEntry>,
+}
+
+impl RepoStatus {
+    /// Creates a repository status snapshot.
+    #[must_use]
+    pub const fn new(branch: Option<String>, entries: Vec<FileStatusEntry>) -> Self {
+        Self { branch, entries }
+    }
+
+    /// Returns the active branch name, or `None` when in detached HEAD state.
+    #[must_use]
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_deref()
+    }
+
+    /// Returns changed and untracked file entries.
+    #[must_use]
+    pub fn entries(&self) -> &[FileStatusEntry] {
+        &self.entries
+    }
+
+    /// Returns `true` when there are no staged, unstaged, or untracked changes.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Unified diff patch for a single file, ready to feed into a UI diff viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiff {
+    path: PathBuf,
+    staged: bool,
+    patch: String,
+}
+
+impl FileDiff {
+    /// Creates a new file diff value.
+    #[must_use]
+    pub const fn new(path: PathBuf, staged: bool, unified_patch: String) -> Self {
+        Self {
+            path,
+            staged,
+            patch: unified_patch,
+        }
+    }
+
+    /// Returns the repository-relative file path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns `true` if this diff reflects staged changes against `HEAD`.
+    #[must_use]
+    pub const fn is_staged(&self) -> bool {
+        self.staged
+    }
+
+    /// Returns the unified diff patch text.
+    #[must_use]
+    pub fn patch(&self) -> &str {
+        &self.patch
+    }
+}
+
+/// Contract for version control backends (Git CLI today, optional `gix` later).
+pub trait VcsProvider: Send + Sync {
+    /// Returns the current branch and changed files for `repo_root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if `repo_root` is not a repository or status fails.
+    fn status(&self, repo_root: &Path) -> Result<RepoStatus, VcsError>;
+
+    /// Returns the unified diff for a single file path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if the diff command fails.
+    fn diff_file(
+        &self,
+        repo_root: &Path,
+        relative_path: &Path,
+        staged: bool,
+    ) -> Result<FileDiff, VcsError>;
+
+    /// Stages a single file for the next commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if staging fails.
+    fn stage_file(&self, repo_root: &Path, relative_path: &Path) -> Result<(), VcsError>;
+
+    /// Unstages a single file without discarding working-tree changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if unstaging fails.
+    fn unstage_file(&self, repo_root: &Path, relative_path: &Path) -> Result<(), VcsError>;
+
+    /// Commits currently staged changes with the provided message, returning the commit hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if committing fails.
+    fn commit(&self, repo_root: &Path, message: &str) -> Result<String, VcsError>;
+}
