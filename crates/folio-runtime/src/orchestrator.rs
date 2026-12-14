@@ -123,6 +123,17 @@ impl FolioRuntimeHandle {
             .map_err(|_| RuntimeError::ChannelClosed)
     }
 
+    /// Submits a command without awaiting, returning an error if the channel is full or closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::ChannelClosed`] if the background runtime has stopped or is full.
+    pub fn try_send(&self, command: RuntimeCommand) -> Result<(), RuntimeError> {
+        self.commands
+            .try_send(command)
+            .map_err(|_| RuntimeError::ChannelClosed)
+    }
+
     /// Requests graceful shutdown of the background runtime actor.
     pub fn shutdown(&self) {
         self.cancel.cancel();

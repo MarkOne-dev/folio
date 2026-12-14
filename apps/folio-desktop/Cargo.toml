@@ -11,11 +11,15 @@ default = []
 driver = ["gpui-kit/driver"]
 
 [dependencies]
+folio-analyzer.workspace = true
 folio-core.workspace = true
+folio-engine-typst.workspace = true
 folio-i18n.workspace = true
+folio-runtime.workspace = true
 folio-vcs.workspace = true
 folio-workspace.workspace = true
 gpui-kit.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

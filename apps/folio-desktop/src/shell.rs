@@ -1,10 +1,18 @@
-//! Minimalist, theme-aware desktop App Shell with workspace explorer, tabs, and code editor.
+//! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use folio_core::{DocumentFormat, DocumentId};
+use folio_analyzer::default_analyzer;
+use folio_core::{Diagnostic, DocumentFormat, DocumentId, WorkspaceFileResolver};
+use folio_engine_typst::TypstEngine;
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
+use folio_runtime::{
+    EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, SnapshotResolver,
+    spawn_runtime,
+};
 use folio_vcs::{GitCliProvider, VcsProvider};
 use folio_workspace::Workspace;
 use gpui_kit::assets::IconName as LucideIcon;
@@ -21,6 +29,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
+
+use crate::preview::{PreviewContent, render_preview_pane};
 
 /// Active UI language supported by the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +65,7 @@ impl UiLocale {
 /// Top-level desktop workspace shell.
 pub struct FolioShell {
     sidebar_open: bool,
+    preview_open: bool,
     locale: UiLocale,
     english_catalog: InMemoryCatalog,
     active_catalog: InMemoryCatalog,
@@ -64,12 +75,16 @@ pub struct FolioShell {
     active_doc: Option<DocumentId>,
     editor: Entity<EditorState>,
     syncing_editor: bool,
+    preview: PreviewContent,
+    diagnostics: Vec<Diagnostic>,
     status_error: Option<String>,
+    _tokio_runtime: Arc<tokio::runtime::Runtime>,
+    runtime_handle: FolioRuntimeHandle,
     _editor_sub: Subscription,
 }
 
 impl FolioShell {
-    /// Creates a new shell initialized in English with the explorer sidebar open.
+    /// Creates a new shell initialized in English with explorer and live preview panes open.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = UiLocale::English;
         let editor = cx.new(|cx| EditorState::new(window, cx));
@@ -79,8 +94,50 @@ impl FolioShell {
             }
         });
 
+        let tokio_runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap_or_else(|err| panic!("failed to start tokio runtime: {err}")),
+        );
+
+        let engines = EngineRegistry::new().with_engine(TypstEngine::new());
+        let analyzer = Arc::new(default_analyzer());
+        let (runtime_handle, mut event_rx) = {
+            let _guard = tokio_runtime.enter();
+            spawn_runtime(engines, analyzer, 32)
+        };
+
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let (next_event, returned_rx) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let event = event_rx.blocking_recv();
+                        (event, event_rx)
+                    })
+                    .await;
+                event_rx = returned_rx;
+
+                let Some(event) = next_event else {
+                    break;
+                };
+                if this
+                    .update_in(cx, |shell, _, cx| {
+                        shell.apply_runtime_event(event, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         Self {
             sidebar_open: true,
+            preview_open: true,
             locale,
             english_catalog: locales::english(),
             active_catalog: locale.catalog(),
@@ -90,7 +147,11 @@ impl FolioShell {
             active_doc: None,
             editor,
             syncing_editor: false,
+            preview: PreviewContent::Empty,
+            diagnostics: Vec::new(),
             status_error: None,
+            _tokio_runtime: tokio_runtime,
+            runtime_handle,
             _editor_sub: editor_sub,
         }
     }
@@ -102,18 +163,98 @@ impl FolioShell {
             .into()
     }
 
+    fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
+        match event {
+            RuntimeEvent::DocumentCompiled {
+                document_id,
+                compiled,
+                diagnostics,
+                ..
+            } => {
+                if self.active_doc.as_ref() == Some(&document_id) {
+                    self.preview = PreviewContent::from_pages(compiled.pages());
+                    self.diagnostics = diagnostics;
+                    cx.notify();
+                }
+            }
+            RuntimeEvent::UnsupportedFormat { document_id, .. } => {
+                if self.active_doc.as_ref() == Some(&document_id) {
+                    self.preview = PreviewContent::Unsupported;
+                    cx.notify();
+                }
+            }
+            RuntimeEvent::CompileFailed {
+                document_id, error, ..
+            } => {
+                if self.active_doc.as_ref() == Some(&document_id) {
+                    self.status_error = Some(error);
+                    cx.notify();
+                }
+            }
+            RuntimeEvent::DocumentClosed { document_id } => {
+                if self.active_doc.as_ref() == Some(&document_id) {
+                    self.diagnostics.clear();
+                    self.preview = PreviewContent::Empty;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn refresh_preview_for_active(&mut self) {
+        let (Some(workspace), Some(doc_id)) = (&self.workspace, &self.active_doc) else {
+            self.preview = PreviewContent::Empty;
+            self.diagnostics.clear();
+            return;
+        };
+        let Some(snapshot) = workspace.snapshot(doc_id) else {
+            self.preview = PreviewContent::Empty;
+            return;
+        };
+
+        if snapshot.format() == &DocumentFormat::MARKDOWN {
+            self.preview = PreviewContent::Markdown(snapshot.text().to_owned().into());
+            self.diagnostics.clear();
+            return;
+        }
+
+        if snapshot.format() == &DocumentFormat::TYPST {
+            self.preview = PreviewContent::Compiling;
+            let mut files = BTreeMap::<PathBuf, Vec<u8>>::new();
+            for entry in workspace.entries() {
+                if let Ok(bytes) = workspace.read_bytes(entry.relative_path()) {
+                    files.insert(entry.relative_path().to_path_buf(), bytes);
+                }
+            }
+            let resolver: Arc<dyn WorkspaceFileResolver> = Arc::new(SnapshotResolver::new(files));
+            let _ = self.runtime_handle.try_send(RuntimeCommand::Compile {
+                document: snapshot,
+                resolver,
+            });
+            return;
+        }
+
+        self.preview = PreviewContent::Unsupported;
+    }
+
     fn on_editor_changed(&mut self, text: &str, cx: &mut Context<Self>) {
         if let (Some(workspace), Some(active_id)) = (&mut self.workspace, &self.active_doc)
             && let Some(buffer) = workspace.buffer_mut(active_id)
         {
             buffer.set_text(text);
             self.status_error = None;
+            self.refresh_preview_for_active();
             cx.notify();
         }
     }
 
     fn toggle_sidebar(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    fn toggle_preview(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.preview_open = !self.preview_open;
         cx.notify();
     }
 
@@ -170,6 +311,8 @@ impl FolioShell {
             .and_then(|status| status.branch().map(ToOwned::to_owned));
         self.open_tabs.clear();
         self.active_doc = None;
+        self.diagnostics.clear();
+        self.preview = PreviewContent::Empty;
         self.status_error = None;
         self.workspace = Some(workspace);
         self.sidebar_open = true;
@@ -230,6 +373,8 @@ impl FolioShell {
             }
         });
         self.syncing_editor = false;
+
+        self.refresh_preview_for_active();
         cx.notify();
     }
 
@@ -241,6 +386,8 @@ impl FolioShell {
                 self.activate_document(next_id, window, cx);
             } else {
                 self.active_doc = None;
+                self.preview = PreviewContent::Empty;
+                self.diagnostics.clear();
                 self.syncing_editor = true;
                 self.editor.update(cx, |state, cx| {
                     state.set_value("", window, cx);
@@ -292,6 +439,7 @@ impl FolioShell {
             .and_then(|ws| ws.root().file_name())
             .map(|name| name.to_string_lossy().into_owned().into());
         let sidebar_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_SIDEBAR));
+        let preview_tooltip = self.t(&LocalizedMessage::new(keys::PREVIEW_ACTION_TOGGLE));
         let theme_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME));
         let open_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_OPEN_FOLDER));
         let theme_icon = if cx.theme().mode.is_dark() {
@@ -346,6 +494,14 @@ impl FolioShell {
                                 .icon(IconName::FolderOpen)
                                 .tooltip(open_tooltip)
                                 .on_click(cx.listener(Self::prompt_open_folder)),
+                        )
+                        .child(
+                            Button::new("shell-toggle-preview")
+                                .ghost()
+                                .xsmall()
+                                .icon(LucideIcon::PanelRight)
+                                .tooltip(preview_tooltip)
+                                .on_click(cx.listener(Self::toggle_preview)),
                         )
                         .child(
                             Button::new("shell-toggle-locale")
@@ -510,37 +666,7 @@ impl FolioShell {
             )
     }
 
-    fn render_editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.workspace.is_none() {
-            return self.render_empty_canvas(cx).into_any_element();
-        }
-
-        if self.active_doc.is_none() {
-            let title = self.t(&LocalizedMessage::new(keys::EDITOR_NO_FILE_OPEN));
-            let hint = self.t(&LocalizedMessage::new(keys::EDITOR_SELECT_FILE_HINT));
-            return div()
-                .size_full()
-                .v_flex()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .bg(cx.theme().background)
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().foreground)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(hint),
-                )
-                .into_any_element();
-        }
-
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tab_bar = TabBar::new("editor-tabs");
         for doc_id in &self.open_tabs {
             let label = Path::new(doc_id.as_str()).file_name().map_or_else(
@@ -585,36 +711,88 @@ impl FolioShell {
         let is_dirty = self.active_is_dirty();
 
         div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .pr_2()
+            .child(div().flex_1().min_w_0().child(tab_bar))
+            .child(
+                Button::new("editor-save-button")
+                    .ghost()
+                    .xsmall()
+                    .disabled(!is_dirty)
+                    .label(save_label)
+                    .on_click(cx.listener(Self::save_active_document)),
+            )
+    }
+
+    fn render_editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.workspace.is_none() {
+            return self.render_empty_canvas(cx).into_any_element();
+        }
+
+        if self.active_doc.is_none() {
+            let title = self.t(&LocalizedMessage::new(keys::EDITOR_NO_FILE_OPEN));
+            let hint = self.t(&LocalizedMessage::new(keys::EDITOR_SELECT_FILE_HINT));
+            return div()
+                .size_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .bg(cx.theme().background)
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().foreground)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hint),
+                )
+                .into_any_element();
+        }
+
+        let editor_pane = div()
             .size_full()
             .v_flex()
             .bg(cx.theme().background)
-            .child(
-                div()
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .pr_2()
-                    .child(div().flex_1().min_w_0().child(tab_bar))
-                    .child(
-                        Button::new("editor-save-button")
-                            .ghost()
-                            .xsmall()
-                            .disabled(!is_dirty)
-                            .label(save_label)
-                            .on_click(cx.listener(Self::save_active_document)),
-                    ),
-            )
+            .child(self.render_tab_bar(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .child(Editor::new(&self.editor).bordered(false)),
-            )
-            .into_any_element()
+            );
+
+        if self.preview_open {
+            let preview_pane = render_preview_pane(
+                &self.preview,
+                self.t(&LocalizedMessage::new(keys::PREVIEW_TITLE)),
+                self.t(&LocalizedMessage::new(keys::PREVIEW_COMPILING)),
+                self.t(&LocalizedMessage::new(keys::PREVIEW_EMPTY)),
+                self.t(&LocalizedMessage::new(keys::PREVIEW_UNSUPPORTED)),
+                cx,
+            );
+            h_resizable("editor-preview-split")
+                .child(resizable_panel().child(editor_pane))
+                .child(
+                    resizable_panel()
+                        .size_range(px(260.0)..px(960.0))
+                        .child(preview_pane),
+                )
+                .into_any_element()
+        } else {
+            editor_pane.into_any_element()
+        }
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -635,9 +813,10 @@ impl FolioShell {
             self.t(&LocalizedMessage::new(keys::SHELL_STATUS_READY))
         };
         let format_label: Option<SharedString> = self.active_format_label().map(Into::into);
+        let count = i64::try_from(self.diagnostics.len()).unwrap_or(i64::MAX);
         let diagnostics = self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_SUMMARY)
-            .with_arg("count", 0_i64)
-            .with_plural_count(0));
+            .with_arg("count", count)
+            .with_plural_count(count));
 
         div()
             .w_full()
