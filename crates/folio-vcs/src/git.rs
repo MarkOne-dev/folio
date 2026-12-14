@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{FileDiff, FileStatus, FileStatusEntry, RepoStatus, VcsError, VcsProvider};
+use crate::{
+    CommitDetail, CommitSummary, FileDiff, FileStatus, FileStatusEntry, RepoStatus, VcsError,
+    VcsProvider,
+};
 
 /// [`VcsProvider`] implementation backed by the system `git` executable.
 #[derive(Debug, Default, Clone, Copy)]
@@ -71,6 +74,109 @@ impl VcsProvider for GitCliProvider {
         let _ = Self::run_git(repo_root, &["commit", "-m", message])?;
         let hash = Self::run_git(repo_root, &["rev-parse", "HEAD"])?;
         Ok(hash.trim().to_owned())
+    }
+
+    fn commit_log(&self, repo_root: &Path, limit: usize) -> Result<Vec<CommitSummary>, VcsError> {
+        const FIELD_SEP: char = '\x1f';
+        const REC_SEP: char = '\x1e';
+        let limit_arg = format!("-n{limit}");
+        let format_arg = format!(
+            "--format=%H{FIELD_SEP}%h{FIELD_SEP}%P{FIELD_SEP}%D{FIELD_SEP}%an{FIELD_SEP}%ae{FIELD_SEP}%cr{FIELD_SEP}%s{REC_SEP}"
+        );
+        let stdout = Self::run_git(
+            repo_root,
+            &["log", "--all", "--date-order", &limit_arg, &format_arg],
+        )?;
+
+        Ok(parse_commit_log(&stdout, FIELD_SEP, REC_SEP))
+    }
+
+    fn commit_detail(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError> {
+        const FIELD_SEP: char = '\x1f';
+        let format_arg = format!(
+            "--format=%H{FIELD_SEP}%h{FIELD_SEP}%P{FIELD_SEP}%D{FIELD_SEP}%an{FIELD_SEP}%ae{FIELD_SEP}%cr{FIELD_SEP}%s{FIELD_SEP}%b"
+        );
+        let meta = Self::run_git(repo_root, &["show", "--no-patch", &format_arg, hash])?;
+        let (summary, body) = parse_commit_meta(&meta, FIELD_SEP, hash)?;
+
+        let names_out = Self::run_git(
+            repo_root,
+            &["show", "--pretty=format:", "--name-only", hash],
+        )?;
+        let files_changed: Vec<String> = names_out
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+
+        let patch = Self::run_git(repo_root, &["show", "--pretty=format:", "--patch", hash])?;
+
+        Ok(CommitDetail {
+            summary,
+            body,
+            files_changed,
+            patch,
+        })
+    }
+}
+
+fn parse_commit_log(raw: &str, field_sep: char, rec_sep: char) -> Vec<CommitSummary> {
+    raw.split(rec_sep)
+        .filter_map(|record| {
+            let trimmed = record.trim_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                return None;
+            }
+            let parts: Vec<&str> = trimmed.split(field_sep).collect();
+            if parts.len() < 8 {
+                return None;
+            }
+            Some(build_commit_summary(&parts))
+        })
+        .collect()
+}
+
+fn parse_commit_meta(
+    raw: &str,
+    field_sep: char,
+    requested_hash: &str,
+) -> Result<(CommitSummary, String), VcsError> {
+    let parts: Vec<&str> = raw.splitn(9, field_sep).collect();
+    if parts.len() < 8 {
+        return Err(VcsError::CommandFailed {
+            message: format!("failed to parse metadata for commit {requested_hash}"),
+        });
+    }
+    let summary = build_commit_summary(&parts);
+    let body = parts
+        .get(8)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    Ok((summary, body))
+}
+
+fn build_commit_summary(parts: &[&str]) -> CommitSummary {
+    let parents: Vec<String> = parts[2]
+        .split_whitespace()
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let refs: Vec<String> = parts[3]
+        .split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    CommitSummary {
+        hash: parts[0].to_owned(),
+        short_hash: parts[1].to_owned(),
+        parents,
+        refs,
+        author_name: parts[4].to_owned(),
+        author_email: parts[5].to_owned(),
+        relative_date: parts[6].to_owned(),
+        subject: parts[7].to_owned(),
     }
 }
 

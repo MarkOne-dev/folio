@@ -151,6 +151,66 @@ impl FileDiff {
     }
 }
 
+/// Summary metadata for a single commit in repository history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSummary {
+    /// Full commit hash.
+    pub hash: String,
+    /// Abbreviated commit hash.
+    pub short_hash: String,
+    /// Parent commit hashes (more than one indicates a merge commit).
+    pub parents: Vec<String>,
+    /// Branch and tag labels pointing to this commit (for example `main`, `HEAD -> develop`).
+    pub refs: Vec<String>,
+    /// Author display name.
+    pub author_name: String,
+    /// Author email address.
+    pub author_email: String,
+    /// Human-readable relative commit date.
+    pub relative_date: String,
+    /// First line of the commit message.
+    pub subject: String,
+}
+
+impl CommitSummary {
+    /// Returns `true` when this commit merges two or more parent commits.
+    #[must_use]
+    pub fn is_merge(&self) -> bool {
+        self.parents.len() > 1
+    }
+
+    /// Returns up to two uppercase initials derived from the author's name.
+    #[must_use]
+    pub fn author_initials(&self) -> String {
+        let mut initials = String::with_capacity(2);
+        for word in self.author_name.split_whitespace().take(2) {
+            if let Some(ch) = word.chars().next() {
+                for upper in ch.to_uppercase() {
+                    initials.push(upper);
+                }
+            }
+        }
+        if initials.is_empty() {
+            "?".to_owned()
+        } else {
+            initials
+        }
+    }
+}
+
+/// Full details and unified diff for a selected commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDetail {
+    /// Summary metadata.
+    pub summary: CommitSummary,
+    /// Optional body lines following the commit subject.
+    pub body: String,
+    /// Repository-relative paths touched by this commit.
+    pub files_changed: Vec<String>,
+    /// Unified diff patch produced by the VCS backend.
+    pub patch: String,
+}
+
 /// Contract for version control backends (Git CLI today, optional `gix` later).
 pub trait VcsProvider: Send + Sync {
     /// Returns the current branch and changed files for `repo_root`.
@@ -192,4 +252,18 @@ pub trait VcsProvider: Send + Sync {
     ///
     /// Returns [`VcsError`] if committing fails.
     fn commit(&self, repo_root: &Path, message: &str) -> Result<String, VcsError>;
+
+    /// Returns recent commits across all branches ordered by date, with parent hashes and refs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if reading the commit log fails.
+    fn commit_log(&self, repo_root: &Path, limit: usize) -> Result<Vec<CommitSummary>, VcsError>;
+
+    /// Returns full metadata, changed file list, and unified diff for a single commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if the commit cannot be inspected.
+    fn commit_detail(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError>;
 }

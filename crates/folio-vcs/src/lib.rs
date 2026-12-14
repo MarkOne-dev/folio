@@ -1,7 +1,12 @@
 //! Version control system abstraction and Git CLI provider for Folio.
 
 mod git;
+mod graph;
 mod model;
 
 pub use git::GitCliProvider;
-pub use model::{FileDiff, FileStatus, FileStatusEntry, RepoStatus, VcsError, VcsProvider};
+pub use graph::{GraphRow, layout_graph};
+pub use model::{
+    CommitDetail, CommitSummary, FileDiff, FileStatus, FileStatusEntry, RepoStatus, VcsError,
+    VcsProvider,
+};

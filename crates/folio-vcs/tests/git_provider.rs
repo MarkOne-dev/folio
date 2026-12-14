@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use folio_vcs::{FileStatus, GitCliProvider, VcsError, VcsProvider};
+use folio_vcs::{FileStatus, GitCliProvider, VcsError, VcsProvider, layout_graph};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -119,4 +119,81 @@ fn git_provider_should_track_stage_diff_unstage_and_commit() {
         after_unstage.as_ref().map(|s| s.entries()[0].unstaged()),
         Some(Some(FileStatus::Modified))
     );
+}
+
+#[test]
+fn git_provider_should_return_commit_log_graph_and_detail() {
+    let repo = TempRepo::new("graph");
+    repo.init_git();
+    let provider = GitCliProvider::new();
+
+    let _ = fs::write(repo.path().join("README.md"), "# Folio\n");
+    assert!(
+        provider
+            .stage_file(repo.path(), Path::new("README.md"))
+            .is_ok()
+    );
+    let first_hash = provider.commit(repo.path(), "chore: initial commit").ok();
+    assert!(first_hash.is_some());
+
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["checkout", "-b", "feature/docs"])
+        .output();
+    let _ = fs::write(repo.path().join("guide.typ"), "= Guide\n");
+    assert!(
+        provider
+            .stage_file(repo.path(), Path::new("guide.typ"))
+            .is_ok()
+    );
+    assert!(
+        provider
+            .commit(repo.path(), "feat: add guide\n\nAdded intro guide.")
+            .is_ok()
+    );
+
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["checkout", "main"])
+        .output();
+    let _ = fs::write(repo.path().join("notes.md"), "notes\n");
+    assert!(
+        provider
+            .stage_file(repo.path(), Path::new("notes.md"))
+            .is_ok()
+    );
+    assert!(provider.commit(repo.path(), "docs: add notes").is_ok());
+
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args([
+            "merge",
+            "--no-ff",
+            "feature/docs",
+            "-m",
+            "merge: feature/docs",
+        ])
+        .output();
+
+    let commits = provider
+        .commit_log(repo.path(), 20)
+        .ok()
+        .unwrap_or_default();
+    assert_eq!(commits.len(), 4);
+    assert!(commits[0].is_merge());
+    assert_eq!(commits[0].author_initials(), "FT");
+
+    let rows = layout_graph(commits.clone());
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().any(|row| row.active_lanes >= 2));
+
+    let detail = provider.commit_detail(repo.path(), &commits[1].hash).ok();
+    assert!(detail.is_some());
+    if let Some(detail) = detail {
+        assert_ne!(detail.files_changed, Vec::<String>::new());
+        assert_ne!(detail.patch, "");
+    }
 }

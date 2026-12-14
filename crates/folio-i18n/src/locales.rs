@@ -148,6 +148,14 @@ pub mod keys {
     /// Setting label: git auto refresh on save.
     pub const SETTINGS_GIT_AUTO_REFRESH: MessageKey =
         MessageKey::from_static("settings.git.auto_refresh");
+    /// Source control tab label: Changes.
+    pub const GIT_TAB_CHANGES: MessageKey = MessageKey::from_static("git.tab.changes");
+    /// Source control tab label: History / Graph.
+    pub const GIT_TAB_HISTORY: MessageKey = MessageKey::from_static("git.tab.history");
+    /// Empty state shown when the repository has no commits yet.
+    pub const GIT_HISTORY_EMPTY: MessageKey = MessageKey::from_static("git.history.empty");
+    /// Label above the changed files list inside Commit Detail.
+    pub const GIT_COMMIT_FILES: MessageKey = MessageKey::from_static("git.commit.files");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -256,6 +264,10 @@ pub fn english() -> InMemoryCatalog {
             keys::SETTINGS_GIT_AUTO_REFRESH,
             "Refresh Git status on save",
         )
+        .with_message(keys::GIT_TAB_CHANGES, "Changes")
+        .with_message(keys::GIT_TAB_HISTORY, "History")
+        .with_message(keys::GIT_HISTORY_EMPTY, "No commits yet")
+        .with_message(keys::GIT_COMMIT_FILES, "Files changed")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -385,4 +397,8 @@ pub fn spanish() -> InMemoryCatalog {
             keys::SETTINGS_GIT_AUTO_REFRESH,
             "Actualizar estado Git al guardar",
         )
+        .with_message(keys::GIT_TAB_CHANGES, "Cambios")
+        .with_message(keys::GIT_TAB_HISTORY, "Historial")
+        .with_message(keys::GIT_HISTORY_EMPTY, "Aún no hay commits")
+        .with_message(keys::GIT_COMMIT_FILES, "Archivos modificados")
 }

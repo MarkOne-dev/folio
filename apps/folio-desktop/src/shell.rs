@@ -14,7 +14,9 @@ use folio_runtime::{
     EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, SnapshotResolver,
     spawn_runtime,
 };
-use folio_vcs::{FileStatus, GitCliProvider, RepoStatus, VcsProvider};
+use folio_vcs::{
+    CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider, layout_graph,
+};
 use folio_workspace::Workspace;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
@@ -36,7 +38,9 @@ use gpui_kit::{
 use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
-use crate::git_panel::{ActiveDiff, status_letter};
+use crate::git_panel::{
+    ActiveDiff, GitSidebarTab, render_commit_detail, render_graph_lanes, status_letter,
+};
 use crate::preview::{PreviewContent, render_preview_pane};
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
 
@@ -99,6 +103,9 @@ pub struct FolioShell {
     expanded_dirs: BTreeSet<PathBuf>,
     git_branch: Option<String>,
     git_status: Option<RepoStatus>,
+    git_tab: GitSidebarTab,
+    commit_graph: Vec<GraphRow>,
+    selected_commit: Option<CommitDetail>,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -204,6 +211,9 @@ impl FolioShell {
             expanded_dirs: BTreeSet::new(),
             git_branch: None,
             git_status: None,
+            git_tab: GitSidebarTab::Changes,
+            commit_graph: Vec::new(),
+            selected_commit: None,
             active_diff: None,
             diff_state,
             commit_input,
@@ -349,13 +359,41 @@ impl FolioShell {
         let Some(workspace) = &self.workspace else {
             self.git_status = None;
             self.git_branch = None;
+            self.commit_graph.clear();
             return;
         };
-        let status = GitCliProvider::new().status(workspace.root()).ok();
+        let provider = GitCliProvider::new();
+        let status = provider.status(workspace.root()).ok();
         self.git_branch = status
             .as_ref()
             .and_then(|s| s.branch().map(ToOwned::to_owned));
         self.git_status = status;
+        let commits = provider
+            .commit_log(workspace.root(), 100)
+            .unwrap_or_default();
+        self.commit_graph = layout_graph(commits);
+    }
+
+    fn select_commit(&mut self, hash: &str, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let Ok(detail) = GitCliProvider::new().commit_detail(workspace.root(), hash) else {
+            return;
+        };
+        let files = DiffFile::parse(&detail.patch).unwrap_or_default();
+        self.diff_state.update(cx, |state, cx| {
+            state.set_files(files, cx);
+        });
+        self.active_diff = None;
+        self.settings_open = false;
+        self.selected_commit = Some(detail);
+        cx.notify();
+    }
+
+    fn close_commit_detail(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected_commit = None;
+        cx.notify();
     }
 
     fn open_git_diff(&mut self, relative_path: &Path, staged: bool, cx: &mut Context<Self>) {
@@ -372,6 +410,8 @@ impl FolioShell {
         self.diff_state.update(cx, |state, cx| {
             state.set_files(files, cx);
         });
+        self.selected_commit = None;
+        self.settings_open = false;
         self.active_diff = Some(ActiveDiff {
             path: relative_path.to_path_buf(),
             staged,
@@ -551,6 +591,12 @@ impl FolioShell {
             .as_ref()
             .and_then(|s| s.branch().map(ToOwned::to_owned));
         self.git_status = status;
+        self.commit_graph = layout_graph(
+            GitCliProvider::new()
+                .commit_log(workspace.root(), 100)
+                .unwrap_or_default(),
+        );
+        self.selected_commit = None;
         self.active_diff = None;
         self.open_tabs.clear();
         self.active_doc = None;
@@ -613,6 +659,7 @@ impl FolioShell {
         let text = buffer.text();
         let format = buffer.format().clone();
         self.active_diff = None;
+        self.selected_commit = None;
         self.settings_open = false;
         self.active_doc = Some(doc_id);
         self.status_error = None;
@@ -890,46 +937,184 @@ impl FolioShell {
         group
     }
 
+    fn render_git_history_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.commit_graph.is_empty() {
+            return div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::GIT_HISTORY_EMPTY)))
+                .into_any_element();
+        }
+
+        let mut list = div().v_flex().w_full();
+        for row in &self.commit_graph {
+            let hash = row.commit.hash.clone();
+            let is_selected = self
+                .selected_commit
+                .as_ref()
+                .is_some_and(|d| d.summary.hash == hash);
+            let bg = if is_selected {
+                cx.theme().secondary
+            } else {
+                cx.theme().sidebar
+            };
+            let lanes = render_graph_lanes(row, cx);
+            let subject: SharedString = row.commit.subject.clone().into();
+            let meta: SharedString =
+                format!("{} · {}", row.commit.author_name, row.commit.relative_date).into();
+            let row_id = ElementId::Name(format!("git-commit:{hash}").into());
+
+            let mut refs_strip = div().h_flex().items_center().gap_1().flex_wrap();
+            for r in row.commit.refs.iter().take(2) {
+                refs_strip = refs_strip.child(
+                    div()
+                        .px_1()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().secondary)
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .child(SharedString::from(r.clone())),
+                );
+            }
+
+            list = list.child(
+                div()
+                    .id(row_id)
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .rounded(cx.theme().radius)
+                    .bg(bg)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_commit(&hash, cx);
+                    }))
+                    .child(lanes)
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(subject),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(meta),
+                            )
+                            .children((!row.commit.refs.is_empty()).then_some(refs_strip)),
+                    ),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    fn render_git_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let changes_active = self.git_tab == GitSidebarTab::Changes;
+        let history_active = self.git_tab == GitSidebarTab::History;
+        let changes_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_CHANGES));
+        let history_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_HISTORY));
+
+        div()
+            .w_full()
+            .h_flex()
+            .gap_1()
+            .child(
+                Button::new("git-tab-changes")
+                    .ghost()
+                    .xsmall()
+                    .selected(changes_active)
+                    .label(changes_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.git_tab = GitSidebarTab::Changes;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("git-tab-history")
+                    .ghost()
+                    .xsmall()
+                    .selected(history_active)
+                    .label(history_label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.git_tab = GitSidebarTab::History;
+                        this.refresh_git_status(window, cx);
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn render_source_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.t(&LocalizedMessage::new(keys::GIT_TITLE));
         let commit_label = self.t(&LocalizedMessage::new(keys::GIT_ACTION_COMMIT));
         let refresh_tooltip = self.t(&LocalizedMessage::new(keys::GIT_ACTION_REFRESH));
+        let tabs = self.render_git_tabs(cx);
 
-        let body = match &self.git_status {
-            None => div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)))
-                .into_any_element(),
-            Some(status) if status.is_clean() => div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.t(&LocalizedMessage::new(keys::GIT_CLEAN)))
-                .into_any_element(),
-            Some(status) => {
-                let mut list = div().v_flex().gap_2().w_full();
-                let staged: Vec<_> = status
-                    .entries()
-                    .iter()
-                    .filter_map(|e| e.staged().map(|s| (e.path().to_path_buf(), s)))
-                    .collect();
-                let unstaged: Vec<_> = status
-                    .entries()
-                    .iter()
-                    .filter_map(|e| e.unstaged().map(|s| (e.path().to_path_buf(), s)))
-                    .collect();
+        let body = if self.git_tab == GitSidebarTab::History {
+            self.render_git_history_list(cx).into_any_element()
+        } else {
+            match &self.git_status {
+                None => div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)))
+                    .into_any_element(),
+                Some(status) if status.is_clean() => div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t(&LocalizedMessage::new(keys::GIT_CLEAN)))
+                    .into_any_element(),
+                Some(status) => {
+                    let mut list = div().v_flex().gap_2().w_full();
+                    let staged: Vec<_> = status
+                        .entries()
+                        .iter()
+                        .filter_map(|e| e.staged().map(|s| (e.path().to_path_buf(), s)))
+                        .collect();
+                    let unstaged: Vec<_> = status
+                        .entries()
+                        .iter()
+                        .filter_map(|e| e.unstaged().map(|s| (e.path().to_path_buf(), s)))
+                        .collect();
 
-                if !staged.is_empty() {
-                    let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_STAGED));
-                    list = list.child(self.render_git_section(heading, staged, true, cx));
+                    if !staged.is_empty() {
+                        let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_STAGED));
+                        list = list.child(self.render_git_section(heading, staged, true, cx));
+                    }
+                    if !unstaged.is_empty() {
+                        let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_CHANGES));
+                        list = list.child(self.render_git_section(heading, unstaged, false, cx));
+                    }
+                    list.into_any_element()
                 }
-                if !unstaged.is_empty() {
-                    let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_CHANGES));
-                    list = list.child(self.render_git_section(heading, unstaged, false, cx));
-                }
-                list.into_any_element()
             }
         };
+
+        let commit_box = (self.git_tab == GitSidebarTab::Changes).then(|| {
+            div()
+                .v_flex()
+                .gap_2()
+                .child(Input::new(&self.commit_input))
+                .child(
+                    Button::new("git-commit-button")
+                        .primary()
+                        .small()
+                        .label(commit_label)
+                        .on_click(cx.listener(Self::commit_git_changes)),
+                )
+        });
 
         div()
             .size_full()
@@ -966,19 +1151,8 @@ impl FolioShell {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .v_flex()
-                    .gap_2()
-                    .child(Input::new(&self.commit_input))
-                    .child(
-                        Button::new("git-commit-button")
-                            .primary()
-                            .small()
-                            .label(commit_label)
-                            .on_click(cx.listener(Self::commit_git_changes)),
-                    ),
-            )
+            .child(tabs)
+            .children(commit_box)
             .child(
                 div()
                     .id("git-status-scroll")
@@ -1716,6 +1890,17 @@ impl FolioShell {
     fn render_editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.settings_open {
             return self.render_settings_view(cx).into_any_element();
+        }
+        if let Some(detail) = self.selected_commit.clone() {
+            return render_commit_detail(
+                &detail,
+                &self.diff_state,
+                self.t(&LocalizedMessage::new(keys::GIT_COMMIT_FILES)),
+                self.t(&LocalizedMessage::new(keys::GIT_DIFF_EMPTY)),
+                cx.listener(Self::close_commit_detail),
+                cx,
+            )
+            .into_any_element();
         }
         if let Some(active_diff) = self.active_diff.clone() {
             return self.render_diff_pane(&active_diff, cx).into_any_element();
