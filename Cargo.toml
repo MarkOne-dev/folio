@@ -14,9 +14,15 @@ folio-i18n = { path = "crates/folio-i18n" }
 folio-core = { path = "crates/folio-core" }
 folio-workspace = { path = "crates/folio-workspace" }
 folio-analyzer = { path = "crates/folio-analyzer" }
+folio-engine-typst = { path = "crates/folio-engine-typst" }
 notify = "8"
 ropey = "1"
 thiserror = "2"
+typst = "0.15.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"
+typst-svg = "0.15.1"
 
 [workspace.lints.rust]
 future_incompatible = { level = "warn", priority = -1 }
