@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{
-    BranchInfo, CommitDetail, CommitSummary, FileDiff, FileStatus, FileStatusEntry, RepoStatus,
-    VcsError, VcsProvider,
+    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, FileDiff, FileStatus, FileStatusEntry,
+    RepoStatus, VcsError, VcsProvider,
 };
 
 /// [`VcsProvider`] implementation backed by the system `git` executable.
@@ -99,16 +99,10 @@ impl VcsProvider for GitCliProvider {
         let meta = Self::run_git(repo_root, &["show", "--no-patch", &format_arg, hash])?;
         let (summary, body) = parse_commit_meta(&meta, FIELD_SEP, hash)?;
 
-        let names_out = Self::run_git(
-            repo_root,
-            &["show", "--pretty=format:", "--name-only", hash],
-        )?;
-        let files_changed: Vec<String> = names_out
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
+        let numstat_out =
+            Self::run_git(repo_root, &["show", "--pretty=format:", "--numstat", hash])?;
+        let file_stats = parse_numstat(&numstat_out);
+        let files_changed: Vec<String> = file_stats.iter().map(|s| s.path.clone()).collect();
 
         let patch = Self::run_git(repo_root, &["show", "--pretty=format:", "--patch", hash])?;
 
@@ -116,8 +110,21 @@ impl VcsProvider for GitCliProvider {
             summary,
             body,
             files_changed,
+            file_stats,
             patch,
         })
+    }
+
+    fn commit_file_patch(
+        &self,
+        repo_root: &Path,
+        hash: &str,
+        file_path: &str,
+    ) -> Result<String, VcsError> {
+        Self::run_git(
+            repo_root,
+            &["show", "--pretty=format:", "--patch", hash, "--", file_path],
+        )
     }
 
     fn list_branches(&self, repo_root: &Path) -> Result<Vec<BranchInfo>, VcsError> {
@@ -297,4 +304,32 @@ const fn map_status_code(code: char) -> Option<FileStatus> {
         'R' | 'C' => Some(FileStatus::Renamed),
         _ => None,
     }
+}
+
+fn parse_numstat(output: &str) -> Vec<CommitFileStat> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let added = parts.next()?.trim();
+            let deleted = parts.next()?.trim();
+            let path = parts.next()?.trim();
+            if path.is_empty() {
+                return None;
+            }
+            Some(CommitFileStat {
+                path: path.to_owned(),
+                additions: if added == "-" {
+                    None
+                } else {
+                    added.parse().ok()
+                },
+                deletions: if deleted == "-" {
+                    None
+                } else {
+                    deleted.parse().ok()
+                },
+            })
+        })
+        .collect()
 }

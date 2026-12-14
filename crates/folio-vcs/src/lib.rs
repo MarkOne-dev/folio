@@ -7,6 +7,6 @@ mod model;
 pub use git::GitCliProvider;
 pub use graph::{GraphRow, layout_graph};
 pub use model::{
-    BranchInfo, CommitDetail, CommitSummary, FileDiff, FileStatus, FileStatusEntry, RepoStatus,
-    VcsError, VcsProvider,
+    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, FileDiff, FileStatus, FileStatusEntry,
+    RepoStatus, VcsError, VcsProvider,
 };
