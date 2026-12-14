@@ -5,6 +5,7 @@ mod diagnostics_panel;
 mod file_tree;
 mod git_panel;
 mod preview;
+mod project_search;
 mod settings_view;
 mod shell;
 
