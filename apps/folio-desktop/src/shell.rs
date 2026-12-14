@@ -18,18 +18,21 @@ use folio_workspace::Workspace;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
 };
 use gpui_kit::{
-    AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 
+use crate::command_palette::PaletteCommand;
+use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::preview::{PreviewContent, render_preview_pane};
 
 /// Active UI language supported by the shell.
@@ -63,9 +66,15 @@ impl UiLocale {
 }
 
 /// Top-level desktop workspace shell.
+// Panel visibility toggles and editor sync guard are independent booleans.
+#[expect(clippy::struct_excessive_bools)]
 pub struct FolioShell {
     sidebar_open: bool,
     preview_open: bool,
+    diagnostics_open: bool,
+    palette_open: bool,
+    palette_input: Entity<InputState>,
+    palette_query: String,
     locale: UiLocale,
     english_catalog: InMemoryCatalog,
     active_catalog: InMemoryCatalog,
@@ -81,6 +90,7 @@ pub struct FolioShell {
     _tokio_runtime: Arc<tokio::runtime::Runtime>,
     runtime_handle: FolioRuntimeHandle,
     _editor_sub: Subscription,
+    _palette_sub: Subscription,
 }
 
 impl FolioShell {
@@ -91,6 +101,13 @@ impl FolioShell {
         let editor_sub = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && !this.syncing_editor {
                 this.on_editor_changed(editor.read(cx).value().as_ref(), cx);
+            }
+        });
+        let palette_input = cx.new(|cx| InputState::new(window, cx));
+        let palette_sub = cx.subscribe(&palette_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.palette_query = input.read(cx).value().to_string();
+                cx.notify();
             }
         });
 
@@ -138,6 +155,10 @@ impl FolioShell {
         Self {
             sidebar_open: true,
             preview_open: true,
+            diagnostics_open: false,
+            palette_open: false,
+            palette_input,
+            palette_query: String::new(),
             locale,
             english_catalog: locales::english(),
             active_catalog: locale.catalog(),
@@ -153,6 +174,7 @@ impl FolioShell {
             _tokio_runtime: tokio_runtime,
             runtime_handle,
             _editor_sub: editor_sub,
+            _palette_sub: palette_sub,
         }
     }
 
@@ -256,6 +278,62 @@ impl FolioShell {
     fn toggle_preview(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.preview_open = !self.preview_open;
         cx.notify();
+    }
+
+    fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.diagnostics_open = !self.diagnostics_open;
+        cx.notify();
+    }
+
+    fn open_palette(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = self.t(&LocalizedMessage::new(keys::COMMAND_PALETTE_PLACEHOLDER));
+        self.palette_open = true;
+        self.palette_query.clear();
+        self.palette_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+            state.set_value("", window, cx);
+            state.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        cx.notify();
+    }
+
+    fn on_palette_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key.eq_ignore_ascii_case("escape") {
+            self.palette_open = false;
+            self.palette_query.clear();
+            cx.notify();
+        }
+    }
+
+    fn execute_command(
+        &mut self,
+        command: PaletteCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        let dummy = ClickEvent::default();
+        match command {
+            PaletteCommand::OpenFolder => self.prompt_open_folder(&dummy, window, cx),
+            PaletteCommand::SaveDocument => self.save_active_document(&dummy, window, cx),
+            PaletteCommand::ToggleSidebar => self.toggle_sidebar(&dummy, window, cx),
+            PaletteCommand::TogglePreview => self.toggle_preview(&dummy, window, cx),
+            PaletteCommand::ToggleDiagnostics => self.toggle_diagnostics(&dummy, window, cx),
+            PaletteCommand::ToggleTheme => self.toggle_theme(&dummy, window, cx),
+            PaletteCommand::SwitchLocale => self.toggle_locale(&dummy, window, cx),
+        }
     }
 
     fn toggle_locale(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -487,6 +565,14 @@ impl FolioShell {
                         .h_flex()
                         .items_center()
                         .gap_1()
+                        .child(
+                            Button::new("shell-open-commands")
+                                .ghost()
+                                .xsmall()
+                                .icon(LucideIcon::Search)
+                                .tooltip(self.t(&LocalizedMessage::new(keys::COMMAND_PALETTE_OPEN)))
+                                .on_click(cx.listener(Self::open_palette)),
+                        )
                         .child(
                             Button::new("shell-title-open-folder")
                                 .ghost()
@@ -795,7 +881,85 @@ impl FolioShell {
         }
     }
 
-    fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.palette_query.trim().to_lowercase();
+        let empty_label = self.t(&LocalizedMessage::new(keys::COMMAND_PALETTE_EMPTY));
+
+        let matches: Vec<(PaletteCommand, SharedString)> = PaletteCommand::ALL
+            .iter()
+            .copied()
+            .map(|cmd| (cmd, self.t(&LocalizedMessage::new(cmd.label_key()))))
+            .filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query))
+            .collect();
+
+        let mut list = div().v_flex().gap_1().w_full().py_1();
+        if matches.is_empty() {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(empty_label),
+            );
+        } else {
+            for (cmd, label) in matches {
+                list = list.child(
+                    div()
+                        .id(ElementId::Name(cmd.id().into()))
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .px_3()
+                        .py_2()
+                        .rounded(cx.theme().radius)
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(cx.theme().secondary))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.execute_command(cmd, window, cx);
+                        })),
+                );
+            }
+        }
+
+        div()
+            .id("command-palette-backdrop")
+            .size_full()
+            .absolute()
+            .top_0()
+            .left_0()
+            .v_flex()
+            .items_center()
+            .pt(px(88.0))
+            .px_4()
+            .bg(cx.theme().background.opacity(0.6))
+            .on_key_down(cx.listener(Self::on_palette_key_down))
+            .on_click(cx.listener(Self::close_palette))
+            .child(
+                div()
+                    .id("command-palette-surface")
+                    .w_full()
+                    .max_w(px(520.0))
+                    .v_flex()
+                    .bg(cx.theme().popover)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius_lg)
+                    .overflow_hidden()
+                    .p_2()
+                    .gap_2()
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(Input::new(&self.palette_input))
+                    .child(list),
+            )
+    }
+
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let branch: SharedString = self.git_branch.as_deref().map_or_else(
             || self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)),
             |name| SharedString::from(name.to_owned()),
@@ -817,6 +981,7 @@ impl FolioShell {
         let diagnostics = self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_SUMMARY)
             .with_arg("count", count)
             .with_plural_count(count));
+        let diagnostics_tooltip = self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_ACTION_TOGGLE));
 
         div()
             .w_full()
@@ -849,9 +1014,16 @@ impl FolioShell {
                 div()
                     .h_flex()
                     .items_center()
-                    .gap_4()
+                    .gap_3()
                     .children(format_label)
-                    .child(diagnostics),
+                    .child(
+                        Button::new("status-toggle-diagnostics")
+                            .ghost()
+                            .xsmall()
+                            .label(diagnostics)
+                            .tooltip(diagnostics_tooltip)
+                            .on_click(cx.listener(Self::toggle_diagnostics)),
+                    ),
             )
     }
 }
@@ -872,14 +1044,47 @@ impl Render for FolioShell {
             self.render_editor_area(cx).into_any_element()
         };
 
+        let title_bar = self.render_title_bar(cx).into_any_element();
+        let status_bar = self.render_status_bar(cx).into_any_element();
+        let palette = self
+            .palette_open
+            .then(|| self.render_command_palette(cx).into_any_element());
+        let diagnostics_panel = self.diagnostics_open.then(|| {
+            let source_text = self
+                .workspace
+                .as_ref()
+                .zip(self.active_doc.as_ref())
+                .and_then(|(ws, id)| ws.buffer(id))
+                .map(folio_workspace::DocumentBuffer::text)
+                .unwrap_or_default();
+            let rows = self
+                .diagnostics
+                .iter()
+                .map(|diag| {
+                    DiagnosticRow::from_diagnostic(diag, &source_text, self.t(diag.message()))
+                })
+                .collect();
+            render_diagnostics_panel(
+                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
+                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
+                rows,
+                cx.listener(Self::toggle_diagnostics),
+                cx,
+            )
+            .into_any_element()
+        });
+
         div()
             .size_full()
+            .relative()
             .v_flex()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_title_bar(cx))
+            .child(title_bar)
             .child(div().flex_1().min_h_0().overflow_hidden().child(workspace))
-            .child(self.render_status_bar(cx))
+            .children(diagnostics_panel)
+            .child(status_bar)
+            .children(palette)
     }
 }
 

@@ -1,5 +1,7 @@
 //! Folio desktop application entry point.
 
+mod command_palette;
+mod diagnostics_panel;
 mod preview;
 mod shell;
 
