@@ -13,6 +13,7 @@ publish = false
 folio-i18n = { path = "crates/folio-i18n" }
 folio-core = { path = "crates/folio-core" }
 folio-workspace = { path = "crates/folio-workspace" }
+folio-analyzer = { path = "crates/folio-analyzer" }
 notify = "8"
 ropey = "1"
 thiserror = "2"
