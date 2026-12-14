@@ -11,6 +11,8 @@ publish = false
 
 [workspace.dependencies]
 folio-i18n = { path = "crates/folio-i18n" }
+folio-core = { path = "crates/folio-core" }
+thiserror = "2"
 
 [workspace.lints.rust]
 future_incompatible = { level = "warn", priority = -1 }
