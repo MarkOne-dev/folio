@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "Folio"
+name = "folio-i18n"
 version = "0.1.0"
