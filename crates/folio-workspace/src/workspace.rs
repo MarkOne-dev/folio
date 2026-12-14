@@ -1,0 +1,239 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use folio_core::{CoreError, DocumentFormat, DocumentId, DocumentSnapshot, WorkspaceFileResolver};
+
+use crate::{DocumentBuffer, WorkspaceError};
+
+/// Directories skipped during recursive workspace discovery.
+const IGNORED_DIRS: &[&str] = &[".git", "target", "node_modules"];
+
+/// Metadata for a discovered file inside a [`Workspace`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentEntry {
+    id: DocumentId,
+    relative_path: PathBuf,
+    format: DocumentFormat,
+}
+
+impl DocumentEntry {
+    /// Returns the stable document identifier (workspace-relative path).
+    #[must_use]
+    pub const fn id(&self) -> &DocumentId {
+        &self.id
+    }
+
+    /// Returns the path relative to the workspace root.
+    #[must_use]
+    pub fn relative_path(&self) -> &Path {
+        &self.relative_path
+    }
+
+    /// Returns the detected document format.
+    #[must_use]
+    pub const fn format(&self) -> DocumentFormat {
+        self.format
+    }
+}
+
+/// Manages a documentation workspace root, discovered files, and open rope buffers.
+#[derive(Debug)]
+pub struct Workspace {
+    root: PathBuf,
+    entries: BTreeMap<DocumentId, DocumentEntry>,
+    buffers: BTreeMap<DocumentId, DocumentBuffer>,
+}
+
+impl Workspace {
+    /// Opens an existing directory as a workspace and indexes supported documents.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::InvalidRoot`] if `root` does not exist or is not a directory.
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, WorkspaceError> {
+        let root_path = root.as_ref();
+        if !root_path.is_dir() {
+            return Err(WorkspaceError::InvalidRoot(root_path.to_path_buf()));
+        }
+
+        let canonical_root = fs::canonicalize(root_path)?;
+        let mut workspace = Self {
+            root: canonical_root,
+            entries: BTreeMap::new(),
+            buffers: BTreeMap::new(),
+        };
+        workspace.refresh_index()?;
+        Ok(workspace)
+    }
+
+    /// Returns the canonical workspace root directory.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Rescans the workspace directory tree for supported documentation files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::Io`] if directory traversal fails.
+    pub fn refresh_index(&mut self) -> Result<(), WorkspaceError> {
+        let mut discovered = BTreeMap::new();
+        self.walk_dir(&self.root.clone(), &mut discovered)?;
+        self.entries = discovered;
+        Ok(())
+    }
+
+    fn walk_dir(
+        &self,
+        dir: &Path,
+        discovered: &mut BTreeMap<DocumentId, DocumentEntry>,
+    ) -> Result<(), WorkspaceError> {
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let path = item.path();
+            let file_type = item.file_type()?;
+
+            if file_type.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    && IGNORED_DIRS.contains(&name)
+                {
+                    continue;
+                }
+                self.walk_dir(&path, discovered)?;
+            } else if file_type.is_file() {
+                let format = DocumentFormat::from_path(&path);
+                if format == DocumentFormat::Unknown {
+                    continue;
+                }
+                if let Ok(relative) = path.strip_prefix(&self.root) {
+                    let id = DocumentId::from_path(relative);
+                    discovered.insert(
+                        id.clone(),
+                        DocumentEntry {
+                            id,
+                            relative_path: relative.to_path_buf(),
+                            format,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns all discovered documentation entries in deterministic path order.
+    pub fn entries(&self) -> impl Iterator<Item = &DocumentEntry> {
+        self.entries.values()
+    }
+
+    /// Opens a document from disk into an in-memory [`DocumentBuffer`], returning its id.
+    ///
+    /// If the buffer is already open, returns its identifier without discarding unsaved edits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PathOutsideWorkspace`] if `path` escapes the workspace root,
+    /// or [`WorkspaceError::Io`] if reading the file fails.
+    pub fn open_document(&mut self, path: &Path) -> Result<DocumentId, WorkspaceError> {
+        let (id, absolute) = self.resolve_existing_path(path)?;
+        if self.buffers.contains_key(&id) {
+            return Ok(id);
+        }
+
+        let content = fs::read_to_string(&absolute)?;
+        let format = DocumentFormat::from_path(&absolute);
+        let relative = absolute
+            .strip_prefix(&self.root)
+            .unwrap_or(&absolute)
+            .to_path_buf();
+        let buffer = DocumentBuffer::new(id.clone(), relative, format, &content);
+        self.buffers.insert(id.clone(), buffer);
+        Ok(id)
+    }
+
+    /// Returns an immutable reference to an open buffer.
+    #[must_use]
+    pub fn buffer(&self, id: &DocumentId) -> Option<&DocumentBuffer> {
+        self.buffers.get(id)
+    }
+
+    /// Returns a mutable reference to an open buffer.
+    pub fn buffer_mut(&mut self, id: &DocumentId) -> Option<&mut DocumentBuffer> {
+        self.buffers.get_mut(id)
+    }
+
+    /// Returns an immutable [`DocumentSnapshot`] for an open buffer.
+    #[must_use]
+    pub fn snapshot(&self, id: &DocumentId) -> Option<DocumentSnapshot> {
+        self.buffers.get(id).map(DocumentBuffer::snapshot)
+    }
+
+    /// Writes an open buffer's contents back to disk and clears its dirty flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::BufferNotFound`] if the buffer is not open, or
+    /// [`WorkspaceError::Io`] if writing fails.
+    pub fn save_document(&mut self, id: &DocumentId) -> Result<(), WorkspaceError> {
+        let buffer = self
+            .buffers
+            .get_mut(id)
+            .ok_or_else(|| WorkspaceError::BufferNotFound(id.clone()))?;
+        let target = self.root.join(buffer.path());
+        fs::write(target, buffer.text())?;
+        buffer.mark_saved();
+        Ok(())
+    }
+
+    /// Closes an open buffer, discarding any unsaved changes.
+    pub fn close_document(&mut self, id: &DocumentId) -> Option<DocumentBuffer> {
+        self.buffers.remove(id)
+    }
+
+    fn resolve_existing_path(&self, path: &Path) -> Result<(DocumentId, PathBuf), WorkspaceError> {
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        };
+        let canonical = fs::canonicalize(&candidate)?;
+        let relative = canonical
+            .strip_prefix(&self.root)
+            .map_err(|_| WorkspaceError::PathOutsideWorkspace(candidate.clone()))?;
+        Ok((DocumentId::from_path(relative), canonical))
+    }
+
+    fn lookup_open_buffer(&self, path: &Path) -> Option<&DocumentBuffer> {
+        let id = if path.is_absolute() {
+            path.strip_prefix(&self.root)
+                .ok()
+                .map(DocumentId::from_path)?
+        } else {
+            DocumentId::from_path(path)
+        };
+        self.buffers.get(&id)
+    }
+}
+
+impl WorkspaceFileResolver for Workspace {
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, CoreError> {
+        if let Some(buffer) = self.lookup_open_buffer(path) {
+            return Ok(buffer.text().into_bytes());
+        }
+
+        let (_, absolute) = self
+            .resolve_existing_path(path)
+            .map_err(|_| CoreError::DocumentNotFound(DocumentId::from_path(path)))?;
+        let bytes = fs::read(absolute)?;
+        Ok(bytes)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        if self.lookup_open_buffer(path).is_some() {
+            return true;
+        }
+        self.resolve_existing_path(path).is_ok()
+    }
+}
