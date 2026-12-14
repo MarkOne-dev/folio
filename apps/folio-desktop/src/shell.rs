@@ -1,6 +1,6 @@
 //! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,6 +34,7 @@ use gpui_kit::{
 
 use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
+use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::git_panel::{ActiveDiff, status_letter};
 use crate::preview::{PreviewContent, render_preview_pane};
 
@@ -89,6 +90,8 @@ pub struct FolioShell {
     english_catalog: InMemoryCatalog,
     active_catalog: InMemoryCatalog,
     workspace: Option<Workspace>,
+    file_tree: FileTree,
+    expanded_dirs: BTreeSet<PathBuf>,
     git_branch: Option<String>,
     git_status: Option<RepoStatus>,
     active_diff: Option<ActiveDiff>,
@@ -180,6 +183,8 @@ impl FolioShell {
             english_catalog: locales::english(),
             active_catalog: locale.catalog(),
             workspace: None,
+            file_tree: FileTree::default(),
+            expanded_dirs: BTreeSet::new(),
             git_branch: None,
             git_status: None,
             active_diff: None,
@@ -511,6 +516,14 @@ impl FolioShell {
         self.preview = PreviewContent::Empty;
         self.status_error = None;
         self.workspace = Some(workspace);
+        if let Some(ws) = &self.workspace {
+            let tree = FileTree::from_entries(
+                ws.entries()
+                    .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf())),
+            );
+            self.expanded_dirs = tree.all_dir_paths();
+            self.file_tree = tree;
+        }
         self.sidebar_open = true;
 
         let first_doc = self.workspace.as_ref().and_then(|ws| {
@@ -642,14 +655,6 @@ impl FolioShell {
             .h_flex()
             .items_center()
             .gap_1()
-            .child(
-                Button::new("shell-toggle-git")
-                    .ghost()
-                    .xsmall()
-                    .icon(LucideIcon::GitBranch)
-                    .tooltip(self.t(&LocalizedMessage::new(keys::GIT_ACTION_TOGGLE_VIEW)))
-                    .on_click(cx.listener(Self::toggle_git_view)),
-            )
             .child(
                 Button::new("shell-open-commands")
                     .ghost()
@@ -941,72 +946,265 @@ impl FolioShell {
             )
     }
 
+    fn toggle_dir(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.expanded_dirs.remove(path) {
+            self.expanded_dirs.insert(path.to_path_buf());
+        }
+        cx.notify();
+    }
+
+    fn show_explorer(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer {
+            self.sidebar_open = false;
+        } else {
+            self.sidebar_open = true;
+            self.sidebar_mode = SidebarMode::Explorer;
+        }
+        cx.notify();
+    }
+
+    fn git_status_for_path(&self, rel_path: &Path) -> Option<FileStatus> {
+        self.git_status.as_ref().and_then(|status| {
+            status
+                .entries()
+                .iter()
+                .find(|entry| entry.path() == rel_path)
+                .and_then(|entry| entry.unstaged().or_else(|| entry.staged()))
+        })
+    }
+
+    fn git_change_count(&self) -> usize {
+        self.git_status
+            .as_ref()
+            .map_or(0, |status| status.entries().len())
+    }
+
+    fn render_dock_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let explorer_active = self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer;
+        let git_active = self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl;
+        let changes = self.git_change_count();
+        let explorer_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE));
+        let git_tooltip = self.t(&LocalizedMessage::new(keys::GIT_TITLE));
+
+        let explorer_color = if explorer_active {
+            cx.theme().foreground
+        } else {
+            cx.theme().muted_foreground
+        };
+        let git_color = if git_active {
+            cx.theme().foreground
+        } else {
+            cx.theme().muted_foreground
+        };
+
+        div()
+            .w(px(38.0))
+            .h_full()
+            .v_flex()
+            .items_center()
+            .py_2()
+            .gap_1()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("dock-rail-explorer")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(LucideIcon::FolderTree).text_color(explorer_color))
+                    .tooltip(explorer_tooltip)
+                    .on_click(cx.listener(Self::show_explorer)),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .items_center()
+                    .child(
+                        Button::new("dock-rail-git")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(LucideIcon::GitBranch).text_color(git_color))
+                            .tooltip(git_tooltip)
+                            .on_click(cx.listener(Self::toggle_git_view)),
+                    )
+                    .children((changes > 0).then(|| {
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().primary)
+                            .child(changes.to_string())
+                    })),
+            )
+    }
+
+    fn render_tree_dir_row(
+        name: String,
+        path: PathBuf,
+        depth: usize,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let indent = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0);
+        let chevron = if expanded {
+            LucideIcon::ChevronDown
+        } else {
+            LucideIcon::ChevronRight
+        };
+        let folder_icon = if expanded {
+            LucideIcon::FolderOpen
+        } else {
+            LucideIcon::Folder
+        };
+        let element_id = ElementId::Name(format!("tree-dir:{}", path.display()).into());
+        let toggle_path = path;
+
+        div()
+            .id(element_id)
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .pl(indent + px(6.0))
+            .pr_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().secondary))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_dir(&toggle_path, cx);
+            }))
+            .child(
+                Icon::new(chevron)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                Icon::new(folder_icon)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(div().truncate().child(SharedString::from(name)))
+    }
+
+    fn render_tree_file_row(
+        &self,
+        name: String,
+        id: &DocumentId,
+        relative_path: PathBuf,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = self.active_doc.as_ref() == Some(id);
+        let background_color = if is_active {
+            cx.theme().secondary
+        } else {
+            cx.theme().sidebar
+        };
+        let text_color = if is_active {
+            cx.theme().foreground
+        } else {
+            cx.theme().muted_foreground
+        };
+        let indent = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0 + 18.0);
+        let git_badge = self.git_status_for_path(&relative_path).map(|st| {
+            let color = match st {
+                FileStatus::Added | FileStatus::Untracked => cx.theme().success,
+                FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
+                FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
+            };
+            (status_letter(st), color)
+        });
+        let element_id = ElementId::Name(format!("tree-file:{id}").into());
+
+        div()
+            .id(element_id)
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pl(indent)
+            .pr_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .bg(background_color)
+            .text_sm()
+            .text_color(text_color)
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().secondary))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_document_path(&relative_path, window, cx);
+            }))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(Icon::new(LucideIcon::FileText).xsmall())
+                    .child(div().truncate().child(SharedString::from(name))),
+            )
+            .children(git_badge.map(|(letter, color)| {
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .child(letter)
+            }))
+    }
+
+    fn render_tree_row(&self, row: VisibleTreeRow, cx: &mut Context<Self>) -> impl IntoElement {
+        match row {
+            VisibleTreeRow::Directory {
+                name,
+                path,
+                depth,
+                expanded,
+            } => Self::render_tree_dir_row(name, path, depth, expanded, cx).into_any_element(),
+            VisibleTreeRow::File {
+                name,
+                id,
+                relative_path,
+                depth,
+            } => self
+                .render_tree_file_row(name, &id, relative_path, depth, cx)
+                .into_any_element(),
+        }
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.sidebar_mode == SidebarMode::SourceControl {
             return self.render_source_control(cx).into_any_element();
         }
         let title = self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE));
-        let content = match &self.workspace {
-            None => div()
+        let content = if self.workspace.is_none() {
+            div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_EMPTY)))
-                .into_any_element(),
-            Some(workspace) => {
-                let entries: Vec<_> = workspace
-                    .entries()
-                    .map(|entry| {
-                        let id = entry.id().clone();
-                        let rel = entry.relative_path().to_path_buf();
-                        let label: SharedString = id.as_str().to_owned().into();
-                        let is_active = self.active_doc.as_ref() == Some(&id);
-                        (id, rel, label, is_active)
-                    })
-                    .collect();
-
-                if entries.is_empty() {
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.t(&LocalizedMessage::new(keys::EXPLORER_NO_DOCUMENTS)))
-                        .into_any_element()
-                } else {
-                    let mut list = div().v_flex().gap_1().w_full();
-                    for (id, rel, label, is_active) in entries {
-                        let background_color = if is_active {
-                            cx.theme().secondary
-                        } else {
-                            cx.theme().sidebar
-                        };
-                        let text_color = if is_active {
-                            cx.theme().foreground
-                        } else {
-                            cx.theme().muted_foreground
-                        };
-                        let element_id = ElementId::Name(format!("explorer-file:{id}").into());
-                        list = list.child(
-                            div()
-                                .id(element_id)
-                                .h_flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_1()
-                                .rounded(cx.theme().radius)
-                                .bg(background_color)
-                                .text_sm()
-                                .text_color(text_color)
-                                .cursor_pointer()
-                                .hover(|style| style.bg(cx.theme().secondary))
-                                .child(Icon::new(LucideIcon::FileText).xsmall())
-                                .child(div().truncate().child(label))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_document_path(&rel, window, cx);
-                                })),
-                        );
-                    }
-                    list.into_any_element()
+                .into_any_element()
+        } else {
+            let rows = self.file_tree.flatten(&self.expanded_dirs);
+            if rows.is_empty() {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t(&LocalizedMessage::new(keys::EXPLORER_NO_DOCUMENTS)))
+                    .into_any_element()
+            } else {
+                let mut list = div()
+                    .id("explorer-tree-scroll")
+                    .size_full()
+                    .v_flex()
+                    .gap_0p5()
+                    .overflow_y_scroll();
+                for row in rows {
+                    list = list.child(self.render_tree_row(row, cx));
                 }
+                list.into_any_element()
             }
         };
 
@@ -1016,12 +1214,13 @@ impl FolioShell {
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().border)
-            .px_3()
+            .px_2()
             .py_3()
-            .gap_3()
+            .gap_2()
             .overflow_hidden()
             .child(
                 div()
+                    .px_2()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(cx.theme().muted_foreground)
@@ -1440,6 +1639,7 @@ impl Render for FolioShell {
             self.render_editor_area(cx).into_any_element()
         };
 
+        let dock_rail = self.render_dock_rail(cx).into_any_element();
         let title_bar = self.render_title_bar(cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
         let palette = self
@@ -1477,7 +1677,16 @@ impl Render for FolioShell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(title_bar)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(workspace))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .h_flex()
+                    .overflow_hidden()
+                    .child(dock_rail)
+                    .child(div().flex_1().min_w_0().h_full().child(workspace)),
+            )
             .children(diagnostics_panel)
             .child(status_bar)
             .children(palette)

@@ -2,6 +2,7 @@
 
 mod command_palette;
 mod diagnostics_panel;
+mod file_tree;
 mod git_panel;
 mod preview;
 mod shell;
