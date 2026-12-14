@@ -2057,6 +2057,8 @@ impl FolioShell {
             )
     }
 
+    // Declarative diff pane with working-tree/staged metadata header.
+    #[expect(clippy::too_many_lines)]
     fn render_diff_pane(&self, active: &ActiveDiff, cx: &mut Context<Self>) -> impl IntoElement {
         let label = active.label.clone();
         let diff_kind = if active.staged {
@@ -2074,7 +2076,15 @@ impl FolioShell {
         let body = if has_files {
             div()
                 .size_full()
-                .child(Diff::new(&self.diff_state))
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .child(
+                    Diff::new(&self.diff_state)
+                        .size_full()
+                        .soft_wrap(true)
+                        .sticky_header(false),
+                )
                 .into_any_element()
         } else {
             div()
@@ -2090,6 +2100,9 @@ impl FolioShell {
 
         div()
             .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
             .v_flex()
             .bg(cx.theme().background)
             .child(
@@ -2140,7 +2153,15 @@ impl FolioShell {
                             .on_click(cx.listener(Self::close_git_diff)),
                     ),
             )
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(body),
+            )
     }
 
     // Flat declarative dispatch over the five settings categories.
@@ -2326,6 +2347,9 @@ impl FolioShell {
 
         div()
             .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
             .v_flex()
             .bg(cx.theme().background)
             .child(
