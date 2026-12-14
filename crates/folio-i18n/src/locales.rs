@@ -88,6 +88,30 @@ pub mod keys {
     pub const COMMAND_PALETTE_OPEN: MessageKey = MessageKey::from_static("command_palette.open");
     /// Message shown when a command palette filter matches nothing.
     pub const COMMAND_PALETTE_EMPTY: MessageKey = MessageKey::from_static("command_palette.empty");
+    /// Sidebar section heading for Git source control.
+    pub const GIT_TITLE: MessageKey = MessageKey::from_static("git.title");
+    /// Message shown when a Git repository has no uncommitted changes.
+    pub const GIT_CLEAN: MessageKey = MessageKey::from_static("git.clean");
+    /// Tooltip for refreshing Git repository status.
+    pub const GIT_ACTION_REFRESH: MessageKey = MessageKey::from_static("git.action.refresh");
+    /// Tooltip for staging a file.
+    pub const GIT_ACTION_STAGE: MessageKey = MessageKey::from_static("git.action.stage");
+    /// Tooltip for unstaging a file.
+    pub const GIT_ACTION_UNSTAGE: MessageKey = MessageKey::from_static("git.action.unstage");
+    /// Button label for committing staged changes.
+    pub const GIT_ACTION_COMMIT: MessageKey = MessageKey::from_static("git.action.commit");
+    /// Tooltip for switching between Explorer and Source Control sidebar views.
+    pub const GIT_ACTION_TOGGLE_VIEW: MessageKey =
+        MessageKey::from_static("git.action.toggle_view");
+    /// Placeholder for the Git commit message input.
+    pub const GIT_COMMIT_PLACEHOLDER: MessageKey =
+        MessageKey::from_static("git.commit.placeholder");
+    /// Heading for the staged changes section.
+    pub const GIT_SECTION_STAGED: MessageKey = MessageKey::from_static("git.section.staged");
+    /// Heading for the unstaged changes section.
+    pub const GIT_SECTION_CHANGES: MessageKey = MessageKey::from_static("git.section.changes");
+    /// Message shown when no diff is available for the selected file.
+    pub const GIT_DIFF_EMPTY: MessageKey = MessageKey::from_static("git.diff.empty");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -151,6 +175,17 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::COMMAND_PALETTE_PLACEHOLDER, "Type a command…")
         .with_message(keys::COMMAND_PALETTE_OPEN, "Commands")
         .with_message(keys::COMMAND_PALETTE_EMPTY, "No matching commands")
+        .with_message(keys::GIT_TITLE, "Source Control")
+        .with_message(keys::GIT_CLEAN, "Working tree clean")
+        .with_message(keys::GIT_ACTION_REFRESH, "Refresh status")
+        .with_message(keys::GIT_ACTION_STAGE, "Stage file")
+        .with_message(keys::GIT_ACTION_UNSTAGE, "Unstage file")
+        .with_message(keys::GIT_ACTION_COMMIT, "Commit")
+        .with_message(keys::GIT_ACTION_TOGGLE_VIEW, "Toggle source control")
+        .with_message(keys::GIT_COMMIT_PLACEHOLDER, "Commit message…")
+        .with_message(keys::GIT_SECTION_STAGED, "Staged")
+        .with_message(keys::GIT_SECTION_CHANGES, "Changes")
+        .with_message(keys::GIT_DIFF_EMPTY, "No diff preview available")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
