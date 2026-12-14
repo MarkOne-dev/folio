@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,50 +33,76 @@ impl fmt::Display for DocumentId {
     }
 }
 
-/// Supported documentation source formats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DocumentFormat {
-    /// Typst source document (`.typ`).
-    Typst,
-    /// Markdown or MDX document (`.md`, `.markdown`, `.mdx`).
-    Markdown,
-    /// `AsciiDoc` document (`.adoc`, `.asciidoc`).
-    AsciiDoc,
-    /// Unrecognized or unsupported format.
-    Unknown,
-}
+/// Open, extensible identifier for a documentation source format.
+///
+/// Built-in formats are exposed as associated constants ([`Self::TYPST`],
+/// [`Self::MARKDOWN`], [`Self::ASCIIDOC`]), and external engines or plugins
+/// can define custom formats via [`Self::from_static`] or [`Self::new`]
+/// without modifying `folio-core`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DocumentFormat(Cow<'static, str>);
 
 impl DocumentFormat {
-    /// Infers the document format from a file path extension.
+    /// Typst source document (`.typ`).
+    pub const TYPST: Self = Self::from_static("typst");
+    /// Markdown or MDX document (`.md`, `.markdown`, `.mdx`).
+    pub const MARKDOWN: Self = Self::from_static("markdown");
+    /// `AsciiDoc` document (`.adoc`, `.asciidoc`).
+    pub const ASCIIDOC: Self = Self::from_static("asciidoc");
+    /// Unrecognized or unsupported format.
+    pub const UNKNOWN: Self = Self::from_static("unknown");
+
+    /// Creates a format identifier from a static lowercase string slice.
+    #[must_use]
+    pub const fn from_static(name: &'static str) -> Self {
+        Self(Cow::Borrowed(name))
+    }
+
+    /// Creates a format identifier from a string-like value.
+    #[must_use]
+    pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
+        Self(name.into())
+    }
+
+    /// Infers a built-in document format from a file path extension.
+    ///
+    /// Returns [`Self::UNKNOWN`] when the extension does not match a built-in format.
     #[must_use]
     pub fn from_path(path: &Path) -> Self {
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            return Self::Unknown;
+            return Self::UNKNOWN;
         };
 
         if ext.eq_ignore_ascii_case("typ") {
-            Self::Typst
+            Self::TYPST
         } else if ext.eq_ignore_ascii_case("md")
             || ext.eq_ignore_ascii_case("markdown")
             || ext.eq_ignore_ascii_case("mdx")
         {
-            Self::Markdown
+            Self::MARKDOWN
         } else if ext.eq_ignore_ascii_case("adoc") || ext.eq_ignore_ascii_case("asciidoc") {
-            Self::AsciiDoc
+            Self::ASCIIDOC
         } else {
-            Self::Unknown
+            Self::UNKNOWN
         }
     }
 
-    /// Returns a short lowercase identifier suitable for logs or engine matching.
+    /// Returns `true` when this format equals [`Self::UNKNOWN`].
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Typst => "typst",
-            Self::Markdown => "markdown",
-            Self::AsciiDoc => "asciidoc",
-            Self::Unknown => "unknown",
-        }
+    pub fn is_unknown(&self) -> bool {
+        self.as_str() == Self::UNKNOWN.as_str()
+    }
+
+    /// Returns the format identifier as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DocumentFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -275,8 +302,8 @@ impl DocumentSnapshot {
 
     /// Returns the detected document format.
     #[must_use]
-    pub const fn format(&self) -> DocumentFormat {
-        self.format
+    pub const fn format(&self) -> &DocumentFormat {
+        &self.format
     }
 
     /// Returns the monotonically increasing revision number.
