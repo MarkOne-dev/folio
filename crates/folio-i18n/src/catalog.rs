@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use crate::{LocalizedMessage, MessageArgs};
+use crate::{LocalizedMessage, MessageArgs, MessageKey};
 
 /// A BCP 47-style locale identifier (for example `en`, `es`, or `en-US`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,7 +87,7 @@ pub trait MessageCatalog: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct InMemoryCatalog {
     locale: LocaleId,
-    entries: BTreeMap<Cow<'static, str>, MessageEntry>,
+    entries: BTreeMap<MessageKey, MessageEntry>,
 }
 
 impl InMemoryCatalog {
@@ -104,7 +104,7 @@ impl InMemoryCatalog {
     #[must_use]
     pub fn with_message(
         mut self,
-        key: impl Into<Cow<'static, str>>,
+        key: impl Into<MessageKey>,
         template: impl Into<Cow<'static, str>>,
     ) -> Self {
         self.entries
@@ -116,7 +116,7 @@ impl InMemoryCatalog {
     #[must_use]
     pub fn with_plural(
         mut self,
-        key: impl Into<Cow<'static, str>>,
+        key: impl Into<MessageKey>,
         one: impl Into<Cow<'static, str>>,
         other: impl Into<Cow<'static, str>>,
     ) -> Self {
@@ -137,7 +137,9 @@ impl MessageCatalog for InMemoryCatalog {
     }
 
     fn lookup(&self, key: &str, plural_count: Option<i64>) -> Option<&str> {
-        self.entries.get(key).map(|entry| entry.select(plural_count))
+        self.entries
+            .get(key)
+            .map(|entry| entry.select(plural_count))
     }
 }
 

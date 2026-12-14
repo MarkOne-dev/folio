@@ -32,6 +32,12 @@ impl fmt::Display for MessageKey {
     }
 }
 
+impl std::borrow::Borrow<str> for MessageKey {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl From<&'static str> for MessageKey {
     fn from(value: &'static str) -> Self {
         Self::from_static(value)
@@ -112,7 +118,11 @@ impl MessageArgs {
 
     /// Inserts or replaces a named argument and returns `self` for chaining.
     #[must_use]
-    pub fn with(mut self, name: impl Into<Cow<'static, str>>, value: impl Into<MessageArg>) -> Self {
+    pub fn with(
+        mut self,
+        name: impl Into<Cow<'static, str>>,
+        value: impl Into<MessageArg>,
+    ) -> Self {
         self.values.insert(name.into(), value.into());
         self
     }
