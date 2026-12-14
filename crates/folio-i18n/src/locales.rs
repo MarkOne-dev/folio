@@ -156,6 +156,15 @@ pub mod keys {
     pub const GIT_HISTORY_EMPTY: MessageKey = MessageKey::from_static("git.history.empty");
     /// Label above the changed files list inside Commit Detail.
     pub const GIT_COMMIT_FILES: MessageKey = MessageKey::from_static("git.commit.files");
+    /// Placeholder inside the branch switcher search input.
+    pub const GIT_BRANCH_PLACEHOLDER: MessageKey =
+        MessageKey::from_static("git.branch.placeholder");
+    /// Action label to create and switch to a new branch (`name`).
+    pub const GIT_BRANCH_CREATE: MessageKey = MessageKey::from_static("git.branch.create");
+    /// Empty state when no local branches match the filter.
+    pub const GIT_BRANCH_EMPTY: MessageKey = MessageKey::from_static("git.branch.empty");
+    /// Tooltip for the clickable branch indicator in the status bar.
+    pub const GIT_BRANCH_SWITCH: MessageKey = MessageKey::from_static("git.branch.switch");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -268,6 +277,10 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::GIT_TAB_HISTORY, "History")
         .with_message(keys::GIT_HISTORY_EMPTY, "No commits yet")
         .with_message(keys::GIT_COMMIT_FILES, "Files changed")
+        .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Switch or create branch…")
+        .with_message(keys::GIT_BRANCH_CREATE, "Create branch '{name}'")
+        .with_message(keys::GIT_BRANCH_EMPTY, "No matching branches")
+        .with_message(keys::GIT_BRANCH_SWITCH, "Switch branch")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -401,4 +414,8 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::GIT_TAB_HISTORY, "Historial")
         .with_message(keys::GIT_HISTORY_EMPTY, "Aún no hay commits")
         .with_message(keys::GIT_COMMIT_FILES, "Archivos modificados")
+        .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Cambiar o crear rama…")
+        .with_message(keys::GIT_BRANCH_CREATE, "Crear rama '{name}'")
+        .with_message(keys::GIT_BRANCH_EMPTY, "No hay ramas que coincidan")
+        .with_message(keys::GIT_BRANCH_SWITCH, "Cambiar de rama")
 }
