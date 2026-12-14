@@ -1,8 +1,9 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use folio_core::{DocumentEngine, DocumentFormat};
 
-/// Thread-safe registry of document engines dispatched by [`DocumentFormat`].
+/// Thread-safe registry of document engines dispatched by [`DocumentFormat`] or path extension.
 #[derive(Default, Clone)]
 pub struct EngineRegistry {
     engines: Vec<Arc<dyn DocumentEngine>>,
@@ -26,10 +27,19 @@ impl EngineRegistry {
 
     /// Returns the first registered engine capable of handling `format`.
     #[must_use]
-    pub fn find_for_format(&self, format: DocumentFormat) -> Option<Arc<dyn DocumentEngine>> {
+    pub fn find_for_format(&self, format: &DocumentFormat) -> Option<Arc<dyn DocumentEngine>> {
         self.engines
             .iter()
             .find(|engine| engine.supports(format))
+            .cloned()
+    }
+
+    /// Returns the first registered engine recognizing the extension of `path`.
+    #[must_use]
+    pub fn find_for_path(&self, path: &Path) -> Option<Arc<dyn DocumentEngine>> {
+        self.engines
+            .iter()
+            .find(|engine| engine.supports_path(path))
             .cloned()
     }
 

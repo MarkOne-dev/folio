@@ -38,7 +38,12 @@ impl DocumentEngine for TypstEngine {
     }
 
     fn supported_formats(&self) -> &[DocumentFormat] {
-        &[DocumentFormat::Typst]
+        static FORMATS: [DocumentFormat; 1] = [DocumentFormat::TYPST];
+        &FORMATS
+    }
+
+    fn supported_extensions(&self) -> &[&str] {
+        &["typ"]
     }
 
     fn capabilities(&self) -> EngineCapabilities {
@@ -56,7 +61,7 @@ impl DocumentEngine for TypstEngine {
         resolver: &dyn WorkspaceFileResolver,
     ) -> Result<CompiledDocument, CoreError> {
         if !self.supports(document.format()) {
-            return Err(CoreError::UnsupportedFormat(document.format()));
+            return Err(CoreError::UnsupportedFormat(document.format().clone()));
         }
 
         let world = FolioTypstWorld::new(document, resolver)?;
@@ -109,7 +114,7 @@ impl DocumentEngine for TypstEngine {
         format: ExportFormat,
     ) -> Result<Vec<u8>, CoreError> {
         if !self.supports(document.format()) {
-            return Err(CoreError::UnsupportedFormat(document.format()));
+            return Err(CoreError::UnsupportedFormat(document.format().clone()));
         }
 
         let world = FolioTypstWorld::new(document, resolver)?;

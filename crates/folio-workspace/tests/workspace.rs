@@ -44,7 +44,7 @@ fn buffer_should_edit_increment_revision_and_validate_utf8_boundaries() {
     let mut buffer = DocumentBuffer::new(
         DocumentId::new("intro.typ"),
         PathBuf::from("intro.typ"),
-        DocumentFormat::Typst,
+        DocumentFormat::TYPST,
         "Hola áé",
     );
 

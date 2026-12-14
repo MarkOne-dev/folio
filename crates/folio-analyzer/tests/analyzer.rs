@@ -45,7 +45,7 @@ fn analyzer_should_detect_broken_typst_includes_and_missing_images() {
     let doc = DocumentSnapshot::new(
         DocumentId::new("docs/guide.typ"),
         PathBuf::from("docs/guide.typ"),
-        DocumentFormat::Typst,
+        DocumentFormat::TYPST,
         1,
         source,
     );
@@ -77,7 +77,7 @@ See [ok](ok.md), [web](https://example.com), [sec](#intro), and [gone](missing.m
     let doc = DocumentSnapshot::new(
         DocumentId::new("docs/index.md"),
         PathBuf::from("docs/index.md"),
-        DocumentFormat::Markdown,
+        DocumentFormat::MARKDOWN,
         1,
         source,
     );
@@ -95,7 +95,7 @@ fn analyzer_should_merge_and_sort_engine_and_rule_diagnostics() {
     let doc = DocumentSnapshot::new(
         DocumentId::new("main.typ"),
         PathBuf::from("main.typ"),
-        DocumentFormat::Typst,
+        DocumentFormat::TYPST,
         1,
         "#include \"missing.typ\"",
     );

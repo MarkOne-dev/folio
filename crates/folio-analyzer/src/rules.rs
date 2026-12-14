@@ -26,8 +26,8 @@ impl DiagnosticRule for BrokenLinkRule {
         BROKEN_LINK_ID
     }
 
-    fn applies_to(&self, format: DocumentFormat) -> bool {
-        matches!(format, DocumentFormat::Typst | DocumentFormat::Markdown)
+    fn applies_to(&self, format: &DocumentFormat) -> bool {
+        format == &DocumentFormat::TYPST || format == &DocumentFormat::MARKDOWN
     }
 
     fn check(
@@ -35,14 +35,14 @@ impl DiagnosticRule for BrokenLinkRule {
         document: &DocumentSnapshot,
         resolver: &dyn WorkspaceFileResolver,
     ) -> Vec<Diagnostic> {
-        let refs = match document.format() {
-            DocumentFormat::Typst => {
-                let mut found = scan_quoted_calls(document.text(), "#include");
-                found.extend(scan_quoted_calls(document.text(), "#import"));
-                found
-            }
-            DocumentFormat::Markdown => scan_markdown_links(document.text(), false),
-            _ => Vec::new(),
+        let refs = if document.format() == &DocumentFormat::TYPST {
+            let mut found = scan_quoted_calls(document.text(), "#include");
+            found.extend(scan_quoted_calls(document.text(), "#import"));
+            found
+        } else if document.format() == &DocumentFormat::MARKDOWN {
+            scan_markdown_links(document.text(), false)
+        } else {
+            Vec::new()
         };
 
         refs.into_iter()
@@ -79,8 +79,8 @@ impl DiagnosticRule for MissingAssetRule {
         MISSING_ASSET_ID
     }
 
-    fn applies_to(&self, format: DocumentFormat) -> bool {
-        matches!(format, DocumentFormat::Typst | DocumentFormat::Markdown)
+    fn applies_to(&self, format: &DocumentFormat) -> bool {
+        format == &DocumentFormat::TYPST || format == &DocumentFormat::MARKDOWN
     }
 
     fn check(
@@ -88,10 +88,12 @@ impl DiagnosticRule for MissingAssetRule {
         document: &DocumentSnapshot,
         resolver: &dyn WorkspaceFileResolver,
     ) -> Vec<Diagnostic> {
-        let refs = match document.format() {
-            DocumentFormat::Typst => scan_quoted_calls(document.text(), "#image"),
-            DocumentFormat::Markdown => scan_markdown_links(document.text(), true),
-            _ => Vec::new(),
+        let refs = if document.format() == &DocumentFormat::TYPST {
+            scan_quoted_calls(document.text(), "#image")
+        } else if document.format() == &DocumentFormat::MARKDOWN {
+            scan_markdown_links(document.text(), true)
+        } else {
+            Vec::new()
         };
 
         refs.into_iter()

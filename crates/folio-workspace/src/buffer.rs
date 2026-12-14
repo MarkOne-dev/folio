@@ -44,8 +44,8 @@ impl DocumentBuffer {
 
     /// Returns the detected document format.
     #[must_use]
-    pub const fn format(&self) -> DocumentFormat {
-        self.format
+    pub const fn format(&self) -> &DocumentFormat {
+        &self.format
     }
 
     /// Returns the current monotonically increasing revision number.
@@ -159,7 +159,7 @@ impl DocumentBuffer {
         DocumentSnapshot::new(
             self.id.clone(),
             self.path.clone(),
-            self.format,
+            self.format.clone(),
             self.revision,
             self.rope.to_string(),
         )
