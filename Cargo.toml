@@ -16,6 +16,7 @@ folio-workspace = { path = "crates/folio-workspace" }
 folio-analyzer = { path = "crates/folio-analyzer" }
 folio-engine-typst = { path = "crates/folio-engine-typst" }
 folio-runtime = { path = "crates/folio-runtime" }
+folio-vcs = { path = "crates/folio-vcs" }
 notify = "8"
 ropey = "1"
 thiserror = "2"
