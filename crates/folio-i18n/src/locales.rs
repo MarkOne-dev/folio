@@ -150,8 +150,10 @@ pub mod keys {
         MessageKey::from_static("settings.git.auto_refresh");
     /// Source control tab label: Changes.
     pub const GIT_TAB_CHANGES: MessageKey = MessageKey::from_static("git.tab.changes");
-    /// Source control tab label: History / Graph.
+    /// Source control tab label: Commit History (commits only).
     pub const GIT_TAB_HISTORY: MessageKey = MessageKey::from_static("git.tab.history");
+    /// Source control tab label: Branch Graph / Tree.
+    pub const GIT_TAB_GRAPH: MessageKey = MessageKey::from_static("git.tab.graph");
     /// Empty state shown when the repository has no commits yet.
     pub const GIT_HISTORY_EMPTY: MessageKey = MessageKey::from_static("git.history.empty");
     /// Label above the changed files list inside Commit Detail.
@@ -292,6 +294,7 @@ pub fn english() -> InMemoryCatalog {
         )
         .with_message(keys::GIT_TAB_CHANGES, "Changes")
         .with_message(keys::GIT_TAB_HISTORY, "History")
+        .with_message(keys::GIT_TAB_GRAPH, "Graph")
         .with_message(keys::GIT_HISTORY_EMPTY, "No commits yet")
         .with_message(keys::GIT_COMMIT_FILES, "Files changed")
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Switch or create branch…")
@@ -437,6 +440,7 @@ pub fn spanish() -> InMemoryCatalog {
         )
         .with_message(keys::GIT_TAB_CHANGES, "Cambios")
         .with_message(keys::GIT_TAB_HISTORY, "Historial")
+        .with_message(keys::GIT_TAB_GRAPH, "Árbol")
         .with_message(keys::GIT_HISTORY_EMPTY, "Aún no hay commits")
         .with_message(keys::GIT_COMMIT_FILES, "Archivos modificados")
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Cambiar o crear rama…")
