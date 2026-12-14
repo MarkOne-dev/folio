@@ -197,3 +197,28 @@ fn git_provider_should_return_commit_log_graph_and_detail() {
         assert_ne!(detail.patch, "");
     }
 }
+
+#[test]
+fn git_provider_should_list_create_and_checkout_branches() {
+    let repo = TempRepo::new("branches");
+    repo.init_git();
+    let provider = GitCliProvider::new();
+
+    let _ = fs::write(repo.path().join("README.md"), "# Folio\n");
+    assert!(
+        provider
+            .stage_file(repo.path(), Path::new("README.md"))
+            .is_ok()
+    );
+    assert!(provider.commit(repo.path(), "chore: init").is_ok());
+
+    assert!(provider.create_branch(repo.path(), "develop").is_ok());
+    let branches = provider.list_branches(repo.path()).ok().unwrap_or_default();
+    assert_eq!(branches.len(), 2);
+    assert!(branches.iter().any(|b| b.name == "develop" && b.is_current));
+    assert!(branches.iter().any(|b| b.name == "main" && !b.is_current));
+
+    assert!(provider.checkout_branch(repo.path(), "main").is_ok());
+    let after = provider.list_branches(repo.path()).ok().unwrap_or_default();
+    assert!(after.iter().any(|b| b.name == "main" && b.is_current));
+}

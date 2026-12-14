@@ -198,6 +198,15 @@ impl CommitSummary {
     }
 }
 
+/// Metadata for a local Git branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchInfo {
+    /// Local branch name (for example `main` or `develop`).
+    pub name: String,
+    /// Whether this branch is currently checked out (`HEAD`).
+    pub is_current: bool,
+}
+
 /// Full details and unified diff for a selected commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitDetail {
@@ -266,4 +275,25 @@ pub trait VcsProvider: Send + Sync {
     ///
     /// Returns [`VcsError`] if the commit cannot be inspected.
     fn commit_detail(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError>;
+
+    /// Lists local branches sorted alphabetically with the current branch flagged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if listing branches fails.
+    fn list_branches(&self, repo_root: &Path) -> Result<Vec<BranchInfo>, VcsError>;
+
+    /// Switches the working tree to an existing local branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if checkout fails.
+    fn checkout_branch(&self, repo_root: &Path, name: &str) -> Result<(), VcsError>;
+
+    /// Creates a new local branch from `HEAD` and checks it out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if branch creation fails.
+    fn create_branch(&self, repo_root: &Path, name: &str) -> Result<(), VcsError>;
 }
