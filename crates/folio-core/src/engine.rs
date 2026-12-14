@@ -201,12 +201,27 @@ pub trait DocumentEngine: Send + Sync {
     /// Returns the document formats handled by this engine.
     fn supported_formats(&self) -> &[DocumentFormat];
 
+    /// Returns the lowercase file extensions (without leading dot) handled by this engine.
+    fn supported_extensions(&self) -> &[&str] {
+        &[]
+    }
+
     /// Returns the capabilities advertised by this engine.
     fn capabilities(&self) -> EngineCapabilities;
 
     /// Returns `true` if this engine can handle the given format.
-    fn supports(&self, format: DocumentFormat) -> bool {
-        self.supported_formats().contains(&format)
+    fn supports(&self, format: &DocumentFormat) -> bool {
+        self.supported_formats().contains(format)
+    }
+
+    /// Returns `true` if this engine recognizes the extension of `path`.
+    fn supports_path(&self, path: &Path) -> bool {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return false;
+        };
+        self.supported_extensions()
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
     }
 
     /// Compiles a document snapshot into outline entries, diagnostics, and preview pages.

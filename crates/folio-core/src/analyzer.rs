@@ -9,7 +9,7 @@ pub trait DiagnosticRule: Send + Sync {
     fn id(&self) -> &str;
 
     /// Returns `true` if this rule applies to the given document format.
-    fn applies_to(&self, format: DocumentFormat) -> bool;
+    fn applies_to(&self, format: &DocumentFormat) -> bool;
 
     /// Inspects a document snapshot and returns any discovered diagnostics.
     fn check(

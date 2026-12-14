@@ -31,7 +31,12 @@ impl DocumentEngine for StubEngine {
     }
 
     fn supported_formats(&self) -> &[DocumentFormat] {
-        &[DocumentFormat::Typst]
+        static FORMATS: [DocumentFormat; 1] = [DocumentFormat::TYPST];
+        &FORMATS
+    }
+
+    fn supported_extensions(&self) -> &[&str] {
+        &["typ"]
     }
 
     fn capabilities(&self) -> EngineCapabilities {
@@ -49,7 +54,7 @@ impl DocumentEngine for StubEngine {
         _resolver: &dyn WorkspaceFileResolver,
     ) -> Result<CompiledDocument, CoreError> {
         if !self.supports(document.format()) {
-            return Err(CoreError::UnsupportedFormat(document.format()));
+            return Err(CoreError::UnsupportedFormat(document.format().clone()));
         }
 
         let page = PreviewPage::new(1, 595.0, 842.0, RenderedContent::Svg("<svg/>".to_owned()));
@@ -79,20 +84,27 @@ impl DocumentEngine for StubEngine {
 fn document_format_should_detect_supported_extensions() {
     assert_eq!(
         DocumentFormat::from_path(Path::new("docs/intro.typ")),
-        DocumentFormat::Typst
+        DocumentFormat::TYPST
     );
     assert_eq!(
         DocumentFormat::from_path(Path::new("docs/guide.mdx")),
-        DocumentFormat::Markdown
+        DocumentFormat::MARKDOWN
     );
     assert_eq!(
         DocumentFormat::from_path(Path::new("docs/spec.adoc")),
-        DocumentFormat::AsciiDoc
+        DocumentFormat::ASCIIDOC
     );
     assert_eq!(
         DocumentFormat::from_path(Path::new("docs/data.csv")),
-        DocumentFormat::Unknown
+        DocumentFormat::UNKNOWN
     );
+}
+
+#[test]
+fn document_format_should_support_custom_external_formats() {
+    let custom = DocumentFormat::from_static("latex");
+    assert!(!custom.is_unknown());
+    assert_eq!(custom.as_str(), "latex");
 }
 
 #[test]
@@ -145,7 +157,7 @@ fn stub_engine_should_compile_typst_and_reject_unsupported_format() {
     let typst_doc = DocumentSnapshot::new(
         DocumentId::new("main.typ"),
         PathBuf::from("main.typ"),
-        DocumentFormat::Typst,
+        DocumentFormat::TYPST,
         1,
         "= Hello",
     );
@@ -155,14 +167,14 @@ fn stub_engine_should_compile_typst_and_reject_unsupported_format() {
     let unknown_doc = DocumentSnapshot::new(
         DocumentId::new("notes.txt"),
         PathBuf::from("notes.txt"),
-        DocumentFormat::Unknown,
+        DocumentFormat::UNKNOWN,
         1,
         "plain",
     );
     let err = engine.compile(&unknown_doc, &resolver);
     assert!(matches!(
         err,
-        Err(CoreError::UnsupportedFormat(DocumentFormat::Unknown))
+        Err(CoreError::UnsupportedFormat(ref format)) if format == &DocumentFormat::UNKNOWN
     ));
 }
 

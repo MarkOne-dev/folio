@@ -32,8 +32,8 @@ impl DocumentEntry {
 
     /// Returns the detected document format.
     #[must_use]
-    pub const fn format(&self) -> DocumentFormat {
-        self.format
+    pub const fn format(&self) -> &DocumentFormat {
+        &self.format
     }
 }
 
@@ -104,7 +104,7 @@ impl Workspace {
                 self.walk_dir(&path, discovered)?;
             } else if file_type.is_file() {
                 let format = DocumentFormat::from_path(&path);
-                if format == DocumentFormat::Unknown {
+                if format.is_unknown() {
                     continue;
                 }
                 if let Ok(relative) = path.strip_prefix(&self.root) {

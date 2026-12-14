@@ -22,7 +22,7 @@ async fn runtime_should_compile_typst_and_merge_analyzer_diagnostics() {
     let doc = DocumentSnapshot::new(
         DocumentId::new("main.typ"),
         PathBuf::from("main.typ"),
-        DocumentFormat::Typst,
+        DocumentFormat::TYPST,
         1,
         "= Folio Runtime\n\n#image(\"missing.png\")",
     );
@@ -67,7 +67,7 @@ async fn runtime_should_report_unsupported_format_without_registered_engine() {
     let doc = DocumentSnapshot::new(
         DocumentId::new("notes.adoc"),
         PathBuf::from("notes.adoc"),
-        DocumentFormat::AsciiDoc,
+        DocumentFormat::ASCIIDOC,
         1,
         "= Notes",
     );
