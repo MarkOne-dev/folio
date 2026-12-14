@@ -112,9 +112,47 @@ pub mod keys {
     pub const GIT_SECTION_CHANGES: MessageKey = MessageKey::from_static("git.section.changes");
     /// Message shown when no diff is available for the selected file.
     pub const GIT_DIFF_EMPTY: MessageKey = MessageKey::from_static("git.diff.empty");
+    /// Settings view title and tooltip.
+    pub const SETTINGS_TITLE: MessageKey = MessageKey::from_static("settings.title");
+    /// Settings category: General.
+    pub const SETTINGS_CAT_GENERAL: MessageKey = MessageKey::from_static("settings.cat.general");
+    /// Settings category: Editor.
+    pub const SETTINGS_CAT_EDITOR: MessageKey = MessageKey::from_static("settings.cat.editor");
+    /// Settings category: Preview.
+    pub const SETTINGS_CAT_PREVIEW: MessageKey = MessageKey::from_static("settings.cat.preview");
+    /// Settings category: Analyzer.
+    pub const SETTINGS_CAT_ANALYZER: MessageKey = MessageKey::from_static("settings.cat.analyzer");
+    /// Settings category: Git.
+    pub const SETTINGS_CAT_GIT: MessageKey = MessageKey::from_static("settings.cat.git");
+    /// Setting label: soft wrap.
+    pub const SETTINGS_EDITOR_SOFT_WRAP: MessageKey =
+        MessageKey::from_static("settings.editor.soft_wrap");
+    /// Setting label: auto save.
+    pub const SETTINGS_EDITOR_AUTO_SAVE: MessageKey =
+        MessageKey::from_static("settings.editor.auto_save");
+    /// Setting label: preview open by default.
+    pub const SETTINGS_PREVIEW_OPEN_DEFAULT: MessageKey =
+        MessageKey::from_static("settings.preview.open_default");
+    /// Setting label: preview auto compile.
+    pub const SETTINGS_PREVIEW_AUTO_COMPILE: MessageKey =
+        MessageKey::from_static("settings.preview.auto_compile");
+    /// Setting label: analyzer broken link rule.
+    pub const SETTINGS_ANALYZER_BROKEN_LINK: MessageKey =
+        MessageKey::from_static("settings.analyzer.broken_link");
+    /// Setting label: analyzer missing asset rule.
+    pub const SETTINGS_ANALYZER_MISSING_ASSET: MessageKey =
+        MessageKey::from_static("settings.analyzer.missing_asset");
+    /// Setting label: git badges in file tree.
+    pub const SETTINGS_GIT_TREE_BADGES: MessageKey =
+        MessageKey::from_static("settings.git.tree_badges");
+    /// Setting label: git auto refresh on save.
+    pub const SETTINGS_GIT_AUTO_REFRESH: MessageKey =
+        MessageKey::from_static("settings.git.auto_refresh");
 }
 
 /// Returns the default English (`en`) baseline catalog.
+// Static locale catalog table; kept flat for readability.
+#[expect(clippy::too_many_lines)]
 #[must_use]
 pub fn english() -> InMemoryCatalog {
     InMemoryCatalog::new(LocaleId::from_static("en"))
@@ -186,9 +224,43 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::GIT_SECTION_STAGED, "Staged")
         .with_message(keys::GIT_SECTION_CHANGES, "Changes")
         .with_message(keys::GIT_DIFF_EMPTY, "No diff preview available")
+        .with_message(keys::SETTINGS_TITLE, "Settings")
+        .with_message(keys::SETTINGS_CAT_GENERAL, "General")
+        .with_message(keys::SETTINGS_CAT_EDITOR, "Editor")
+        .with_message(keys::SETTINGS_CAT_PREVIEW, "Preview")
+        .with_message(keys::SETTINGS_CAT_ANALYZER, "Analyzer")
+        .with_message(keys::SETTINGS_CAT_GIT, "Git")
+        .with_message(keys::SETTINGS_EDITOR_SOFT_WRAP, "Soft wrap long lines")
+        .with_message(
+            keys::SETTINGS_EDITOR_AUTO_SAVE,
+            "Auto-save when switching tabs",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_OPEN_DEFAULT,
+            "Show split preview by default",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_AUTO_COMPILE,
+            "Compile automatically while editing",
+        )
+        .with_message(keys::SETTINGS_ANALYZER_BROKEN_LINK, "Check broken links")
+        .with_message(
+            keys::SETTINGS_ANALYZER_MISSING_ASSET,
+            "Check missing assets",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_TREE_BADGES,
+            "Show Git status badges in Explorer",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_AUTO_REFRESH,
+            "Refresh Git status on save",
+        )
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
+// Static locale catalog table; kept flat for readability.
+#[expect(clippy::too_many_lines)]
 #[must_use]
 pub fn spanish() -> InMemoryCatalog {
     InMemoryCatalog::new(LocaleId::from_static("es"))
@@ -281,4 +353,36 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::GIT_SECTION_STAGED, "Preparados")
         .with_message(keys::GIT_SECTION_CHANGES, "Cambios")
         .with_message(keys::GIT_DIFF_EMPTY, "Sin vista previa de diferencias")
+        .with_message(keys::SETTINGS_TITLE, "Ajustes")
+        .with_message(keys::SETTINGS_CAT_GENERAL, "General")
+        .with_message(keys::SETTINGS_CAT_EDITOR, "Editor")
+        .with_message(keys::SETTINGS_CAT_PREVIEW, "Vista previa")
+        .with_message(keys::SETTINGS_CAT_ANALYZER, "Analizador")
+        .with_message(keys::SETTINGS_CAT_GIT, "Git")
+        .with_message(keys::SETTINGS_EDITOR_SOFT_WRAP, "Ajustar líneas largas")
+        .with_message(
+            keys::SETTINGS_EDITOR_AUTO_SAVE,
+            "Guardar automáticamente al cambiar de pestaña",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_OPEN_DEFAULT,
+            "Mostrar vista previa dividida por defecto",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_AUTO_COMPILE,
+            "Compilar automáticamente al editar",
+        )
+        .with_message(keys::SETTINGS_ANALYZER_BROKEN_LINK, "Validar enlaces rotos")
+        .with_message(
+            keys::SETTINGS_ANALYZER_MISSING_ASSET,
+            "Validar recursos faltantes",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_TREE_BADGES,
+            "Mostrar badges de Git en el Explorador",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_AUTO_REFRESH,
+            "Actualizar estado Git al guardar",
+        )
 }
