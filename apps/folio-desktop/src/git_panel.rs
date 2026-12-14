@@ -18,8 +18,10 @@ pub enum GitSidebarTab {
     /// Working tree staged and unstaged changes.
     #[default]
     Changes,
-    /// Visual commit graph across branches.
+    /// Linear commit history list (commits only).
     History,
+    /// Visual commit graph / branch tree across branches.
+    Graph,
 }
 
 /// Compact single-character badge letter representing a Git file status.
