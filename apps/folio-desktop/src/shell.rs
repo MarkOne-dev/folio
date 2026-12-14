@@ -93,6 +93,10 @@ pub struct FolioShell {
     preview_open: bool,
     diagnostics_open: bool,
     palette_open: bool,
+    app_menu_open: bool,
+    file_find_open: bool,
+    file_find_input: Entity<InputState>,
+    file_find_query: String,
     settings_open: bool,
     branch_switcher_open: bool,
     branch_input: Entity<InputState>,
@@ -132,6 +136,7 @@ pub struct FolioShell {
     _palette_sub: Subscription,
     _branch_sub: Subscription,
     _search_sub: Subscription,
+    _file_find_sub: Subscription,
 }
 
 impl FolioShell {
@@ -179,6 +184,14 @@ impl FolioShell {
                 cx.notify();
             }
         });
+        let file_find_input = cx.new(|cx| InputState::new(window, cx));
+        let file_find_sub =
+            cx.subscribe(&file_find_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.file_find_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
 
         let tokio_runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -227,6 +240,10 @@ impl FolioShell {
             preview_open: config.preview.open_by_default,
             diagnostics_open: false,
             palette_open: false,
+            app_menu_open: false,
+            file_find_open: false,
+            file_find_input,
+            file_find_query: String::new(),
             settings_open: false,
             branch_switcher_open: false,
             branch_input,
@@ -266,6 +283,7 @@ impl FolioShell {
             _palette_sub: palette_sub,
             _branch_sub: branch_sub,
             _search_sub: search_sub,
+            _file_find_sub: file_find_sub,
         }
     }
 
@@ -371,6 +389,65 @@ impl FolioShell {
     fn toggle_preview(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.preview_open = !self.preview_open;
         cx.notify();
+    }
+
+    fn toggle_app_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.app_menu_open = !self.app_menu_open;
+        if self.app_menu_open {
+            self.branch_switcher_open = false;
+            self.palette_open = false;
+        }
+        cx.notify();
+    }
+
+    fn close_app_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.app_menu_open = false;
+        cx.notify();
+    }
+
+    fn toggle_file_find(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_find_open = !self.file_find_open;
+        if self.file_find_open {
+            let placeholder = self.t(&LocalizedMessage::new(keys::EDITOR_FIND_PLACEHOLDER));
+            self.file_find_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+                state.focus_handle(cx).focus(window, cx);
+            });
+        } else {
+            self.file_find_query.clear();
+        }
+        cx.notify();
+    }
+
+    fn close_file_find(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.file_find_open = false;
+        self.file_find_query.clear();
+        cx.notify();
+    }
+
+    fn on_file_find_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key.eq_ignore_ascii_case("escape") {
+            self.file_find_open = false;
+            self.file_find_query.clear();
+            cx.notify();
+        }
+    }
+
+    fn count_file_find_matches(&self) -> usize {
+        let needle = self.file_find_query.trim().to_lowercase();
+        if needle.is_empty() {
+            return 0;
+        }
+        self.workspace
+            .as_ref()
+            .zip(self.active_doc.as_ref())
+            .and_then(|(ws, id)| ws.buffer(id))
+            .map_or(0, |buf| buf.text().to_lowercase().matches(&needle).count())
     }
 
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -842,6 +919,7 @@ impl FolioShell {
         let preview_tooltip = self.t(&LocalizedMessage::new(keys::PREVIEW_ACTION_TOGGLE));
         let theme_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME));
         let open_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_OPEN_FOLDER));
+        let search_tooltip = self.t(&LocalizedMessage::new(keys::SEARCH_TITLE));
         let theme_icon = if cx.theme().mode.is_dark() {
             IconName::Sun
         } else {
@@ -852,6 +930,14 @@ impl FolioShell {
             .h_flex()
             .items_center()
             .gap_1()
+            .child(
+                Button::new("shell-title-search")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::Search)
+                    .tooltip(search_tooltip)
+                    .on_click(cx.listener(Self::show_search)),
+            )
             .child(
                 Button::new("shell-open-commands")
                     .ghost()
@@ -924,11 +1010,11 @@ impl FolioShell {
                                 .on_click(cx.listener(Self::toggle_sidebar)),
                         )
                         .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().foreground)
-                                .child(app_name),
+                            Button::new("shell-app-menu-button")
+                                .ghost()
+                                .xsmall()
+                                .label(app_name)
+                                .on_click(cx.listener(Self::toggle_app_menu)),
                         )
                         .children(workspace_name.map(|name| {
                             div()
@@ -1336,6 +1422,7 @@ impl FolioShell {
             .map_or(0, |status| status.entries().len())
     }
 
+    #[allow(dead_code)]
     fn render_dock_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let explorer_active = self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer;
         let git_active = self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl;
@@ -1813,6 +1900,7 @@ impl FolioShell {
         }
 
         let save_label = self.t(&LocalizedMessage::new(keys::EDITOR_ACTION_SAVE));
+        let find_tooltip = self.t(&LocalizedMessage::new(keys::EDITOR_FIND_TOOLTIP));
         let is_dirty = self.active_is_dirty();
 
         div()
@@ -1823,7 +1911,16 @@ impl FolioShell {
             .border_b_1()
             .border_color(cx.theme().border)
             .pr_2()
+            .gap_1()
             .child(div().flex_1().min_w_0().child(tab_bar))
+            .child(
+                Button::new("editor-find-button")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::Search)
+                    .tooltip(find_tooltip)
+                    .on_click(cx.listener(Self::toggle_file_find)),
+            )
             .child(
                 Button::new("editor-save-button")
                     .ghost()
@@ -1834,8 +1931,65 @@ impl FolioShell {
             )
     }
 
+    fn render_file_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let match_count = self.count_file_find_matches();
+        let has_query = !self.file_find_query.trim().is_empty();
+
+        div()
+            .id("editor-find-popover")
+            .absolute()
+            .top(px(40.0))
+            .right(px(12.0))
+            .w(px(280.0))
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .p_1p5()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius_lg)
+            .shadow_lg()
+            .on_key_down(cx.listener(Self::on_file_find_key_down))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.file_find_input)),
+            )
+            .children(has_query.then(|| {
+                div()
+                    .text_xs()
+                    .text_color(if match_count > 0 {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().danger
+                    })
+                    .px_1()
+                    .child(match_count.to_string())
+            }))
+            .child(
+                Button::new("editor-find-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .on_click(cx.listener(Self::close_file_find)),
+            )
+    }
+
     fn render_diff_pane(&self, active: &ActiveDiff, cx: &mut Context<Self>) -> impl IntoElement {
         let label = active.label.clone();
+        let diff_kind = if active.staged {
+            self.t(&LocalizedMessage::new(keys::GIT_DIFF_STAGED))
+        } else {
+            self.t(&LocalizedMessage::new(keys::GIT_DIFF_WORKING_TREE))
+        };
+        let last_commit_meta: Option<SharedString> = self.commit_graph.first().map(|row| {
+            SharedString::from(format!(
+                "{} · {} · {}",
+                row.commit.author_name, row.commit.relative_date, row.commit.short_hash
+            ))
+        });
         let has_files = !self.diff_state.read(cx).files().is_empty();
         let body = if has_files {
             div()
@@ -1880,7 +2034,23 @@ impl FolioShell {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(cx.theme().foreground)
                                     .child(label),
-                            ),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(diff_kind),
+                            )
+                            .children(last_commit_meta.map(|meta| {
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(meta)
+                            })),
                     )
                     .child(
                         Button::new("git-diff-close")
@@ -2181,6 +2351,7 @@ impl FolioShell {
 
         let editor_pane = div()
             .size_full()
+            .relative()
             .v_flex()
             .overflow_hidden()
             .bg(cx.theme().background)
@@ -2192,7 +2363,8 @@ impl FolioShell {
                     .w_full()
                     .overflow_hidden()
                     .child(Editor::new(&self.editor).bordered(false).h(relative(1.0))),
-            );
+            )
+            .children(self.file_find_open.then(|| self.render_file_find_bar(cx)));
 
         if self.preview_open {
             let preview_pane = render_preview_pane(
@@ -2415,11 +2587,72 @@ impl FolioShell {
             )
     }
 
+    fn render_app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items: &[(PaletteCommand, &str)] = &[
+            (PaletteCommand::OpenFolder, "app-menu:open-folder"),
+            (PaletteCommand::OpenSettings, "app-menu:settings"),
+            (PaletteCommand::ToggleTheme, "app-menu:theme"),
+            (PaletteCommand::SwitchLocale, "app-menu:locale"),
+            (PaletteCommand::ToggleSidebar, "app-menu:explorer"),
+            (PaletteCommand::TogglePreview, "app-menu:preview"),
+            (PaletteCommand::ToggleDiagnostics, "app-menu:diagnostics"),
+            (PaletteCommand::ToggleGitView, "app-menu:git"),
+        ];
+
+        let mut menu = div()
+            .id("app-menu-surface")
+            .absolute()
+            .top(px(36.0))
+            .left(px(8.0))
+            .w(px(240.0))
+            .v_flex()
+            .gap_0p5()
+            .p_1p5()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius_lg)
+            .shadow_lg()
+            .on_click(|_, _, cx| {
+                cx.stop_propagation();
+            });
+
+        for &(cmd, elem_id) in items {
+            let label = self.t(&LocalizedMessage::new(cmd.label_key()));
+            menu = menu.child(
+                div()
+                    .id(ElementId::Name(elem_id.into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .text_sm()
+                    .text_color(cx.theme().foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.app_menu_open = false;
+                        this.execute_command(cmd, window, cx);
+                    })),
+            );
+        }
+
+        div()
+            .id("app-menu-backdrop")
+            .size_full()
+            .absolute()
+            .top_0()
+            .left_0()
+            .on_click(cx.listener(Self::close_app_menu))
+            .child(menu)
+    }
+
+    // Combines status metadata on the left with Zed-style dock buttons on the right.
+    #[expect(clippy::too_many_lines)]
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let branch: SharedString = self.git_branch.as_deref().map_or_else(
-            || self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)),
-            |name| SharedString::from(name.to_owned()),
-        );
         let state_label = if let Some(err) = &self.status_error {
             SharedString::from(err.clone())
         } else if self.active_doc.is_some() {
@@ -2433,15 +2666,15 @@ impl FolioShell {
             self.t(&LocalizedMessage::new(keys::SHELL_STATUS_READY))
         };
         let format_label: Option<SharedString> = self.active_format_label().map(Into::into);
-        let count = i64::try_from(self.diagnostics.len()).unwrap_or(i64::MAX);
-        let diagnostics = self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_SUMMARY)
-            .with_arg("count", count)
-            .with_plural_count(count));
-        let diagnostics_tooltip = self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_ACTION_TOGGLE));
+        let diag_count = self.diagnostics.len();
+        let git_count = self.git_change_count();
+        let explorer_active = self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer;
+        let git_active = self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl;
+        let settings_active = self.settings_open;
 
         div()
             .w_full()
-            .h(px(26.0))
+            .h(px(28.0))
             .h_flex()
             .items_center()
             .justify_between()
@@ -2455,31 +2688,79 @@ impl FolioShell {
                 div()
                     .h_flex()
                     .items_center()
-                    .gap_4()
-                    .child(
-                        Button::new("status-branch-switcher")
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::GitBranch)
-                            .label(branch)
-                            .tooltip(self.t(&LocalizedMessage::new(keys::GIT_BRANCH_SWITCH)))
-                            .on_click(cx.listener(Self::open_branch_switcher)),
-                    )
-                    .child(state_label),
+                    .gap_3()
+                    .child(state_label)
+                    .children(format_label),
             )
             .child(
                 div()
                     .h_flex()
                     .items_center()
-                    .gap_3()
-                    .children(format_label)
+                    .gap_1()
                     .child(
-                        Button::new("status-toggle-diagnostics")
+                        Button::new("status-dock-explorer")
                             .ghost()
                             .xsmall()
-                            .label(diagnostics)
-                            .tooltip(diagnostics_tooltip)
-                            .on_click(cx.listener(Self::toggle_diagnostics)),
+                            .selected(explorer_active)
+                            .icon(LucideIcon::FolderTree)
+                            .tooltip(self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE)))
+                            .on_click(cx.listener(Self::show_explorer)),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .h_flex()
+                            .items_center()
+                            .child(
+                                Button::new("status-dock-diagnostics")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(self.diagnostics_open)
+                                    .icon(LucideIcon::Bug)
+                                    .tooltip(
+                                        self.t(&LocalizedMessage::new(
+                                            keys::DIAGNOSTICS_ACTION_TOGGLE,
+                                        )),
+                                    )
+                                    .on_click(cx.listener(Self::toggle_diagnostics)),
+                            )
+                            .children((diag_count > 0).then(|| {
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(cx.theme().danger)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .child(
+                                Button::new("status-dock-git")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(git_active)
+                                    .icon(LucideIcon::GitBranch)
+                                    .tooltip(self.t(&LocalizedMessage::new(keys::GIT_TITLE)))
+                                    .on_click(cx.listener(Self::toggle_git_view)),
+                            )
+                            .children((git_count > 0).then(|| {
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().primary)
+                                    .child(git_count.to_string())
+                            })),
+                    )
+                    .child(
+                        Button::new("status-dock-settings")
+                            .ghost()
+                            .xsmall()
+                            .selected(settings_active)
+                            .icon(LucideIcon::Settings)
+                            .tooltip(self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE)))
+                            .on_click(cx.listener(Self::toggle_settings)),
                     ),
             )
     }
@@ -2501,9 +2782,11 @@ impl Render for FolioShell {
             self.render_editor_area(cx).into_any_element()
         };
 
-        let dock_rail = self.render_dock_rail(cx).into_any_element();
         let title_bar = self.render_title_bar(cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
+        let app_menu = self
+            .app_menu_open
+            .then(|| self.render_app_menu(cx).into_any_element());
         let palette = self
             .palette_open
             .then(|| self.render_command_palette(cx).into_any_element());
@@ -2542,18 +2825,10 @@ impl Render for FolioShell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(title_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .h_flex()
-                    .overflow_hidden()
-                    .child(dock_rail)
-                    .child(div().flex_1().min_w_0().h_full().child(workspace)),
-            )
+            .child(div().flex_1().min_h_0().overflow_hidden().child(workspace))
             .children(diagnostics_panel)
             .child(status_bar)
+            .children(app_menu)
             .children(palette)
             .children(branch_switcher)
     }
