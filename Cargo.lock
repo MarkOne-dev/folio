@@ -519,6 +519,7 @@ dependencies = [
  "folio-i18n",
  "typst",
  "typst-assets",
+ "typst-layout",
  "typst-pdf",
  "typst-svg",
 ]

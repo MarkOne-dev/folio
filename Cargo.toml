@@ -20,6 +20,7 @@ ropey = "1"
 thiserror = "2"
 typst = "0.15.1"
 typst-assets = { version = "0.15.1", features = ["fonts"] }
+typst-layout = "0.15.1"
 typst-pdf = "0.15.1"
 typst-svg = "0.15.1"
 
