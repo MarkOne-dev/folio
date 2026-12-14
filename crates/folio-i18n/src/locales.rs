@@ -165,6 +165,14 @@ pub mod keys {
     pub const GIT_BRANCH_EMPTY: MessageKey = MessageKey::from_static("git.branch.empty");
     /// Tooltip for the clickable branch indicator in the status bar.
     pub const GIT_BRANCH_SWITCH: MessageKey = MessageKey::from_static("git.branch.switch");
+    /// Sidebar heading for project-wide text search.
+    pub const SEARCH_TITLE: MessageKey = MessageKey::from_static("search.title");
+    /// Placeholder inside the project search input.
+    pub const SEARCH_PLACEHOLDER: MessageKey = MessageKey::from_static("search.placeholder");
+    /// Prompt shown before the user enters a search query.
+    pub const SEARCH_EMPTY: MessageKey = MessageKey::from_static("search.empty");
+    /// Message shown when a search query matches no lines.
+    pub const SEARCH_NO_RESULTS: MessageKey = MessageKey::from_static("search.no_results");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -281,6 +289,10 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::GIT_BRANCH_CREATE, "Create branch '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No matching branches")
         .with_message(keys::GIT_BRANCH_SWITCH, "Switch branch")
+        .with_message(keys::SEARCH_TITLE, "Search")
+        .with_message(keys::SEARCH_PLACEHOLDER, "Search across files…")
+        .with_message(keys::SEARCH_EMPTY, "Type to search in project")
+        .with_message(keys::SEARCH_NO_RESULTS, "No matches found")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -418,4 +430,8 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::GIT_BRANCH_CREATE, "Crear rama '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No hay ramas que coincidan")
         .with_message(keys::GIT_BRANCH_SWITCH, "Cambiar de rama")
+        .with_message(keys::SEARCH_TITLE, "Buscar")
+        .with_message(keys::SEARCH_PLACEHOLDER, "Buscar en los archivos…")
+        .with_message(keys::SEARCH_EMPTY, "Escribe para buscar en el proyecto")
+        .with_message(keys::SEARCH_NO_RESULTS, "Sin coincidencias")
 }
