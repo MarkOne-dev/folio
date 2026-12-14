@@ -173,6 +173,15 @@ pub mod keys {
     pub const SEARCH_EMPTY: MessageKey = MessageKey::from_static("search.empty");
     /// Message shown when a search query matches no lines.
     pub const SEARCH_NO_RESULTS: MessageKey = MessageKey::from_static("search.no_results");
+    /// Placeholder inside the compact in-file find bar.
+    pub const EDITOR_FIND_PLACEHOLDER: MessageKey =
+        MessageKey::from_static("editor.find.placeholder");
+    /// Tooltip for opening the in-file find bar in the editor header.
+    pub const EDITOR_FIND_TOOLTIP: MessageKey = MessageKey::from_static("editor.find.tooltip");
+    /// Label describing unstaged working-tree diff header.
+    pub const GIT_DIFF_WORKING_TREE: MessageKey = MessageKey::from_static("git.diff.working_tree");
+    /// Label describing staged index diff header.
+    pub const GIT_DIFF_STAGED: MessageKey = MessageKey::from_static("git.diff.staged");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -293,6 +302,10 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::SEARCH_PLACEHOLDER, "Search across files…")
         .with_message(keys::SEARCH_EMPTY, "Type to search in project")
         .with_message(keys::SEARCH_NO_RESULTS, "No matches found")
+        .with_message(keys::EDITOR_FIND_PLACEHOLDER, "Find in file…")
+        .with_message(keys::EDITOR_FIND_TOOLTIP, "Find in file")
+        .with_message(keys::GIT_DIFF_WORKING_TREE, "Working tree changes")
+        .with_message(keys::GIT_DIFF_STAGED, "Staged changes")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -434,4 +447,11 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::SEARCH_PLACEHOLDER, "Buscar en los archivos…")
         .with_message(keys::SEARCH_EMPTY, "Escribe para buscar en el proyecto")
         .with_message(keys::SEARCH_NO_RESULTS, "Sin coincidencias")
+        .with_message(keys::EDITOR_FIND_PLACEHOLDER, "Buscar en el archivo…")
+        .with_message(keys::EDITOR_FIND_TOOLTIP, "Buscar en el archivo")
+        .with_message(
+            keys::GIT_DIFF_WORKING_TREE,
+            "Cambios en el árbol de trabajo",
+        )
+        .with_message(keys::GIT_DIFF_STAGED, "Cambios preparados")
 }
