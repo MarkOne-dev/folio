@@ -74,6 +74,20 @@ pub mod keys {
     pub const PREVIEW_EMPTY: MessageKey = MessageKey::from_static("preview.empty");
     /// Message shown when no preview engine supports the active format.
     pub const PREVIEW_UNSUPPORTED: MessageKey = MessageKey::from_static("preview.unsupported");
+    /// Header title for the collapsible diagnostics panel.
+    pub const DIAGNOSTICS_TITLE: MessageKey = MessageKey::from_static("diagnostics.title");
+    /// Empty state message inside the diagnostics panel.
+    pub const DIAGNOSTICS_EMPTY: MessageKey = MessageKey::from_static("diagnostics.empty");
+    /// Tooltip for toggling the diagnostics panel.
+    pub const DIAGNOSTICS_ACTION_TOGGLE: MessageKey =
+        MessageKey::from_static("diagnostics.action.toggle");
+    /// Placeholder text inside the command palette search input.
+    pub const COMMAND_PALETTE_PLACEHOLDER: MessageKey =
+        MessageKey::from_static("command_palette.placeholder");
+    /// Tooltip for opening the command palette.
+    pub const COMMAND_PALETTE_OPEN: MessageKey = MessageKey::from_static("command_palette.open");
+    /// Message shown when a command palette filter matches nothing.
+    pub const COMMAND_PALETTE_EMPTY: MessageKey = MessageKey::from_static("command_palette.empty");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -131,6 +145,12 @@ pub fn english() -> InMemoryCatalog {
             keys::PREVIEW_UNSUPPORTED,
             "Preview is not available for this format yet.",
         )
+        .with_message(keys::DIAGNOSTICS_TITLE, "Diagnostics")
+        .with_message(keys::DIAGNOSTICS_EMPTY, "No issues detected")
+        .with_message(keys::DIAGNOSTICS_ACTION_TOGGLE, "Toggle diagnostics")
+        .with_message(keys::COMMAND_PALETTE_PLACEHOLDER, "Type a command…")
+        .with_message(keys::COMMAND_PALETTE_OPEN, "Commands")
+        .with_message(keys::COMMAND_PALETTE_EMPTY, "No matching commands")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -203,4 +223,13 @@ pub fn spanish() -> InMemoryCatalog {
             keys::PREVIEW_UNSUPPORTED,
             "La vista previa aún no está disponible para este formato.",
         )
+        .with_message(keys::DIAGNOSTICS_TITLE, "Diagnósticos")
+        .with_message(keys::DIAGNOSTICS_EMPTY, "No se detectaron problemas")
+        .with_message(
+            keys::DIAGNOSTICS_ACTION_TOGGLE,
+            "Mostrar u ocultar diagnósticos",
+        )
+        .with_message(keys::COMMAND_PALETTE_PLACEHOLDER, "Escribe un comando…")
+        .with_message(keys::COMMAND_PALETTE_OPEN, "Comandos")
+        .with_message(keys::COMMAND_PALETTE_EMPTY, "No hay comandos que coincidan")
 }
