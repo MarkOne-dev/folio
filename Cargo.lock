@@ -548,6 +548,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-vcs"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "folio-workspace"
 version = "0.1.0"
 dependencies = [
