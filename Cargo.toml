@@ -11,18 +11,22 @@ publish = false
 
 [workspace.dependencies]
 folio-i18n = { path = "crates/folio-i18n" }
+folio-config = { path = "crates/folio-config" }
 folio-core = { path = "crates/folio-core" }
 folio-workspace = { path = "crates/folio-workspace" }
 folio-analyzer = { path = "crates/folio-analyzer" }
 folio-engine-typst = { path = "crates/folio-engine-typst" }
 folio-runtime = { path = "crates/folio-runtime" }
 folio-vcs = { path = "crates/folio-vcs" }
+dirs = "7"
 gpui-kit = "1.0.0"
 notify = "8"
 ropey = "1"
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+toml = "1.2"
 typst = "0.15.1"
 typst-assets = { version = "0.15.1", features = ["fonts"] }
 typst-layout = "0.15.1"
