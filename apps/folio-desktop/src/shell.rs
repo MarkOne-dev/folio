@@ -43,12 +43,14 @@ use crate::git_panel::{
     ActiveDiff, GitSidebarTab, render_commit_detail, render_graph_lanes, status_letter,
 };
 use crate::preview::{PreviewContent, render_preview_pane};
+use crate::project_search::{SearchMatch, search_workspace};
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
 
 /// Active view shown inside the left sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarMode {
     Explorer,
+    Search,
     SourceControl,
 }
 
@@ -114,6 +116,9 @@ pub struct FolioShell {
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
+    search_input: Entity<InputState>,
+    search_query: String,
+    search_results: Vec<SearchMatch>,
     open_tabs: Vec<DocumentId>,
     active_doc: Option<DocumentId>,
     editor: Entity<EditorState>,
@@ -126,6 +131,7 @@ pub struct FolioShell {
     _editor_sub: Subscription,
     _palette_sub: Subscription,
     _branch_sub: Subscription,
+    _search_sub: Subscription,
 }
 
 impl FolioShell {
@@ -162,6 +168,14 @@ impl FolioShell {
         let branch_sub = cx.subscribe(&branch_input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.branch_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        let search_input = cx.new(|cx| InputState::new(window, cx));
+        let search_sub = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.search_query = input.read(cx).value().to_string();
+                this.run_project_search();
                 cx.notify();
             }
         });
@@ -236,6 +250,9 @@ impl FolioShell {
             active_diff: None,
             diff_state,
             commit_input,
+            search_input,
+            search_query: String::new(),
+            search_results: Vec::new(),
             open_tabs: Vec::new(),
             active_doc: None,
             editor,
@@ -248,6 +265,7 @@ impl FolioShell {
             _editor_sub: editor_sub,
             _palette_sub: palette_sub,
             _branch_sub: branch_sub,
+            _search_sub: search_sub,
         }
     }
 
@@ -838,7 +856,7 @@ impl FolioShell {
                 Button::new("shell-open-commands")
                     .ghost()
                     .xsmall()
-                    .icon(LucideIcon::Search)
+                    .icon(LucideIcon::Command)
                     .tooltip(self.t(&LocalizedMessage::new(keys::COMMAND_PALETTE_OPEN)))
                     .on_click(cx.listener(Self::open_palette)),
             )
@@ -917,6 +935,15 @@ impl FolioShell {
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(name)
+                        }))
+                        .children(self.git_branch.as_deref().map(|branch| {
+                            Button::new("titlebar-branch-switcher")
+                                .ghost()
+                                .xsmall()
+                                .icon(LucideIcon::GitBranch)
+                                .label(SharedString::from(branch.to_owned()))
+                                .tooltip(self.t(&LocalizedMessage::new(keys::GIT_BRANCH_SWITCH)))
+                                .on_click(cx.listener(Self::open_branch_switcher))
                         })),
                 )
                 .child(self.render_title_bar_actions(cx)),
@@ -1252,6 +1279,30 @@ impl FolioShell {
             )
     }
 
+    fn run_project_search(&mut self) {
+        let Some(workspace) = &self.workspace else {
+            self.search_results.clear();
+            return;
+        };
+        self.search_results = search_workspace(workspace, &self.search_query, 100);
+    }
+
+    fn show_search(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::Search {
+            self.sidebar_open = false;
+        } else {
+            let placeholder = self.t(&LocalizedMessage::new(keys::SEARCH_PLACEHOLDER));
+            self.sidebar_open = true;
+            self.sidebar_mode = SidebarMode::Search;
+            self.search_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+                state.focus_handle(cx).focus(window, cx);
+            });
+            self.run_project_search();
+        }
+        cx.notify();
+    }
+
     fn toggle_dir(&mut self, path: &Path, cx: &mut Context<Self>) {
         if !self.expanded_dirs.remove(path) {
             self.expanded_dirs.insert(path.to_path_buf());
@@ -1303,6 +1354,13 @@ impl FolioShell {
             cx.theme().muted_foreground
         };
 
+        let search_active = self.sidebar_open && self.sidebar_mode == SidebarMode::Search;
+        let search_color = if search_active {
+            cx.theme().foreground
+        } else {
+            cx.theme().muted_foreground
+        };
+        let search_tooltip = self.t(&LocalizedMessage::new(keys::SEARCH_TITLE));
         let settings_color = if self.settings_open {
             cx.theme().foreground
         } else {
@@ -1332,6 +1390,14 @@ impl FolioShell {
                             .icon(Icon::new(LucideIcon::FolderTree).text_color(explorer_color))
                             .tooltip(explorer_tooltip)
                             .on_click(cx.listener(Self::show_explorer)),
+                    )
+                    .child(
+                        Button::new("dock-rail-search")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(LucideIcon::Search).text_color(search_color))
+                            .tooltip(search_tooltip)
+                            .on_click(cx.listener(Self::show_search)),
                     )
                     .child(
                         div()
@@ -1508,7 +1574,96 @@ impl FolioShell {
         }
     }
 
+    fn render_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.t(&LocalizedMessage::new(keys::SEARCH_TITLE));
+        let content = if self.search_query.trim().is_empty() {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::SEARCH_EMPTY)))
+                .into_any_element()
+        } else if self.search_results.is_empty() {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::SEARCH_NO_RESULTS)))
+                .into_any_element()
+        } else {
+            let mut list = div().v_flex().gap_1().w_full();
+            for item in &self.search_results {
+                let rel = item.relative_path.clone();
+                let header: SharedString =
+                    format!("{}:{}", item.id.as_str(), item.line_number).into();
+                let snippet: SharedString = item.snippet.clone().into();
+                let row_id =
+                    ElementId::Name(format!("search-hit:{}:{}", item.id, item.line_number).into());
+
+                list = list.child(
+                    div()
+                        .id(row_id)
+                        .w_full()
+                        .v_flex()
+                        .gap_0p5()
+                        .px_2()
+                        .py_1()
+                        .rounded(cx.theme().radius)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(cx.theme().secondary))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_document_path(&rel, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(cx.theme().foreground)
+                                .truncate()
+                                .child(header),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(snippet),
+                        ),
+                );
+            }
+            list.into_any_element()
+        };
+
+        div()
+            .size_full()
+            .v_flex()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .px_3()
+            .py_3()
+            .gap_3()
+            .overflow_hidden()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(title),
+            )
+            .child(Input::new(&self.search_input))
+            .child(
+                div()
+                    .id("search-results-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sidebar_mode == SidebarMode::Search {
+            return self.render_search_panel(cx).into_any_element();
+        }
         if self.sidebar_mode == SidebarMode::SourceControl {
             return self.render_source_control(cx).into_any_element();
         }
@@ -2234,26 +2389,24 @@ impl FolioShell {
             .absolute()
             .top_0()
             .left_0()
-            .v_flex()
-            .items_center()
-            .pt(px(88.0))
-            .px_4()
-            .bg(cx.theme().background.opacity(0.6))
             .on_key_down(cx.listener(Self::on_branch_key_down))
             .on_click(cx.listener(Self::close_branch_switcher))
             .child(
                 div()
                     .id("branch-switcher-surface")
-                    .w_full()
-                    .max_w(px(460.0))
+                    .absolute()
+                    .top(px(36.0))
+                    .left(px(140.0))
+                    .w(px(320.0))
                     .v_flex()
                     .bg(cx.theme().popover)
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded(cx.theme().radius_lg)
+                    .shadow_lg()
                     .overflow_hidden()
                     .p_2()
-                    .gap_2()
+                    .gap_1()
                     .on_click(|_, _, cx| {
                         cx.stop_propagation();
                     })
