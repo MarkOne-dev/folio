@@ -267,4 +267,18 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::COMMAND_PALETTE_PLACEHOLDER, "Escribe un comando…")
         .with_message(keys::COMMAND_PALETTE_OPEN, "Comandos")
         .with_message(keys::COMMAND_PALETTE_EMPTY, "No hay comandos que coincidan")
+        .with_message(keys::GIT_TITLE, "Control de código")
+        .with_message(keys::GIT_CLEAN, "Árbol de trabajo limpio")
+        .with_message(keys::GIT_ACTION_REFRESH, "Actualizar estado")
+        .with_message(keys::GIT_ACTION_STAGE, "Preparar archivo")
+        .with_message(keys::GIT_ACTION_UNSTAGE, "Quitar de preparados")
+        .with_message(keys::GIT_ACTION_COMMIT, "Confirmar")
+        .with_message(
+            keys::GIT_ACTION_TOGGLE_VIEW,
+            "Mostrar u ocultar control de código",
+        )
+        .with_message(keys::GIT_COMMIT_PLACEHOLDER, "Mensaje de commit…")
+        .with_message(keys::GIT_SECTION_STAGED, "Preparados")
+        .with_message(keys::GIT_SECTION_CHANGES, "Cambios")
+        .with_message(keys::GIT_DIFF_EMPTY, "Sin vista previa de diferencias")
 }
