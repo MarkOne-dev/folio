@@ -11,6 +11,7 @@ pub enum PaletteCommand {
     ToggleSidebar,
     TogglePreview,
     ToggleDiagnostics,
+    ToggleGitView,
     ToggleTheme,
     SwitchLocale,
 }
@@ -23,6 +24,7 @@ impl PaletteCommand {
         Self::ToggleSidebar,
         Self::TogglePreview,
         Self::ToggleDiagnostics,
+        Self::ToggleGitView,
         Self::ToggleTheme,
         Self::SwitchLocale,
     ];
@@ -36,6 +38,7 @@ impl PaletteCommand {
             Self::ToggleSidebar => "cmd:toggle-sidebar",
             Self::TogglePreview => "cmd:toggle-preview",
             Self::ToggleDiagnostics => "cmd:toggle-diagnostics",
+            Self::ToggleGitView => "cmd:toggle-git-view",
             Self::ToggleTheme => "cmd:toggle-theme",
             Self::SwitchLocale => "cmd:switch-locale",
         }
@@ -50,6 +53,7 @@ impl PaletteCommand {
             Self::ToggleSidebar => keys::SHELL_ACTION_TOGGLE_SIDEBAR,
             Self::TogglePreview => keys::PREVIEW_ACTION_TOGGLE,
             Self::ToggleDiagnostics => keys::DIAGNOSTICS_ACTION_TOGGLE,
+            Self::ToggleGitView => keys::GIT_ACTION_TOGGLE_VIEW,
             Self::ToggleTheme => keys::SHELL_ACTION_TOGGLE_THEME,
             Self::SwitchLocale => keys::SHELL_ACTION_SWITCH_LOCALE,
         }
