@@ -2127,6 +2127,7 @@ name = "folio-desktop"
 version = "0.1.0"
 dependencies = [
  "folio-analyzer",
+ "folio-config",
  "folio-core",
  "folio-engine-typst",
  "folio-i18n",
