@@ -13,11 +13,12 @@ use folio_runtime::{
     EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, SnapshotResolver,
     spawn_runtime,
 };
-use folio_vcs::{GitCliProvider, VcsProvider};
+use folio_vcs::{FileStatus, GitCliProvider, RepoStatus, VcsProvider};
 use folio_workspace::Workspace;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -33,7 +34,15 @@ use gpui_kit::{
 
 use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
+use crate::git_panel::{ActiveDiff, status_letter};
 use crate::preview::{PreviewContent, render_preview_pane};
+
+/// Active view shown inside the left sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarMode {
+    Explorer,
+    SourceControl,
+}
 
 /// Active UI language supported by the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +79,7 @@ impl UiLocale {
 #[expect(clippy::struct_excessive_bools)]
 pub struct FolioShell {
     sidebar_open: bool,
+    sidebar_mode: SidebarMode,
     preview_open: bool,
     diagnostics_open: bool,
     palette_open: bool,
@@ -80,6 +90,10 @@ pub struct FolioShell {
     active_catalog: InMemoryCatalog,
     workspace: Option<Workspace>,
     git_branch: Option<String>,
+    git_status: Option<RepoStatus>,
+    active_diff: Option<ActiveDiff>,
+    diff_state: Entity<DiffState>,
+    commit_input: Entity<InputState>,
     open_tabs: Vec<DocumentId>,
     active_doc: Option<DocumentId>,
     editor: Entity<EditorState>,
@@ -110,6 +124,8 @@ impl FolioShell {
                 cx.notify();
             }
         });
+        let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx));
+        let commit_input = cx.new(|cx| InputState::new(window, cx));
 
         let tokio_runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -154,6 +170,7 @@ impl FolioShell {
 
         Self {
             sidebar_open: true,
+            sidebar_mode: SidebarMode::Explorer,
             preview_open: true,
             diagnostics_open: false,
             palette_open: false,
@@ -164,6 +181,10 @@ impl FolioShell {
             active_catalog: locale.catalog(),
             workspace: None,
             git_branch: None,
+            git_status: None,
+            active_diff: None,
+            diff_state,
+            commit_input,
             open_tabs: Vec::new(),
             active_doc: None,
             editor,
@@ -285,6 +306,100 @@ impl FolioShell {
         cx.notify();
     }
 
+    fn toggle_git_view(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl {
+            self.sidebar_mode = SidebarMode::Explorer;
+        } else {
+            self.sidebar_open = true;
+            self.sidebar_mode = SidebarMode::SourceControl;
+            self.refresh_git_status(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_git_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = self.t(&LocalizedMessage::new(keys::GIT_COMMIT_PLACEHOLDER));
+        self.commit_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+        });
+        let Some(workspace) = &self.workspace else {
+            self.git_status = None;
+            self.git_branch = None;
+            return;
+        };
+        let status = GitCliProvider::new().status(workspace.root()).ok();
+        self.git_branch = status
+            .as_ref()
+            .and_then(|s| s.branch().map(ToOwned::to_owned));
+        self.git_status = status;
+    }
+
+    fn open_git_diff(&mut self, relative_path: &Path, staged: bool, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let diff = GitCliProvider::new()
+            .diff_file(workspace.root(), relative_path, staged)
+            .ok();
+        let files = diff
+            .as_ref()
+            .and_then(|d| DiffFile::parse(d.patch()).ok())
+            .unwrap_or_default();
+        self.diff_state.update(cx, |state, cx| {
+            state.set_files(files, cx);
+        });
+        self.active_diff = Some(ActiveDiff {
+            path: relative_path.to_path_buf(),
+            staged,
+            label: relative_path.to_string_lossy().into_owned().into(),
+        });
+        cx.notify();
+    }
+
+    fn close_git_diff(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.active_diff = None;
+        cx.notify();
+    }
+
+    fn stage_git_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let _ = GitCliProvider::new().stage_file(workspace.root(), path);
+        self.refresh_git_status(window, cx);
+        cx.notify();
+    }
+
+    fn unstage_git_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let _ = GitCliProvider::new().unstage_file(workspace.root(), path);
+        self.refresh_git_status(window, cx);
+        cx.notify();
+    }
+
+    fn commit_git_changes(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let message = self.commit_input.read(cx).value().trim().to_owned();
+        if message.is_empty() {
+            return;
+        }
+        if GitCliProvider::new()
+            .commit(workspace.root(), &message)
+            .is_ok()
+        {
+            self.commit_input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+            self.active_diff = None;
+            self.refresh_git_status(window, cx);
+            cx.notify();
+        }
+    }
+
     fn open_palette(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = self.t(&LocalizedMessage::new(keys::COMMAND_PALETTE_PLACEHOLDER));
         self.palette_open = true;
@@ -331,6 +446,7 @@ impl FolioShell {
             PaletteCommand::ToggleSidebar => self.toggle_sidebar(&dummy, window, cx),
             PaletteCommand::TogglePreview => self.toggle_preview(&dummy, window, cx),
             PaletteCommand::ToggleDiagnostics => self.toggle_diagnostics(&dummy, window, cx),
+            PaletteCommand::ToggleGitView => self.toggle_git_view(&dummy, window, cx),
             PaletteCommand::ToggleTheme => self.toggle_theme(&dummy, window, cx),
             PaletteCommand::SwitchLocale => self.toggle_locale(&dummy, window, cx),
         }
@@ -383,10 +499,12 @@ impl FolioShell {
             return;
         };
 
-        self.git_branch = GitCliProvider::new()
-            .status(workspace.root())
-            .ok()
-            .and_then(|status| status.branch().map(ToOwned::to_owned));
+        let status = GitCliProvider::new().status(workspace.root()).ok();
+        self.git_branch = status
+            .as_ref()
+            .and_then(|s| s.branch().map(ToOwned::to_owned));
+        self.git_status = status;
+        self.active_diff = None;
         self.open_tabs.clear();
         self.active_doc = None;
         self.diagnostics.clear();
@@ -439,6 +557,7 @@ impl FolioShell {
         };
         let text = buffer.text();
         let format = buffer.format().clone();
+        self.active_diff = None;
         self.active_doc = Some(doc_id);
         self.status_error = None;
 
@@ -509,14 +628,7 @@ impl FolioShell {
             .map(|buf| buf.format().as_str().to_owned())
     }
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let app_name = self.t(&LocalizedMessage::new(keys::APP_NAME));
-        let workspace_name: Option<SharedString> = self
-            .workspace
-            .as_ref()
-            .and_then(|ws| ws.root().file_name())
-            .map(|name| name.to_string_lossy().into_owned().into());
-        let sidebar_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_SIDEBAR));
+    fn render_title_bar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let preview_tooltip = self.t(&LocalizedMessage::new(keys::PREVIEW_ACTION_TOGGLE));
         let theme_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME));
         let open_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_OPEN_FOLDER));
@@ -525,6 +637,69 @@ impl FolioShell {
         } else {
             IconName::Moon
         };
+
+        div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("shell-toggle-git")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::GitBranch)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::GIT_ACTION_TOGGLE_VIEW)))
+                    .on_click(cx.listener(Self::toggle_git_view)),
+            )
+            .child(
+                Button::new("shell-open-commands")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::Search)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::COMMAND_PALETTE_OPEN)))
+                    .on_click(cx.listener(Self::open_palette)),
+            )
+            .child(
+                Button::new("shell-title-open-folder")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::FolderOpen)
+                    .tooltip(open_tooltip)
+                    .on_click(cx.listener(Self::prompt_open_folder)),
+            )
+            .child(
+                Button::new("shell-toggle-preview")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::PanelRight)
+                    .tooltip(preview_tooltip)
+                    .on_click(cx.listener(Self::toggle_preview)),
+            )
+            .child(
+                Button::new("shell-toggle-locale")
+                    .ghost()
+                    .xsmall()
+                    .label(self.locale.short_code())
+                    .tooltip(self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)))
+                    .on_click(cx.listener(Self::toggle_locale)),
+            )
+            .child(
+                Button::new("shell-toggle-theme")
+                    .ghost()
+                    .xsmall()
+                    .icon(theme_icon)
+                    .tooltip(theme_tooltip)
+                    .on_click(cx.listener(Self::toggle_theme)),
+            )
+    }
+
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let app_name = self.t(&LocalizedMessage::new(keys::APP_NAME));
+        let workspace_name: Option<SharedString> = self
+            .workspace
+            .as_ref()
+            .and_then(|ws| ws.root().file_name())
+            .map(|name| name.to_string_lossy().into_owned().into());
+        let sidebar_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_SIDEBAR));
 
         TitleBar::new().child(
             div()
@@ -560,60 +735,216 @@ impl FolioShell {
                                 .child(name)
                         })),
                 )
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Button::new("shell-open-commands")
-                                .ghost()
-                                .xsmall()
-                                .icon(LucideIcon::Search)
-                                .tooltip(self.t(&LocalizedMessage::new(keys::COMMAND_PALETTE_OPEN)))
-                                .on_click(cx.listener(Self::open_palette)),
-                        )
-                        .child(
-                            Button::new("shell-title-open-folder")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::FolderOpen)
-                                .tooltip(open_tooltip)
-                                .on_click(cx.listener(Self::prompt_open_folder)),
-                        )
-                        .child(
-                            Button::new("shell-toggle-preview")
-                                .ghost()
-                                .xsmall()
-                                .icon(LucideIcon::PanelRight)
-                                .tooltip(preview_tooltip)
-                                .on_click(cx.listener(Self::toggle_preview)),
-                        )
-                        .child(
-                            Button::new("shell-toggle-locale")
-                                .ghost()
-                                .xsmall()
-                                .label(self.locale.short_code())
-                                .tooltip(
-                                    self.t(&LocalizedMessage::new(
-                                        keys::SHELL_ACTION_SWITCH_LOCALE,
-                                    )),
-                                )
-                                .on_click(cx.listener(Self::toggle_locale)),
-                        )
-                        .child(
-                            Button::new("shell-toggle-theme")
-                                .ghost()
-                                .xsmall()
-                                .icon(theme_icon)
-                                .tooltip(theme_tooltip)
-                                .on_click(cx.listener(Self::toggle_theme)),
-                        ),
-                ),
+                .child(self.render_title_bar_actions(cx)),
         )
     }
 
+    fn render_git_file_row(
+        &self,
+        path: std::path::PathBuf,
+        status: FileStatus,
+        staged: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label: SharedString = path.to_string_lossy().into_owned().into();
+        let row_id = ElementId::Name(format!("git-row:{staged}:{label}").into());
+        let action_id = ElementId::Name(format!("git-act:{staged}:{label}").into());
+        let diff_path = path.clone();
+        let act_path = path;
+        let badge_color = match status {
+            FileStatus::Added | FileStatus::Untracked => cx.theme().success,
+            FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
+            FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
+        };
+        let (action_icon, action_tooltip) = if staged {
+            (
+                IconName::Minus,
+                self.t(&LocalizedMessage::new(keys::GIT_ACTION_UNSTAGE)),
+            )
+        } else {
+            (
+                IconName::Plus,
+                self.t(&LocalizedMessage::new(keys::GIT_ACTION_STAGE)),
+            )
+        };
+
+        div()
+            .id(row_id)
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().secondary))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_git_diff(&diff_path, staged, cx);
+            }))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(badge_color)
+                            .child(status_letter(status)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(label),
+                    ),
+            )
+            .child(
+                Button::new(action_id)
+                    .ghost()
+                    .xsmall()
+                    .icon(action_icon)
+                    .tooltip(action_tooltip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if staged {
+                            this.unstage_git_file(&act_path, window, cx);
+                        } else {
+                            this.stage_git_file(&act_path, window, cx);
+                        }
+                    })),
+            )
+    }
+
+    fn render_git_section(
+        &self,
+        heading: SharedString,
+        items: Vec<(std::path::PathBuf, FileStatus)>,
+        staged: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut group = div().v_flex().gap_1().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().muted_foreground)
+                .child(heading),
+        );
+        for (path, st) in items {
+            group = group.child(self.render_git_file_row(path, st, staged, cx));
+        }
+        group
+    }
+
+    fn render_source_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.t(&LocalizedMessage::new(keys::GIT_TITLE));
+        let commit_label = self.t(&LocalizedMessage::new(keys::GIT_ACTION_COMMIT));
+        let refresh_tooltip = self.t(&LocalizedMessage::new(keys::GIT_ACTION_REFRESH));
+
+        let body = match &self.git_status {
+            None => div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)))
+                .into_any_element(),
+            Some(status) if status.is_clean() => div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::GIT_CLEAN)))
+                .into_any_element(),
+            Some(status) => {
+                let mut list = div().v_flex().gap_2().w_full();
+                let staged: Vec<_> = status
+                    .entries()
+                    .iter()
+                    .filter_map(|e| e.staged().map(|s| (e.path().to_path_buf(), s)))
+                    .collect();
+                let unstaged: Vec<_> = status
+                    .entries()
+                    .iter()
+                    .filter_map(|e| e.unstaged().map(|s| (e.path().to_path_buf(), s)))
+                    .collect();
+
+                if !staged.is_empty() {
+                    let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_STAGED));
+                    list = list.child(self.render_git_section(heading, staged, true, cx));
+                }
+                if !unstaged.is_empty() {
+                    let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_CHANGES));
+                    list = list.child(self.render_git_section(heading, unstaged, false, cx));
+                }
+                list.into_any_element()
+            }
+        };
+
+        div()
+            .size_full()
+            .v_flex()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .px_3()
+            .py_3()
+            .gap_3()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(title),
+                    )
+                    .child(
+                        Button::new("git-refresh-status")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::RefreshCw)
+                            .tooltip(refresh_tooltip)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.refresh_git_status(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(Input::new(&self.commit_input))
+                    .child(
+                        Button::new("git-commit-button")
+                            .primary()
+                            .small()
+                            .label(commit_label)
+                            .on_click(cx.listener(Self::commit_git_changes)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("git-status-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sidebar_mode == SidebarMode::SourceControl {
+            return self.render_source_control(cx).into_any_element();
+        }
         let title = self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE));
         let content = match &self.workspace {
             None => div()
@@ -697,6 +1028,7 @@ impl FolioShell {
                     .child(title),
             )
             .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+            .into_any_element()
     }
 
     fn render_empty_canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -815,7 +1147,69 @@ impl FolioShell {
             )
     }
 
+    fn render_diff_pane(&self, active: &ActiveDiff, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = active.label.clone();
+        let has_files = !self.diff_state.read(cx).files().is_empty();
+        let body = if has_files {
+            div()
+                .size_full()
+                .child(Diff::new(&self.diff_state))
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::GIT_DIFF_EMPTY)))
+                .into_any_element()
+        };
+
+        div()
+            .size_full()
+            .v_flex()
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(36.0))
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(LucideIcon::GitBranch).xsmall())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().foreground)
+                                    .child(label),
+                            ),
+                    )
+                    .child(
+                        Button::new("git-diff-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(Self::close_git_diff)),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().w_full().child(body))
+    }
+
     fn render_editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(active_diff) = self.active_diff.clone() {
+            return self.render_diff_pane(&active_diff, cx).into_any_element();
+        }
         if self.workspace.is_none() {
             return self.render_empty_canvas(cx).into_any_element();
         }
