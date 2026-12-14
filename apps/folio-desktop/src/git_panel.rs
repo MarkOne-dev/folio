@@ -143,20 +143,38 @@ pub fn render_commit_detail(
         );
     }
 
-    let mut files_row = div().v_flex().gap_1();
-    for file in &detail.files_changed {
+    let mut files_row = div().v_flex().gap_1().max_h(px(120.0)).overflow_hidden();
+    for file in detail.files_changed.iter().take(12) {
         files_row = files_row.child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
+                .truncate()
                 .child(SharedString::from(file.clone())),
+        );
+    }
+    let remaining_files = detail.files_changed.len().saturating_sub(12);
+    if remaining_files > 0 {
+        files_row = files_row.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(SharedString::from(format!("+{remaining_files}"))),
         );
     }
 
     let diff_body = if has_diff {
         div()
             .size_full()
-            .child(Diff::new(diff_state))
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                Diff::new(diff_state)
+                    .size_full()
+                    .soft_wrap(true)
+                    .sticky_header(false),
+            )
             .into_any_element()
     } else {
         div()
@@ -172,6 +190,9 @@ pub fn render_commit_detail(
 
     div()
         .size_full()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
         .v_flex()
         .bg(cx.theme().background)
         .child(
@@ -284,5 +305,13 @@ pub fn render_commit_detail(
                         .child(files_row)
                 })),
         )
-        .child(div().flex_1().min_h_0().w_full().child(diff_body))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
+                .child(diff_body),
+        )
 }
