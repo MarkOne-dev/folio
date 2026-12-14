@@ -1139,7 +1139,73 @@ impl FolioShell {
         group
     }
 
+    /// Renders the commits-only history list without branch tree lanes or ref badges.
     fn render_git_history_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.commit_graph.is_empty() {
+            return div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::GIT_HISTORY_EMPTY)))
+                .into_any_element();
+        }
+
+        let mut list = div().v_flex().gap_1().w_full();
+        for row in &self.commit_graph {
+            let hash = row.commit.hash.clone();
+            let short_hash: SharedString = row.commit.short_hash.clone().into();
+            let is_selected = self
+                .selected_commit
+                .as_ref()
+                .is_some_and(|d| d.summary.hash == hash);
+            let bg = if is_selected {
+                cx.theme().secondary
+            } else {
+                cx.theme().sidebar
+            };
+            let subject: SharedString = row.commit.subject.clone().into();
+            let meta: SharedString = format!(
+                "{} · {} · {}",
+                short_hash, row.commit.author_name, row.commit.relative_date
+            )
+            .into();
+            let row_id = ElementId::Name(format!("git-history-commit:{hash}").into());
+
+            list = list.child(
+                div()
+                    .id(row_id)
+                    .w_full()
+                    .v_flex()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(bg)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_commit(&hash, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(subject),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(meta),
+                    ),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    /// Renders the visual branch graph tree with lanes and ref badges.
+    fn render_git_graph_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.commit_graph.is_empty() {
             return div()
                 .text_sm()
@@ -1226,8 +1292,10 @@ impl FolioShell {
     fn render_git_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let changes_active = self.git_tab == GitSidebarTab::Changes;
         let history_active = self.git_tab == GitSidebarTab::History;
+        let graph_active = self.git_tab == GitSidebarTab::Graph;
         let changes_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_CHANGES));
         let history_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_HISTORY));
+        let graph_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_GRAPH));
 
         div()
             .w_full()
@@ -1256,6 +1324,18 @@ impl FolioShell {
                         cx.notify();
                     })),
             )
+            .child(
+                Button::new("git-tab-graph")
+                    .ghost()
+                    .xsmall()
+                    .selected(graph_active)
+                    .label(graph_label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.git_tab = GitSidebarTab::Graph;
+                        this.refresh_git_status(window, cx);
+                        cx.notify();
+                    })),
+            )
     }
 
     fn render_source_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1264,10 +1344,10 @@ impl FolioShell {
         let refresh_tooltip = self.t(&LocalizedMessage::new(keys::GIT_ACTION_REFRESH));
         let tabs = self.render_git_tabs(cx);
 
-        let body = if self.git_tab == GitSidebarTab::History {
-            self.render_git_history_list(cx).into_any_element()
-        } else {
-            match &self.git_status {
+        let body = match self.git_tab {
+            GitSidebarTab::History => self.render_git_history_list(cx).into_any_element(),
+            GitSidebarTab::Graph => self.render_git_graph_list(cx).into_any_element(),
+            GitSidebarTab::Changes => match &self.git_status {
                 None => div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
@@ -1301,7 +1381,7 @@ impl FolioShell {
                     }
                     list.into_any_element()
                 }
-            }
+            },
         };
 
         let commit_box = (self.git_tab == GitSidebarTab::Changes).then(|| {
