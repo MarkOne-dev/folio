@@ -207,6 +207,17 @@ pub struct BranchInfo {
     pub is_current: bool,
 }
 
+/// Per-file addition and deletion counts for a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitFileStat {
+    /// Repository-relative path of the modified file.
+    pub path: String,
+    /// Lines added (`None` for binary files).
+    pub additions: Option<usize>,
+    /// Lines deleted (`None` for binary files).
+    pub deletions: Option<usize>,
+}
+
 /// Full details and unified diff for a selected commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitDetail {
@@ -216,6 +227,8 @@ pub struct CommitDetail {
     pub body: String,
     /// Repository-relative paths touched by this commit.
     pub files_changed: Vec<String>,
+    /// Per-file addition/deletion stats from `--numstat`.
+    pub file_stats: Vec<CommitFileStat>,
     /// Unified diff patch produced by the VCS backend.
     pub patch: String,
 }
@@ -275,6 +288,18 @@ pub trait VcsProvider: Send + Sync {
     ///
     /// Returns [`VcsError`] if the commit cannot be inspected.
     fn commit_detail(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError>;
+
+    /// Returns the unified diff patch for a single file within a commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if inspecting the file patch fails.
+    fn commit_file_patch(
+        &self,
+        repo_root: &Path,
+        hash: &str,
+        file_path: &str,
+    ) -> Result<String, VcsError>;
 
     /// Lists local branches sorted alphabetically with the current branch flagged.
     ///

@@ -22,7 +22,7 @@ use folio_workspace::Workspace;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -30,7 +30,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
 };
 use gpui_kit::{
-    AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
+    App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     px, relative,
@@ -40,7 +40,8 @@ use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::git_panel::{
-    ActiveDiff, GitSidebarTab, render_commit_detail, render_graph_lanes, status_letter,
+    ActiveDiff, CommitDetailActions, CommitDetailLabels, GitSidebarTab, render_commit_detail,
+    render_graph_lanes, status_letter,
 };
 use crate::preview::{PreviewContent, render_preview_pane};
 use crate::project_search::{SearchMatch, search_workspace};
@@ -117,6 +118,7 @@ pub struct FolioShell {
     git_tab: GitSidebarTab,
     commit_graph: Vec<GraphRow>,
     selected_commit: Option<CommitDetail>,
+    selected_commit_file: Option<String>,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -264,6 +266,7 @@ impl FolioShell {
             git_tab: GitSidebarTab::Changes,
             commit_graph: Vec::new(),
             selected_commit: None,
+            selected_commit_file: None,
             active_diff: None,
             diff_state,
             commit_input,
@@ -570,12 +573,46 @@ impl FolioShell {
         });
         self.active_diff = None;
         self.settings_open = false;
+        self.selected_commit_file = None;
         self.selected_commit = Some(detail);
+        cx.notify();
+    }
+
+    fn select_commit_file(&mut self, file: Option<String>, cx: &mut Context<Self>) {
+        let Some(detail) = self.selected_commit.clone() else {
+            return;
+        };
+        let files = if let Some(ref target) = file {
+            let patch = self
+                .workspace
+                .as_ref()
+                .and_then(|ws| {
+                    GitCliProvider::new()
+                        .commit_file_patch(ws.root(), &detail.summary.hash, target)
+                        .ok()
+                })
+                .unwrap_or_default();
+            DiffFile::parse(&patch).unwrap_or_default()
+        } else {
+            DiffFile::parse(&detail.patch).unwrap_or_default()
+        };
+        self.diff_state.update(cx, |state, cx| {
+            state.set_files(files, cx);
+        });
+        self.selected_commit_file = file;
+        cx.notify();
+    }
+
+    fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        self.diff_state.update(cx, |state, cx| {
+            state.set_mode(mode, cx);
+        });
         cx.notify();
     }
 
     fn close_commit_detail(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selected_commit = None;
+        self.selected_commit_file = None;
         cx.notify();
     }
 
@@ -2405,17 +2442,43 @@ impl FolioShell {
             )
     }
 
+    // Declarative dispatch for settings, commit detail, active diff, or editor pane.
+    #[expect(clippy::too_many_lines)]
     fn render_editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.settings_open {
             return self.render_settings_view(cx).into_any_element();
         }
         if let Some(detail) = self.selected_commit.clone() {
+            let labels = CommitDetailLabels {
+                files_heading: self.t(&LocalizedMessage::new(keys::GIT_COMMIT_FILES)),
+                all_files: self.t(&LocalizedMessage::new(keys::GIT_COMMIT_ALL_FILES)),
+                copy_hash_tooltip: self.t(&LocalizedMessage::new(keys::GIT_COMMIT_COPY_HASH)),
+                mode_unified: self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED)),
+                mode_split: self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT)),
+                empty_diff: self.t(&LocalizedMessage::new(keys::GIT_DIFF_EMPTY)),
+            };
+            let selected_file = self.selected_commit_file.as_deref();
+            let this_for_file = cx.entity();
+            let this_for_mode = cx.entity();
+            let actions = CommitDetailActions {
+                select_file: move |file: Option<String>, _: &mut Window, cx: &mut App| {
+                    this_for_file.update(cx, |this, cx| {
+                        this.select_commit_file(file, cx);
+                    });
+                },
+                set_mode: move |mode: DiffMode, _: &mut Window, cx: &mut App| {
+                    this_for_mode.update(cx, |this, cx| {
+                        this.set_diff_mode(mode, cx);
+                    });
+                },
+                close: cx.listener(Self::close_commit_detail),
+            };
             return render_commit_detail(
                 &detail,
+                selected_file,
                 &self.diff_state,
-                self.t(&LocalizedMessage::new(keys::GIT_COMMIT_FILES)),
-                self.t(&LocalizedMessage::new(keys::GIT_DIFF_EMPTY)),
-                cx.listener(Self::close_commit_detail),
+                &labels,
+                actions,
                 cx,
             )
             .into_any_element();
