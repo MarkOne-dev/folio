@@ -16,6 +16,7 @@ impl GitCliProvider {
 
     fn run_git(repo_root: &Path, args: &[&str]) -> Result<String, VcsError> {
         let output = Command::new("git")
+            .env("LC_ALL", "C")
             .arg("-C")
             .arg(repo_root)
             .args(args)
