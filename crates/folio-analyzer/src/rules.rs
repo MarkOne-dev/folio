@@ -1,0 +1,236 @@
+//! Built-in cross-document Docs-as-Code validation rules.
+
+use std::path::{Component, Path, PathBuf};
+
+use folio_core::{
+    Diagnostic, DiagnosticCode, DiagnosticRule, DiagnosticSource, DocumentFormat, DocumentSnapshot,
+    Severity, SourceSpan, WorkspaceFileResolver,
+};
+use folio_i18n::LocalizedMessage;
+use folio_i18n::locales::keys;
+
+const BROKEN_LINK_ID: &str = "folio.broken_link";
+const MISSING_ASSET_ID: &str = "folio.missing_asset";
+
+/// Diagnostic code emitted for broken internal file links or imports.
+pub const CODE_BROKEN_LINK: DiagnosticCode = DiagnosticCode::from_static(BROKEN_LINK_ID);
+/// Diagnostic code emitted for missing referenced images or assets.
+pub const CODE_MISSING_ASSET: DiagnosticCode = DiagnosticCode::from_static(MISSING_ASSET_ID);
+
+/// Detects broken local file links in Markdown and `#include`/`#import` targets in Typst.
+#[derive(Debug, Default)]
+pub struct BrokenLinkRule;
+
+impl DiagnosticRule for BrokenLinkRule {
+    fn id(&self) -> &'static str {
+        BROKEN_LINK_ID
+    }
+
+    fn applies_to(&self, format: DocumentFormat) -> bool {
+        matches!(format, DocumentFormat::Typst | DocumentFormat::Markdown)
+    }
+
+    fn check(
+        &self,
+        document: &DocumentSnapshot,
+        resolver: &dyn WorkspaceFileResolver,
+    ) -> Vec<Diagnostic> {
+        let refs = match document.format() {
+            DocumentFormat::Typst => {
+                let mut found = scan_quoted_calls(document.text(), "#include");
+                found.extend(scan_quoted_calls(document.text(), "#import"));
+                found
+            }
+            DocumentFormat::Markdown => scan_markdown_links(document.text(), false),
+            _ => Vec::new(),
+        };
+
+        refs.into_iter()
+            .filter(|item| !is_external_or_anchor(&item.target))
+            .filter_map(|item| {
+                let clean = strip_anchor(&item.target);
+                if clean.is_empty() {
+                    return None;
+                }
+                let target_path = resolve_relative(document.path(), clean);
+                if resolver.exists(&target_path) {
+                    return None;
+                }
+                Some(Diagnostic::new(
+                    document.id().clone(),
+                    item.span,
+                    Severity::Error,
+                    DiagnosticSource::Analyzer,
+                    CODE_BROKEN_LINK,
+                    LocalizedMessage::new(keys::VALIDATOR_BROKEN_LINK)
+                        .with_arg("target", item.target),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Detects missing local image/asset references in Markdown and Typst documents.
+#[derive(Debug, Default)]
+pub struct MissingAssetRule;
+
+impl DiagnosticRule for MissingAssetRule {
+    fn id(&self) -> &'static str {
+        MISSING_ASSET_ID
+    }
+
+    fn applies_to(&self, format: DocumentFormat) -> bool {
+        matches!(format, DocumentFormat::Typst | DocumentFormat::Markdown)
+    }
+
+    fn check(
+        &self,
+        document: &DocumentSnapshot,
+        resolver: &dyn WorkspaceFileResolver,
+    ) -> Vec<Diagnostic> {
+        let refs = match document.format() {
+            DocumentFormat::Typst => scan_quoted_calls(document.text(), "#image"),
+            DocumentFormat::Markdown => scan_markdown_links(document.text(), true),
+            _ => Vec::new(),
+        };
+
+        refs.into_iter()
+            .filter(|item| !is_external_or_anchor(&item.target))
+            .filter_map(|item| {
+                let clean = strip_anchor(&item.target);
+                if clean.is_empty() {
+                    return None;
+                }
+                let target_path = resolve_relative(document.path(), clean);
+                if resolver.exists(&target_path) {
+                    return None;
+                }
+                Some(Diagnostic::new(
+                    document.id().clone(),
+                    item.span,
+                    Severity::Warning,
+                    DiagnosticSource::Analyzer,
+                    CODE_MISSING_ASSET,
+                    LocalizedMessage::new(keys::VALIDATOR_MISSING_ASSET)
+                        .with_arg("path", item.target),
+                ))
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+struct ReferenceHit {
+    target: String,
+    span: SourceSpan,
+}
+
+fn is_external_or_anchor(target: &str) -> bool {
+    target.starts_with("http://")
+        || target.starts_with("https://")
+        || target.starts_with("mailto:")
+        || target.starts_with('#')
+        || target.starts_with('@')
+}
+
+fn strip_anchor(target: &str) -> &str {
+    target.split('#').next().unwrap_or(target).trim()
+}
+
+fn resolve_relative(doc_path: &Path, target: &str) -> PathBuf {
+    let base = doc_path.parent().unwrap_or_else(|| Path::new(""));
+    normalize_path(&base.join(target))
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// Scans Typst-style calls such as `#include "path.typ"` or `#image("logo.png")`.
+fn scan_quoted_calls(source: &str, keyword: &str) -> Vec<ReferenceHit> {
+    let mut hits = Vec::new();
+    let mut cursor = 0_usize;
+
+    while let Some(rel) = source[cursor..].find(keyword) {
+        let start = cursor + rel;
+        let after_kw = start + keyword.len();
+        cursor = after_kw;
+
+        let tail = source[after_kw..].trim_start_matches([' ', '\t']);
+        let skipped = source[after_kw..].len() - tail.len();
+        let after_ws = after_kw + skipped;
+
+        let (inner, inner_offset) = if let Some(stripped) = tail.strip_prefix('(') {
+            let trimmed = stripped.trim_start_matches([' ', '\t']);
+            let pad = stripped.len() - trimmed.len();
+            (trimmed, after_ws + 1 + pad)
+        } else {
+            (tail, after_ws)
+        };
+
+        let Some(after_quote) = inner.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end_quote) = after_quote.find('"') else {
+            continue;
+        };
+        let target = &after_quote[..end_quote];
+        let target_start = inner_offset + 1;
+        let target_end = target_start + end_quote;
+
+        hits.push(ReferenceHit {
+            target: target.to_owned(),
+            span: SourceSpan::new(target_start, target_end),
+        });
+        cursor = target_end + 1;
+    }
+
+    hits
+}
+
+/// Scans Markdown links `[text](target)` or images `![alt](target)`.
+fn scan_markdown_links(source: &str, images_only: bool) -> Vec<ReferenceHit> {
+    let mut hits = Vec::new();
+    let mut cursor = 0_usize;
+
+    while let Some(rel) = source[cursor..].find("](") {
+        let marker = cursor + rel;
+        let before = &source[..marker];
+        let is_image = before
+            .rfind('[')
+            .is_some_and(|open| open > 0 && before.as_bytes()[open - 1] == b'!');
+
+        let target_start = marker + 2;
+        cursor = target_start;
+
+        if is_image != images_only {
+            continue;
+        }
+
+        let Some(close_rel) = source[target_start..].find(')') else {
+            break;
+        };
+        let raw_target = source[target_start..target_start + close_rel].trim();
+        let target = raw_target.split_whitespace().next().unwrap_or(raw_target);
+
+        if !target.is_empty() {
+            hits.push(ReferenceHit {
+                target: target.to_owned(),
+                span: SourceSpan::new(target_start, target_start + target.len()),
+            });
+        }
+        cursor = target_start + close_rel + 1;
+    }
+
+    hits
+}
