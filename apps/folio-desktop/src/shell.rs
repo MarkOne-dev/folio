@@ -29,7 +29,7 @@ use gpui_kit::{
     AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px,
+    px, relative,
 };
 
 use crate::command_palette::PaletteCommand;
@@ -111,7 +111,7 @@ impl FolioShell {
     /// Creates a new shell initialized in English with explorer and live preview panes open.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = UiLocale::English;
-        let editor = cx.new(|cx| EditorState::new(window, cx));
+        let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(true));
         let editor_sub = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && !this.syncing_editor {
                 this.on_editor_changed(editor.read(cx).value().as_ref(), cx);
@@ -1243,6 +1243,7 @@ impl FolioShell {
         let editor_pane = div()
             .size_full()
             .v_flex()
+            .overflow_hidden()
             .bg(cx.theme().background)
             .child(self.render_tab_bar(cx))
             .child(
@@ -1250,7 +1251,8 @@ impl FolioShell {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(Editor::new(&self.editor).bordered(false)),
+                    .overflow_hidden()
+                    .child(Editor::new(&self.editor).bordered(false).h(relative(1.0))),
             );
 
         if self.preview_open {
