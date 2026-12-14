@@ -49,6 +49,21 @@ pub mod keys {
         MessageKey::from_static("shell.status.no_branch");
     /// Status bar label when no document is active.
     pub const SHELL_STATUS_READY: MessageKey = MessageKey::from_static("shell.status.ready");
+    /// Sidebar message when a workspace has no supported documentation files.
+    pub const EXPLORER_NO_DOCUMENTS: MessageKey = MessageKey::from_static("explorer.no_documents");
+    /// Tooltip or label for saving the active document.
+    pub const EDITOR_ACTION_SAVE: MessageKey = MessageKey::from_static("editor.action.save");
+    /// Status indicator when active document has unsaved edits.
+    pub const EDITOR_UNSAVED: MessageKey = MessageKey::from_static("editor.unsaved");
+    /// Status indicator when active document is saved.
+    pub const EDITOR_SAVED: MessageKey = MessageKey::from_static("editor.saved");
+    /// Placeholder title when a workspace is open but no file tab is active.
+    pub const EDITOR_NO_FILE_OPEN: MessageKey = MessageKey::from_static("editor.no_file_open");
+    /// Placeholder description guiding the user to pick a file from the explorer.
+    pub const EDITOR_SELECT_FILE_HINT: MessageKey =
+        MessageKey::from_static("editor.select_file_hint");
+    /// Error label when saving a document fails (`reason`).
+    pub const EDITOR_SAVE_FAILED: MessageKey = MessageKey::from_static("editor.save_failed");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -88,6 +103,16 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::SHELL_ACTION_SWITCH_LOCALE, "Language")
         .with_message(keys::SHELL_STATUS_NO_BRANCH, "No repository")
         .with_message(keys::SHELL_STATUS_READY, "Ready")
+        .with_message(keys::EXPLORER_NO_DOCUMENTS, "No supported documents found")
+        .with_message(keys::EDITOR_ACTION_SAVE, "Save")
+        .with_message(keys::EDITOR_UNSAVED, "Unsaved")
+        .with_message(keys::EDITOR_SAVED, "Saved")
+        .with_message(keys::EDITOR_NO_FILE_OPEN, "Select a document to edit")
+        .with_message(
+            keys::EDITOR_SELECT_FILE_HINT,
+            "Choose a file from the Explorer sidebar to open it here.",
+        )
+        .with_message(keys::EDITOR_SAVE_FAILED, "Could not save file: {reason}")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -130,4 +155,23 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::SHELL_ACTION_SWITCH_LOCALE, "Idioma")
         .with_message(keys::SHELL_STATUS_NO_BRANCH, "Sin repositorio")
         .with_message(keys::SHELL_STATUS_READY, "Listo")
+        .with_message(
+            keys::EXPLORER_NO_DOCUMENTS,
+            "No se encontraron documentos compatibles",
+        )
+        .with_message(keys::EDITOR_ACTION_SAVE, "Guardar")
+        .with_message(keys::EDITOR_UNSAVED, "Sin guardar")
+        .with_message(keys::EDITOR_SAVED, "Guardado")
+        .with_message(
+            keys::EDITOR_NO_FILE_OPEN,
+            "Selecciona un documento para editar",
+        )
+        .with_message(
+            keys::EDITOR_SELECT_FILE_HINT,
+            "Elige un archivo en la barra lateral Explorador para abrirlo aquí.",
+        )
+        .with_message(
+            keys::EDITOR_SAVE_FAILED,
+            "No se pudo guardar el archivo: {reason}",
+        )
 }

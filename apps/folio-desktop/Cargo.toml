@@ -11,7 +11,10 @@ default = []
 driver = ["gpui-kit/driver"]
 
 [dependencies]
+folio-core.workspace = true
 folio-i18n.workspace = true
+folio-vcs.workspace = true
+folio-workspace.workspace = true
 gpui-kit.workspace = true
 
 [lints]
