@@ -148,6 +148,50 @@ pub mod keys {
     /// Setting label: git auto refresh on save.
     pub const SETTINGS_GIT_AUTO_REFRESH: MessageKey =
         MessageKey::from_static("settings.git.auto_refresh");
+    /// Settings category label: Terminal.
+    pub const SETTINGS_CAT_TERMINAL: MessageKey = MessageKey::from_static("settings.cat.terminal");
+    /// Setting label: preview synchronized scroll.
+    pub const SETTINGS_PREVIEW_SYNC_SCROLL: MessageKey =
+        MessageKey::from_static("settings.preview.sync_scroll");
+    /// Setting label: render raw `{=typst}` blocks inside Markdown.
+    pub const SETTINGS_PREVIEW_TYPST_BLOCKS: MessageKey =
+        MessageKey::from_static("settings.preview.typst_blocks");
+    /// Setting label: render raw `{=html}` blocks inside Markdown.
+    pub const SETTINGS_PREVIEW_HTML_BLOCKS: MessageKey =
+        MessageKey::from_static("settings.preview.html_blocks");
+    /// Setting label: download remote images in Markdown preview.
+    pub const SETTINGS_PREVIEW_REMOTE_IMAGES: MessageKey =
+        MessageKey::from_static("settings.preview.remote_images");
+    /// Setting label: strip Pandoc image attributes in Markdown preview.
+    pub const SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS: MessageKey =
+        MessageKey::from_static("settings.preview.strip_pandoc_attrs");
+    /// Setting label: preview debounce interval in milliseconds.
+    pub const SETTINGS_PREVIEW_DEBOUNCE: MessageKey =
+        MessageKey::from_static("settings.preview.debounce");
+    /// Setting label: analyzer format mismatch rule.
+    pub const SETTINGS_ANALYZER_FORMAT_MISMATCH: MessageKey =
+        MessageKey::from_static("settings.analyzer.format_mismatch");
+    /// Setting label: analyzer unclosed block rule.
+    pub const SETTINGS_ANALYZER_UNCLOSED_BLOCK: MessageKey =
+        MessageKey::from_static("settings.analyzer.unclosed_block");
+    /// Setting label: analyzer non-portable path rule.
+    pub const SETTINGS_ANALYZER_NON_PORTABLE_PATH: MessageKey =
+        MessageKey::from_static("settings.analyzer.non_portable_path");
+    /// Setting label: fetch remote Git author avatars.
+    pub const SETTINGS_GIT_REMOTE_AVATARS: MessageKey =
+        MessageKey::from_static("settings.git.remote_avatars");
+    /// Setting label: default Git diff layout mode.
+    pub const SETTINGS_GIT_DEFAULT_DIFF_MODE: MessageKey =
+        MessageKey::from_static("settings.git.default_diff_mode");
+    /// Setting label: large diff auto-parse threshold in KB.
+    pub const SETTINGS_GIT_LARGE_PATCH_LIMIT: MessageKey =
+        MessageKey::from_static("settings.git.large_patch_limit");
+    /// Setting label: terminal max output lines per command.
+    pub const SETTINGS_TERMINAL_MAX_LINES: MessageKey =
+        MessageKey::from_static("settings.terminal.max_lines");
+    /// Setting label: terminal max history entries.
+    pub const SETTINGS_TERMINAL_MAX_ENTRIES: MessageKey =
+        MessageKey::from_static("settings.terminal.max_entries");
     /// Source control tab label: Changes.
     pub const GIT_TAB_CHANGES: MessageKey = MessageKey::from_static("git.tab.changes");
     /// Source control tab label: Commit History (commits only).
@@ -334,6 +378,57 @@ pub fn english() -> InMemoryCatalog {
             keys::SETTINGS_GIT_AUTO_REFRESH,
             "Refresh Git status on save",
         )
+        .with_message(keys::SETTINGS_CAT_TERMINAL, "Terminal")
+        .with_message(
+            keys::SETTINGS_PREVIEW_SYNC_SCROLL,
+            "Synchronize scroll between editor and preview",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_TYPST_BLOCKS,
+            "Render {=typst} blocks inside Markdown",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_HTML_BLOCKS,
+            "Render {=html} blocks inside Markdown",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_REMOTE_IMAGES,
+            "Download remote images in Markdown preview",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
+            "Hide Pandoc image attributes ({width=...})",
+        )
+        .with_message(keys::SETTINGS_PREVIEW_DEBOUNCE, "Compile debounce delay")
+        .with_message(
+            keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
+            "Warn on mixed Markdown/Typst syntax",
+        )
+        .with_message(
+            keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
+            "Warn on unclosed raw fences or centered blocks",
+        )
+        .with_message(
+            keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
+            "Warn on backslash paths ('\\')",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_REMOTE_AVATARS,
+            "Fetch remote author avatars (GitHub/Gravatar)",
+        )
+        .with_message(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE, "Default diff layout")
+        .with_message(
+            keys::SETTINGS_GIT_LARGE_PATCH_LIMIT,
+            "Large diff auto-parse limit",
+        )
+        .with_message(
+            keys::SETTINGS_TERMINAL_MAX_LINES,
+            "Max output lines per command",
+        )
+        .with_message(
+            keys::SETTINGS_TERMINAL_MAX_ENTRIES,
+            "Max scrollback entries",
+        )
         .with_message(keys::GIT_TAB_CHANGES, "Changes")
         .with_message(keys::GIT_TAB_HISTORY, "History")
         .with_message(keys::GIT_TAB_GRAPH, "Graph")
@@ -512,6 +607,60 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(
             keys::SETTINGS_GIT_AUTO_REFRESH,
             "Actualizar estado Git al guardar",
+        )
+        .with_message(keys::SETTINGS_CAT_TERMINAL, "Terminal")
+        .with_message(
+            keys::SETTINGS_PREVIEW_SYNC_SCROLL,
+            "Sincronizar scroll entre editor y preview",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_TYPST_BLOCKS,
+            "Renderizar bloques {=typst} en Markdown",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_HTML_BLOCKS,
+            "Renderizar bloques {=html} en Markdown",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_REMOTE_IMAGES,
+            "Descargar imágenes remotas en Markdown",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
+            "Ocultar atributos Pandoc ({width=...})",
+        )
+        .with_message(keys::SETTINGS_PREVIEW_DEBOUNCE, "Retraso de compilación")
+        .with_message(
+            keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
+            "Avisar sobre sintaxis mezclada Markdown/Typst",
+        )
+        .with_message(
+            keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
+            "Avisar sobre bloques o divs sin cerrar",
+        )
+        .with_message(
+            keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
+            "Avisar sobre rutas con '\\' no portables",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_REMOTE_AVATARS,
+            "Descargar avatares remotos (GitHub/Gravatar)",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_DEFAULT_DIFF_MODE,
+            "Diseño de diff por defecto",
+        )
+        .with_message(
+            keys::SETTINGS_GIT_LARGE_PATCH_LIMIT,
+            "Límite automático para diffs grandes",
+        )
+        .with_message(
+            keys::SETTINGS_TERMINAL_MAX_LINES,
+            "Máx. líneas de salida por comando",
+        )
+        .with_message(
+            keys::SETTINGS_TERMINAL_MAX_ENTRIES,
+            "Máx. entradas en historial",
         )
         .with_message(keys::GIT_TAB_CHANGES, "Cambios")
         .with_message(keys::GIT_TAB_HISTORY, "Historial")

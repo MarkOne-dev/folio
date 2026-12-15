@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use folio_analyzer::default_analyzer;
-use folio_config::{FolioConfig, LocalePreference, ThemePreference};
+use folio_config::{DiffModePreference, FolioConfig, LocalePreference, ThemePreference};
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
     WorkspaceFileResolver,
@@ -428,24 +428,44 @@ impl FolioShell {
             let text = snapshot.text().to_owned();
             let urls = extract_remote_image_urls(&text);
             let segments: Arc<[MarkdownSegment]> = parse_markdown_segments(&text).into();
-            let blocks: Vec<(String, String)> = segments
-                .iter()
-                .filter_map(|seg| match seg {
-                    MarkdownSegment::TypstBlock { key, source } => {
-                        Some((key.clone(), source.clone()))
-                    }
-                    MarkdownSegment::Markdown(_)
-                    | MarkdownSegment::CenteredMarkdown(_)
-                    | MarkdownSegment::CenteredImage { .. }
-                    | MarkdownSegment::HtmlBlock(_) => None,
-                })
-                .collect();
+            let preview_enabled = self.config.preview.fetch_remote_images;
+            let typst_blocks_enabled = self.config.preview.render_typst_blocks;
+            let blocks: Vec<(String, String)> = if typst_blocks_enabled {
+                segments
+                    .iter()
+                    .filter_map(|seg| match seg {
+                        MarkdownSegment::TypstBlock { key, source } => {
+                            Some((key.clone(), source.clone()))
+                        }
+                        MarkdownSegment::Markdown(_)
+                        | MarkdownSegment::CenteredMarkdown(_)
+                        | MarkdownSegment::CenteredImage { .. }
+                        | MarkdownSegment::HtmlBlock(_) => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             self.preview = PreviewContent::Markdown(segments);
             let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
             let resolver = build_typst_resolver(workspace, doc_dir);
-            self.diagnostics = default_analyzer().analyze(&snapshot, &resolver, &[]);
-            for url in urls {
-                self.ensure_markdown_image_loaded(&url, cx);
+            let analyzer_cfg = self.config.analyzer.clone();
+            self.diagnostics = default_analyzer()
+                .analyze(&snapshot, &resolver, &[])
+                .into_iter()
+                .filter(|d| match d.code().as_str() {
+                    "folio.broken_link" => analyzer_cfg.broken_link_rule,
+                    "folio.missing_asset" => analyzer_cfg.missing_asset_rule,
+                    "folio.format_mismatch" => analyzer_cfg.format_mismatch_rule,
+                    "folio.unclosed_block" => analyzer_cfg.unclosed_block_rule,
+                    "folio.non_portable_path" => analyzer_cfg.non_portable_path_rule,
+                    _ => true,
+                })
+                .collect();
+            if preview_enabled {
+                for url in urls {
+                    self.ensure_markdown_image_loaded(&url, cx);
+                }
             }
             for (key, source) in blocks {
                 self.ensure_typst_block_compiled(key, &source, cx);
@@ -477,9 +497,10 @@ impl FolioShell {
             buffer.set_text(text);
             self.status_error = None;
             if self.config.preview.auto_compile {
+                let delay_ms = u64::from(self.config.preview.debounce_ms.clamp(20, 2000));
                 self.preview_debounce_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(100))
+                        .timer(std::time::Duration::from_millis(delay_ms))
                         .await;
                     let _ = this.update(cx, |shell, cx| {
                         shell.refresh_preview_for_active(cx);
@@ -564,7 +585,11 @@ impl FolioShell {
         const EPSILON: f64 = 0.005;
         const ECHO_GUARD: std::time::Duration = std::time::Duration::from_millis(160);
 
-        if !self.preview_open || self.active_doc.is_none() || self.settings_open {
+        if !self.config.preview.sync_scroll
+            || !self.preview_open
+            || self.active_doc.is_none()
+            || self.settings_open
+        {
             return;
         }
         let (editor_y, editor_max) = {
@@ -948,7 +973,7 @@ impl FolioShell {
         allow_large: bool,
         cx: &mut Context<Self>,
     ) {
-        const MAX_AUTO_PATCH_BYTES: usize = 256 * 1024;
+        let max_auto_patch_bytes = (self.config.git.large_patch_limit_kb.max(64) as usize) * 1024;
 
         let Some(detail) = self.selected_commit.clone() else {
             return;
@@ -976,7 +1001,7 @@ impl FolioShell {
                     .map(|d| d.patch)
                     .unwrap_or_default()
             };
-            if !allow_large && patch.len() > MAX_AUTO_PATCH_BYTES {
+            if !allow_large && patch.len() > max_auto_patch_bytes {
                 return Err(patch);
             }
             Ok(DiffFile::parse(&patch).unwrap_or_default())
@@ -1110,6 +1135,9 @@ impl FolioShell {
     }
 
     fn ensure_avatar_loaded(&mut self, author_name: &str, email: &str, cx: &mut Context<Self>) {
+        if !self.config.git.fetch_remote_avatars {
+            return;
+        }
         let key = normalize_email(email);
         if key.is_empty() || self.avatar_cache.contains_key(&key) {
             return;
@@ -2858,32 +2886,114 @@ impl FolioShell {
                     cx,
                 ))
                 .into_any_element(),
-            SettingsCategory::Preview => div()
-                .v_flex()
-                .child(render_toggle_row(
-                    "settings-preview-default",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
-                    self.config.preview.open_by_default,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.preview.open_by_default = *checked;
-                        this.preview_open = *checked;
-                        this.persist_config();
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-preview-autocompile",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
-                    self.config.preview.auto_compile,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.preview.auto_compile = *checked;
-                        this.persist_config();
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .into_any_element(),
+            SettingsCategory::Preview => {
+                let debounce_label = format!("{} ms", self.config.preview.debounce_ms);
+                div()
+                    .v_flex()
+                    .child(render_toggle_row(
+                        "settings-preview-default",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
+                        self.config.preview.open_by_default,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.preview.open_by_default = *checked;
+                            this.preview_open = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-preview-autocompile",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
+                        self.config.preview.auto_compile,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.preview.auto_compile = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-preview-sync-scroll",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_SYNC_SCROLL)),
+                        self.config.preview.sync_scroll,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.preview.sync_scroll = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-preview-typst-blocks",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_TYPST_BLOCKS)),
+                        self.config.preview.render_typst_blocks,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.preview.render_typst_blocks = *checked;
+                            this.persist_config();
+                            this.refresh_preview_for_active(cx);
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-preview-html-blocks",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_HTML_BLOCKS)),
+                        self.config.preview.render_html_blocks,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.preview.render_html_blocks = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-preview-remote-images",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_REMOTE_IMAGES)),
+                        self.config.preview.fetch_remote_images,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.preview.fetch_remote_images = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-preview-strip-pandoc",
+                        self.t(&LocalizedMessage::new(
+                            keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
+                        )),
+                        self.config.preview.strip_pandoc_image_attrs,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.preview.strip_pandoc_image_attrs = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_DEBOUNCE)),
+                        div().h_flex().items_center().gap_1().child(
+                            Button::new("settings-debounce-cycle")
+                                .outline()
+                                .small()
+                                .label(debounce_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.preview.debounce_ms =
+                                        match this.config.preview.debounce_ms {
+                                            0..=75 => 100,
+                                            76..=150 => 200,
+                                            151..=250 => 300,
+                                            _ => 50,
+                                        };
+                                    this.persist_config();
+                                    cx.notify();
+                                })),
+                        ),
+                        cx,
+                    ))
+                    .into_any_element()
+            }
             SettingsCategory::Analyzer => div()
                 .v_flex()
                 .child(render_toggle_row(
@@ -2893,6 +3003,7 @@ impl FolioShell {
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.config.analyzer.broken_link_rule = *checked;
                         this.persist_config();
+                        this.refresh_preview_for_active(cx);
                         cx.notify();
                     }),
                     cx,
@@ -2906,36 +3017,184 @@ impl FolioShell {
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.config.analyzer.missing_asset_rule = *checked;
                         this.persist_config();
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .into_any_element(),
-            SettingsCategory::Git => div()
-                .v_flex()
-                .child(render_toggle_row(
-                    "settings-git-tree-badges",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
-                    self.config.git.show_tree_badges,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.git.show_tree_badges = *checked;
-                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
                         cx.notify();
                     }),
                     cx,
                 ))
                 .child(render_toggle_row(
-                    "settings-git-auto-refresh",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
-                    self.config.git.auto_refresh_on_save,
+                    "settings-rule-format-mismatch",
+                    self.t(&LocalizedMessage::new(
+                        keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
+                    )),
+                    self.config.analyzer.format_mismatch_rule,
                     cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.git.auto_refresh_on_save = *checked;
+                        this.config.analyzer.format_mismatch_rule = *checked;
                         this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-rule-unclosed-block",
+                    self.t(&LocalizedMessage::new(
+                        keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
+                    )),
+                    self.config.analyzer.unclosed_block_rule,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.analyzer.unclosed_block_rule = *checked;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-rule-non-portable-path",
+                    self.t(&LocalizedMessage::new(
+                        keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
+                    )),
+                    self.config.analyzer.non_portable_path_rule,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.analyzer.non_portable_path_rule = *checked;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
                         cx.notify();
                     }),
                     cx,
                 ))
                 .into_any_element(),
+            SettingsCategory::Git => {
+                let diff_mode_label = match self.config.git.default_diff_mode {
+                    DiffModePreference::Unified => {
+                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED))
+                    }
+                    DiffModePreference::Split => {
+                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT))
+                    }
+                };
+                let limit_label = format!("{} KB", self.config.git.large_patch_limit_kb);
+                div()
+                    .v_flex()
+                    .child(render_toggle_row(
+                        "settings-git-tree-badges",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
+                        self.config.git.show_tree_badges,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.git.show_tree_badges = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-git-auto-refresh",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
+                        self.config.git.auto_refresh_on_save,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.git.auto_refresh_on_save = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-git-remote-avatars",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_REMOTE_AVATARS)),
+                        self.config.git.fetch_remote_avatars,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.git.fetch_remote_avatars = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE)),
+                        Button::new("settings-git-diff-mode")
+                            .outline()
+                            .small()
+                            .label(diff_mode_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.git.default_diff_mode =
+                                    match this.config.git.default_diff_mode {
+                                        DiffModePreference::Unified => DiffModePreference::Split,
+                                        DiffModePreference::Split => DiffModePreference::Unified,
+                                    };
+                                let mode = match this.config.git.default_diff_mode {
+                                    DiffModePreference::Unified => DiffMode::Unified,
+                                    DiffModePreference::Split => DiffMode::Split,
+                                };
+                                this.diff_state.update(cx, |s, cx| s.set_mode(mode, cx));
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_LARGE_PATCH_LIMIT)),
+                        Button::new("settings-git-patch-limit")
+                            .outline()
+                            .small()
+                            .label(limit_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.git.large_patch_limit_kb =
+                                    match this.config.git.large_patch_limit_kb {
+                                        0..=256 => 512,
+                                        257..=512 => 1024,
+                                        _ => 256,
+                                    };
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            SettingsCategory::Terminal => {
+                let lines_label = self.config.terminal.max_output_lines.to_string();
+                let entries_label = self.config.terminal.max_entries.to_string();
+                div()
+                    .v_flex()
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_LINES)),
+                        Button::new("settings-terminal-max-lines")
+                            .outline()
+                            .small()
+                            .label(lines_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.terminal.max_output_lines =
+                                    match this.config.terminal.max_output_lines {
+                                        0..=500 => 1000,
+                                        501..=1000 => 2000,
+                                        _ => 500,
+                                    };
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_ENTRIES)),
+                        Button::new("settings-terminal-max-entries")
+                            .outline()
+                            .small()
+                            .label(entries_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.terminal.max_entries =
+                                    match this.config.terminal.max_entries {
+                                        0..=100 => 250,
+                                        101..=250 => 500,
+                                        _ => 100,
+                                    };
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
+                    .into_any_element()
+            }
         }
     }
 

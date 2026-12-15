@@ -84,6 +84,7 @@ impl Default for EditorConfig {
 }
 
 /// Live preview panel settings.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PreviewConfig {
@@ -93,6 +94,16 @@ pub struct PreviewConfig {
     pub auto_compile: bool,
     /// Debounce interval before triggering background compilation (milliseconds).
     pub debounce_ms: u32,
+    /// Synchronize vertical scroll between editor and preview.
+    pub sync_scroll: bool,
+    /// Compile and display raw ```` ```{=typst} ```` blocks inside Markdown.
+    pub render_typst_blocks: bool,
+    /// Render raw ```` ```{=html} ```` blocks inside Markdown.
+    pub render_html_blocks: bool,
+    /// Download and cache remote `http(s)` images referenced in Markdown.
+    pub fetch_remote_images: bool,
+    /// Strip Pandoc image attribute blocks (`{width=65%}`) in the preview.
+    pub strip_pandoc_image_attrs: bool,
 }
 
 impl Default for PreviewConfig {
@@ -100,12 +111,18 @@ impl Default for PreviewConfig {
         Self {
             open_by_default: true,
             auto_compile: true,
-            debounce_ms: 150,
+            debounce_ms: 100,
+            sync_scroll: true,
+            render_typst_blocks: true,
+            render_html_blocks: true,
+            fetch_remote_images: true,
+            strip_pandoc_image_attrs: true,
         }
     }
 }
 
 /// Analyzer rule settings.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnalyzerConfig {
@@ -113,6 +130,12 @@ pub struct AnalyzerConfig {
     pub broken_link_rule: bool,
     /// Enable the `folio.missing_asset` validation rule.
     pub missing_asset_rule: bool,
+    /// Enable the `folio.format_mismatch` validation rule.
+    pub format_mismatch_rule: bool,
+    /// Enable the `folio.unclosed_block` validation rule.
+    pub unclosed_block_rule: bool,
+    /// Enable the `folio.non_portable_path` validation rule.
+    pub non_portable_path_rule: bool,
 }
 
 impl Default for AnalyzerConfig {
@@ -120,8 +143,22 @@ impl Default for AnalyzerConfig {
         Self {
             broken_link_rule: true,
             missing_asset_rule: true,
+            format_mismatch_rule: true,
+            unclosed_block_rule: true,
+            non_portable_path_rule: true,
         }
     }
+}
+
+/// Default diff layout mode used in commit detail and working-tree diffs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffModePreference {
+    /// Unified single-column diff view.
+    #[default]
+    Unified,
+    /// Side-by-side split diff view.
+    Split,
 }
 
 /// Version control integration settings.
@@ -132,6 +169,12 @@ pub struct GitConfig {
     pub show_tree_badges: bool,
     /// Refresh repository status automatically after saving a file.
     pub auto_refresh_on_save: bool,
+    /// Fetch remote GitHub/Gravatar author avatars in the background.
+    pub fetch_remote_avatars: bool,
+    /// Default diff layout mode (`unified` or `split`).
+    pub default_diff_mode: DiffModePreference,
+    /// Auto-parse size limit in KB for commit/file diff patches.
+    pub large_patch_limit_kb: u32,
 }
 
 impl Default for GitConfig {
@@ -139,6 +182,28 @@ impl Default for GitConfig {
         Self {
             show_tree_badges: true,
             auto_refresh_on_save: true,
+            fetch_remote_avatars: true,
+            default_diff_mode: DiffModePreference::Unified,
+            large_patch_limit_kb: 256,
+        }
+    }
+}
+
+/// Integrated terminal panel settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    /// Maximum lines retained per command output before trimming.
+    pub max_output_lines: usize,
+    /// Maximum command entries kept in scrollback history.
+    pub max_entries: usize,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            max_output_lines: 500,
+            max_entries: 100,
         }
     }
 }
@@ -157,6 +222,8 @@ pub struct FolioConfig {
     pub analyzer: AnalyzerConfig,
     /// Git integration settings.
     pub git: GitConfig,
+    /// Integrated terminal settings.
+    pub terminal: TerminalConfig,
 }
 
 impl FolioConfig {
