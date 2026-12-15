@@ -138,6 +138,13 @@ pub enum MarkdownSegment {
     Markdown(String),
     /// Markdown content wrapped in `<div align="center">` / `<center>`.
     CenteredMarkdown(String),
+    /// Standalone image inside a centered block, optionally with explicit pixel width.
+    CenteredImage {
+        /// Resolved image source URI or relative path.
+        src: String,
+        /// Optional width in pixels parsed from HTML `width="150px"` or Pandoc attrs.
+        width_px: Option<u32>,
+    },
     /// Raw Pandoc/Quarto `{=typst}` block compiled into an inline SVG.
     TypstBlock {
         /// Stable hash key used for caching compiled SVGs.
@@ -264,6 +271,38 @@ fn extract_html_attr(tag: &str, name: &str) -> Option<String> {
     }
 }
 
+fn parse_px_width(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let num = trimmed.strip_suffix("px").unwrap_or(&trimmed);
+    num.parse::<u32>().ok().filter(|w| *w > 0 && *w <= 2000)
+}
+
+fn parse_standalone_image_line(trimmed: &str) -> Option<(String, Option<u32>)> {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<img ") && trimmed.ends_with('>') {
+        let src = extract_html_attr(trimmed, "src")?;
+        let width_px = extract_html_attr(trimmed, "width").and_then(|w| parse_px_width(&w));
+        return Some((src, width_px));
+    }
+    if trimmed.starts_with("![")
+        && let Some(mid) = trimmed.find("](")
+        && let Some(close_rel) = trimmed[mid + 2..].find(')')
+    {
+        let after_paren = mid + 2 + close_rel + 1;
+        let rest = trimmed[after_paren..].trim();
+        let src = trimmed[mid + 2..mid + 2 + close_rel].trim().to_owned();
+        if rest.is_empty() {
+            return Some((src, None));
+        }
+        if rest.starts_with('{') && rest.ends_with('}') {
+            let inner = &rest[1..rest.len() - 1];
+            let width_px = extract_html_attr(inner, "width").and_then(|w| parse_px_width(&w));
+            return Some((src, width_px));
+        }
+    }
+    None
+}
+
 fn is_center_open_tag(trimmed: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     (lower.starts_with("<div") && is_centered_html(&lower) && lower.ends_with('>'))
@@ -348,6 +387,11 @@ pub fn parse_markdown_segments(source: &str) -> Vec<MarkdownSegment> {
         } else if centered_depth > 0 && is_center_close_tag(trimmed) {
             push_md(&mut segments, &mut md_buf, true);
             centered_depth = centered_depth.saturating_sub(1);
+        } else if centered_depth > 0
+            && let Some((src, width_px)) = parse_standalone_image_line(trimmed)
+        {
+            push_md(&mut segments, &mut md_buf, true);
+            segments.push(MarkdownSegment::CenteredImage { src, width_px });
         } else {
             md_buf.push_str(line);
         }
@@ -477,6 +521,36 @@ pub fn render_preview_pane(
                                         ImageSource::from(uri.clone())
                                     }),
                             ),
+                        );
+                    }
+                    MarkdownSegment::CenteredImage { src, width_px } => {
+                        let source = if let Some(cached) = image_ctx.remote_images.get(src) {
+                            ImageSource::Image(Arc::clone(cached))
+                        } else if let Some(local_path) = resolve_markdown_image_path(
+                            src,
+                            image_ctx.doc_dir.as_deref(),
+                            image_ctx.workspace_root.as_deref(),
+                        ) {
+                            ImageSource::from(local_path)
+                        } else {
+                            ImageSource::from(SharedString::from(src.clone()))
+                        };
+                        let mut image_el = img(source);
+                        if let Some(w) = width_px {
+                            #[expect(clippy::cast_precision_loss)]
+                            let w_f32 = *w as f32;
+                            image_el = image_el.w(px(w_f32));
+                        } else {
+                            image_el = image_el.max_w(px(720.0));
+                        }
+                        stack = stack.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .py_1()
+                                .child(image_el),
                         );
                     }
                     MarkdownSegment::TypstBlock { key, .. } => {
@@ -656,10 +730,14 @@ mod tests {
     fn parse_markdown_segments_should_center_div_and_convert_html_img() {
         let md = "<div align=\"center\">\n\n<img src=\"../assets/logo.png\" alt=\"UPC Logo\" width=\"150px\">\n\n# UPC\n</div>\n";
         let segs = parse_markdown_segments(md);
-        assert_eq!(segs.len(), 1);
-        match &segs[0] {
+        assert_eq!(segs.len(), 2);
+        assert!(matches!(
+            &segs[0],
+            MarkdownSegment::CenteredImage { src, width_px }
+                if src == "../assets/logo.png" && *width_px == Some(150)
+        ));
+        match &segs[1] {
             MarkdownSegment::CenteredMarkdown(text) => {
-                assert!(text.contains("![UPC Logo](../assets/logo.png)"));
                 assert!(text.contains("# UPC"));
             }
             _ => panic!("expected CenteredMarkdown segment"),
