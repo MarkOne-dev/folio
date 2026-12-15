@@ -434,7 +434,9 @@ impl FolioShell {
                     MarkdownSegment::TypstBlock { key, source } => {
                         Some((key.clone(), source.clone()))
                     }
-                    MarkdownSegment::Markdown(_) | MarkdownSegment::HtmlBlock(_) => None,
+                    MarkdownSegment::Markdown(_)
+                    | MarkdownSegment::CenteredMarkdown(_)
+                    | MarkdownSegment::HtmlBlock(_) => None,
                 })
                 .collect();
             self.preview = PreviewContent::Markdown(segments);
