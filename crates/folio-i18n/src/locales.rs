@@ -178,7 +178,8 @@ pub mod keys {
     /// Placeholder inside the terminal command input.
     pub const TERMINAL_PLACEHOLDER: MessageKey = MessageKey::from_static("terminal.placeholder");
     /// Action tooltip to toggle the integrated terminal panel.
-    pub const TERMINAL_ACTION_TOGGLE: MessageKey = MessageKey::from_static("terminal.action.toggle");
+    pub const TERMINAL_ACTION_TOGGLE: MessageKey =
+        MessageKey::from_static("terminal.action.toggle");
     /// Action tooltip to clear terminal output.
     pub const TERMINAL_ACTION_CLEAR: MessageKey = MessageKey::from_static("terminal.action.clear");
     /// Action tooltip to stop a running command.
