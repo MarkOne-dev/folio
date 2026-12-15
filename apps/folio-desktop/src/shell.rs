@@ -14,8 +14,8 @@ use folio_core::{
     Severity, WorkspaceFileResolver,
 };
 use folio_engine_typst::{
-    BundleInputFile, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig, TypstEngine,
-    available_font_families, compile_bundle_document, export_bundle_pdf,
+    BundleInputFile, BundleItem, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
+    TypstEngine, available_font_families, compile_bundle_items, export_bundle_items_pdf,
 };
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
@@ -59,8 +59,8 @@ use crate::new_project_modal::{
 };
 use crate::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
 use crate::pdf_studio::{
-    DraggedPdfEntry, PdfBundleEntry, PdfStudioLabels, PdfStudioState, PdfStudioTab,
-    render_pdf_studio,
+    DraggedPdfEntry, PDF_TOC_SENTINEL, PdfBundleEntry, PdfStudioLabels, PdfStudioState,
+    PdfStudioTab, render_pdf_studio,
 };
 use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
@@ -1810,7 +1810,18 @@ impl FolioShell {
         };
 
         let mut ordered = Vec::new();
+        let mut toc_inserted = false;
         for saved_rel in &manifest.files {
+            if saved_rel == PDF_TOC_SENTINEL {
+                ordered.push(PdfBundleEntry {
+                    relative_path: PathBuf::from(PDF_TOC_SENTINEL),
+                    included: manifest.include_toc,
+                    is_markdown: false,
+                    is_toc: true,
+                });
+                toc_inserted = true;
+                continue;
+            }
             let rel = PathBuf::from(saved_rel);
             if let Some(is_md) = by_path.remove(&rel) {
                 let included = !is_pandoc_template(&rel, is_md);
@@ -1818,6 +1829,7 @@ impl FolioShell {
                     relative_path: rel,
                     included,
                     is_markdown: is_md,
+                    is_toc: false,
                 });
             }
         }
@@ -1829,7 +1841,20 @@ impl FolioShell {
                 relative_path: rel,
                 included,
                 is_markdown: is_md,
+                is_toc: false,
             });
+        }
+        if !toc_inserted {
+            let pos = usize::from(!ordered.is_empty());
+            ordered.insert(
+                pos,
+                PdfBundleEntry {
+                    relative_path: PathBuf::from(PDF_TOC_SENTINEL),
+                    included: manifest.include_toc,
+                    is_markdown: false,
+                    is_toc: true,
+                },
+            );
         }
 
         self.pdf_studio.entries = ordered;
@@ -1907,7 +1932,7 @@ impl FolioShell {
         let _ = cfg.save_for_workspace(ws.root());
     }
 
-    fn collect_pdf_bundle_inputs(&self) -> Vec<BundleInputFile> {
+    fn collect_pdf_bundle_items(&self) -> Vec<BundleItem> {
         let Some(ws) = &self.workspace else {
             return Vec::new();
         };
@@ -1916,6 +1941,9 @@ impl FolioShell {
             .iter()
             .filter(|entry| entry.included)
             .filter_map(|entry| {
+                if entry.is_toc {
+                    return Some(BundleItem::TableOfContents);
+                }
                 let doc_id = DocumentId::from_path(&entry.relative_path);
                 let content = ws
                     .buffer(&doc_id)
@@ -1923,11 +1951,11 @@ impl FolioShell {
                     .or_else(|| {
                         std::fs::read_to_string(ws.root().join(&entry.relative_path)).ok()
                     })?;
-                Some(BundleInputFile {
+                Some(BundleItem::File(BundleInputFile {
                     relative_path: entry.relative_path.clone(),
                     content,
                     is_markdown: entry.is_markdown,
-                })
+                }))
             })
             .collect()
     }
@@ -1940,8 +1968,8 @@ impl FolioShell {
         let Some(ws) = &self.workspace else {
             return;
         };
-        let inputs = self.collect_pdf_bundle_inputs();
-        if inputs.is_empty() {
+        let items = self.collect_pdf_bundle_items();
+        if items.is_empty() {
             self.pdf_studio.debounce_task = None;
             self.pdf_studio.document = None;
             self.pdf_studio.page_count = 0;
@@ -1963,7 +1991,7 @@ impl FolioShell {
 
             let result = cx
                 .background_executor()
-                .spawn(async move { compile_bundle_document(&inputs, &config, &resolver) })
+                .spawn(async move { compile_bundle_items(&items, &config, &resolver) })
                 .await;
 
             let _ = this.update(cx, |shell, cx| {
@@ -2074,8 +2102,8 @@ impl FolioShell {
         let Some(ws) = &self.workspace else {
             return;
         };
-        let inputs = self.collect_pdf_bundle_inputs();
-        if inputs.is_empty() {
+        let items = self.collect_pdf_bundle_items();
+        if items.is_empty() {
             return;
         }
         let outputs_dir = ws.root().join("outputs");
@@ -2101,7 +2129,7 @@ impl FolioShell {
                 .background_executor()
                 .spawn(async move {
                     let engine = TypstEngine::new();
-                    let bytes = export_bundle_pdf(&engine, &inputs, &config, &resolver)
+                    let bytes = export_bundle_items_pdf(&engine, &items, &config, &resolver)
                         .map_err(|err| err.to_string())?;
                     std::fs::write(&dest, bytes).map_err(|err| err.to_string())?;
                     Ok::<(), String>(())
@@ -4857,6 +4885,11 @@ impl FolioShell {
                 }),
                 cx.listener(|this, checked: &bool, _, cx| {
                     this.pdf_studio.config.include_toc = *checked;
+                    for entry in &mut this.pdf_studio.entries {
+                        if entry.is_toc {
+                            entry.included = *checked;
+                        }
+                    }
                     this.recompile_pdf_studio(cx);
                 }),
                 move |range: std::ops::Range<usize>, app| {
@@ -4874,6 +4907,9 @@ impl FolioShell {
                             ent_toggle.update(app, |this, cx| {
                                 if let Some(entry) = this.pdf_studio.entries.get_mut(idx) {
                                     entry.included = val;
+                                    if entry.is_toc {
+                                        this.pdf_studio.config.include_toc = val;
+                                    }
                                     this.recompile_pdf_studio(cx);
                                 }
                             });
