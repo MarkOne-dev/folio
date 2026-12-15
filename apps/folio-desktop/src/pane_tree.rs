@@ -51,6 +51,8 @@ pub enum PaneTab {
     Document(DocumentId),
     /// Independent live preview tab for a document.
     Preview(DocumentId),
+    /// Direct image asset viewer tab (no text editor or separate preview pane).
+    Image(DocumentId),
 }
 
 impl PaneTab {
@@ -58,14 +60,26 @@ impl PaneTab {
     #[must_use]
     pub const fn document_id(&self) -> &DocumentId {
         match self {
-            Self::Document(id) | Self::Preview(id) => id,
+            Self::Document(id) | Self::Preview(id) | Self::Image(id) => id,
         }
+    }
+
+    /// Returns `true` when this tab is an editable source document.
+    #[must_use]
+    pub const fn is_document(&self) -> bool {
+        matches!(self, Self::Document(_))
     }
 
     /// Returns `true` when this tab is an independent preview tab.
     #[must_use]
     pub const fn is_preview(&self) -> bool {
         matches!(self, Self::Preview(_))
+    }
+
+    /// Returns `true` when this tab displays an image asset directly.
+    #[must_use]
+    pub const fn is_image(&self) -> bool {
+        matches!(self, Self::Image(_))
     }
 }
 

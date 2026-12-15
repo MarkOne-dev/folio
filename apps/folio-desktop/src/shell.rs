@@ -22,7 +22,7 @@ use folio_vcs::{
     BranchInfo, CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider,
     layout_graph,
 };
-use folio_workspace::{TemplateRegistry, Workspace, scaffold_project};
+use folio_workspace::{TemplateRegistry, Workspace, is_image_asset_path, scaffold_project};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -36,9 +36,9 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
     Focusable as _, FontWeight, Image, ImageSource, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, PathPromptOptions, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    img, point, px, relative,
+    KeyDownEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Task, Window, div, img, point, px, relative,
 };
 
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
@@ -119,11 +119,14 @@ struct DraggedTab {
 struct DragTabPreview {
     label: SharedString,
     is_preview: bool,
+    is_image: bool,
 }
 
 impl Render for DragTabPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let icon = if self.is_preview {
+        let icon = if self.is_image {
+            LucideIcon::Image
+        } else if self.is_preview {
             LucideIcon::Eye
         } else {
             LucideIcon::FileText
@@ -448,7 +451,7 @@ impl FolioShell {
         let active_is_doc = self
             .pane_tree
             .active_tab_of(focused)
-            .is_some_and(|tab| !tab.is_preview());
+            .is_some_and(PaneTab::is_document);
         if active_is_doc {
             self.pane_editors.get(&focused).map(|pe| &pe.editor)
         } else {
@@ -623,7 +626,7 @@ impl FolioShell {
         let Some(doc_id) = self
             .pane_tree
             .active_tab_of(pane_id)
-            .filter(|tab| !tab.is_preview())
+            .filter(|tab| tab.is_document())
             .map(|tab| tab.document_id().clone())
         else {
             return;
@@ -1642,10 +1645,14 @@ impl FolioShell {
         self.terminal_state.set_cwd(workspace.root().to_path_buf());
         self.workspace = Some(workspace);
         if let Some(ws) = &self.workspace {
-            let tree = FileTree::from_entries(
-                ws.entries()
-                    .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf())),
-            );
+            let entries = ws
+                .entries()
+                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                .chain(
+                    ws.asset_paths()
+                        .map(|path| (DocumentId::from_path(path), path.clone())),
+                );
+            let tree = FileTree::from_entries(entries);
             self.expanded_dirs = tree.all_dir_paths();
             self.file_tree = tree;
         }
@@ -1688,6 +1695,28 @@ impl FolioShell {
         }
     }
 
+    fn open_image_path(
+        &mut self,
+        relative_path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        if !workspace.root().join(relative_path).is_file() {
+            return;
+        }
+        self.active_diff = None;
+        self.selected_commit = None;
+        self.settings_open = false;
+        self.status_error = None;
+        let image_id = DocumentId::from_path(relative_path);
+        self.pane_tree.open_tab(PaneTab::Image(image_id));
+        self.sync_pane_editors(window, cx);
+        cx.notify();
+    }
+
     fn activate_pane_tab(
         &mut self,
         pane_id: PaneId,
@@ -1701,7 +1730,9 @@ impl FolioShell {
         self.status_error = None;
         self.pane_tree.activate_tab(pane_id, tab);
         self.sync_pane_editors(window, cx);
-        self.refresh_preview_for_doc(tab.document_id(), cx);
+        if !tab.is_image() {
+            self.refresh_preview_for_doc(tab.document_id(), cx);
+        }
         cx.notify();
     }
 
@@ -1795,7 +1826,7 @@ impl FolioShell {
             let active_doc = self
                 .pane_tree
                 .active_tab_of(pane_id)
-                .filter(|tab| !tab.is_preview())
+                .filter(|tab| tab.is_document())
                 .map(|tab| tab.document_id().clone());
 
             let Some(doc_id) = active_doc else {
@@ -2696,6 +2727,12 @@ impl FolioShell {
                 };
                 (status_letter(st), color)
             });
+        let is_image = is_image_asset_path(&relative_path);
+        let file_icon = if is_image {
+            LucideIcon::Image
+        } else {
+            LucideIcon::FileText
+        };
         let element_id = ElementId::Name(format!("tree-file:{id}").into());
 
         div()
@@ -2715,7 +2752,11 @@ impl FolioShell {
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().secondary))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_document_path(&relative_path, window, cx);
+                if is_image {
+                    this.open_image_path(&relative_path, window, cx);
+                } else {
+                    this.open_document_path(&relative_path, window, cx);
+                }
             }))
             .child(
                 div()
@@ -2724,7 +2765,7 @@ impl FolioShell {
                     .gap_2()
                     .min_w_0()
                     .flex_1()
-                    .child(Icon::new(LucideIcon::FileText).xsmall())
+                    .child(Icon::new(file_icon).xsmall())
                     .child(div().truncate().child(SharedString::from(name))),
             )
             .children(git_badge.map(|(letter, color)| {
@@ -2984,7 +3025,7 @@ impl FolioShell {
                 |n| n.to_string_lossy().into_owned(),
             );
             let is_preview = tab.is_preview();
-            let is_dirty = !is_preview
+            let is_dirty = tab.is_document()
                 && self
                     .workspace
                     .as_ref()
@@ -3020,7 +3061,12 @@ impl FolioShell {
                 .on_drag(drag_payload, move |drag, _, _, cx| {
                     let label = drag.label.clone();
                     let is_preview = drag.tab.is_preview();
-                    cx.new(move |_| DragTabPreview { label, is_preview })
+                    let is_image = drag.tab.is_image();
+                    cx.new(move |_| DragTabPreview {
+                        label,
+                        is_preview,
+                        is_image,
+                    })
                 })
                 .drag_over::<DraggedTab>(|this, _, _, cx| {
                     this.border_l_2().border_color(cx.theme().drag_border)
@@ -3077,7 +3123,8 @@ impl FolioShell {
         let is_dirty = self.active_is_dirty();
         let can_open_preview_tab = self.config.preview.mode
             == PreviewModePreference::IndependentTabs
-            && active.is_some_and(|tab| !tab.is_preview());
+            && active.is_some_and(PaneTab::is_document);
+        let active_is_document = active.is_some_and(PaneTab::is_document);
 
         let mut bar = div()
             .w_full()
@@ -3132,7 +3179,7 @@ impl FolioShell {
                 })),
             );
 
-        if is_focused {
+        if is_focused && active_is_document {
             bar = bar
                 .child(
                     Button::new("editor-find-button")
@@ -3184,6 +3231,65 @@ impl FolioShell {
         } else {
             DropPlacement::Center
         }
+    }
+
+    fn render_image_viewer_pane(
+        &self,
+        doc_id: &DocumentId,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let rel_path = doc_id.as_str().to_owned();
+        let full_path = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root().join(doc_id.as_str()));
+
+        let size_label = full_path
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| {
+                let bytes = meta.len();
+                if bytes >= 1024 * 1024 {
+                    #[expect(clippy::cast_precision_loss)]
+                    let mb = bytes as f64 / (1024.0 * 1024.0);
+                    format!("{mb:.1} MB")
+                } else if bytes >= 1024 {
+                    format!("{} KB", bytes / 1024)
+                } else {
+                    format!("{bytes} B")
+                }
+            });
+
+        let meta_text: SharedString = match size_label {
+            Some(sz) => format!("{rel_path}  ·  {sz}").into(),
+            None => rel_path.into(),
+        };
+
+        div()
+            .size_full()
+            .v_flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .bg(cx.theme().background)
+            .children(full_path.map(|path| {
+                img(path)
+                    .max_w(relative(0.9))
+                    .max_h(relative(0.85))
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(cx.theme().radius)
+            }))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().secondary)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(meta_text),
+            )
     }
 
     fn render_drop_target_overlay(
@@ -3282,6 +3388,9 @@ impl FolioShell {
                             cx,
                         )
                         .into_any_element()
+                    }
+                    Some(PaneTab::Image(doc_id)) => {
+                        self.render_image_viewer_pane(doc_id, cx).into_any_element()
                     }
                     None => div().size_full().into_any_element(),
                 };
@@ -4114,8 +4223,16 @@ impl FolioShell {
         };
 
         let editor_pane = self.render_pane_node(root, cx);
+        let focused_is_image = self
+            .pane_tree
+            .focused()
+            .and_then(|id| self.pane_tree.active_tab_of(id))
+            .is_some_and(PaneTab::is_image);
 
-        if self.config.preview.mode == PreviewModePreference::FollowFocus && self.preview_open {
+        if self.config.preview.mode == PreviewModePreference::FollowFocus
+            && self.preview_open
+            && !focused_is_image
+        {
             let workspace_root = self.workspace.as_ref().map(|ws| ws.root().to_path_buf());
             let active_doc = self.active_doc();
             let doc_dir = self
