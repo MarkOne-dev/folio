@@ -52,6 +52,7 @@ use crate::preview::{
 };
 use crate::project_search::{SearchMatch, search_workspace};
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
+use crate::syntax_theme::apply_folio_highlight_theme;
 use crate::terminal_panel::{
     TerminalActions, TerminalEntry, TerminalEvent, TerminalLabels, TerminalState,
     render_terminal_panel, spawn_shell_command,
@@ -177,6 +178,7 @@ impl FolioShell {
             ThemePreference::Dark => ThemeMode::Dark,
         };
         Theme::change(theme_mode, Some(window), cx);
+        apply_folio_highlight_theme(cx, theme_mode == ThemeMode::Dark);
         let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(config.editor.soft_wrap));
         let editor_sub = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && !this.syncing_editor {
@@ -1179,6 +1181,7 @@ impl FolioShell {
         self.config.general.theme = pref;
         self.persist_config();
         Theme::change(next, Some(window), cx);
+        apply_folio_highlight_theme(cx, next == ThemeMode::Dark);
         cx.notify();
     }
 
