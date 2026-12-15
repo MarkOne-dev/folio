@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use folio_vcs::{CommitDetail, FileStatus, GraphRow};
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
@@ -152,11 +153,13 @@ pub struct CommitDetailLabels {
 }
 
 /// Callbacks wired from the shell into the Commit Detail view.
-pub struct CommitDetailActions<F, M, L, C> {
+pub struct CommitDetailActions<F, M, T, L, C> {
     /// Invoked when the user selects a single file or resets to all files (`None`).
     pub select_file: F,
     /// Invoked when the user switches between Unified and Split diff modes.
     pub set_mode: M,
+    /// Invoked when the user collapses or expands all diff files / sidebar.
+    pub toggle_collapse: T,
     /// Invoked when the user clicks "Load diff" on a skipped large patch.
     pub load_large: L,
     /// Invoked when the user closes the Commit Detail view.
@@ -166,25 +169,28 @@ pub struct CommitDetailActions<F, M, L, C> {
 /// Renders a Zed-style Commit Detail view with compact header, file stats sidebar, and `Diff`.
 // Declarative view layout for commit header, author avatar, file stats sidebar, and diff.
 #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
-pub fn render_commit_detail<F, M, L, C>(
+pub fn render_commit_detail<F, M, T, L, C>(
     detail: &CommitDetail,
     author_avatar: Option<Arc<Image>>,
     selected_file: Option<&str>,
+    files_collapsed: bool,
     diff_status: &CommitDiffStatus,
     diff_state: &Entity<DiffState>,
     labels: &CommitDetailLabels,
-    actions: CommitDetailActions<F, M, L, C>,
+    actions: CommitDetailActions<F, M, T, L, C>,
     cx: &App,
 ) -> impl IntoElement
 where
     F: Fn(Option<String>, &mut Window, &mut App) + 'static,
     M: Fn(DiffMode, &mut Window, &mut App) + 'static,
+    T: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     L: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     C: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let CommitDetailActions {
         select_file: on_select_file,
         set_mode: on_set_mode,
+        toggle_collapse: on_toggle_collapse,
         load_large: on_load_large,
         close: on_close,
     } = actions;
@@ -342,6 +348,14 @@ where
             .into_any_element(),
     };
 
+    let total_additions: usize = detail.file_stats.iter().filter_map(|s| s.additions).sum();
+    let total_deletions: usize = detail.file_stats.iter().filter_map(|s| s.deletions).sum();
+    let collapse_icon = if files_collapsed {
+        LucideIcon::ChevronsUpDown
+    } else {
+        LucideIcon::ChevronsDownUp
+    };
+
     div()
         .size_full()
         .min_h_0()
@@ -349,6 +363,78 @@ where
         .overflow_hidden()
         .v_flex()
         .bg(cx.theme().background)
+        .child(
+            div()
+                .w_full()
+                .h(px(32.0))
+                .flex_shrink_0()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("commit-toggle-collapse")
+                                .ghost()
+                                .xsmall()
+                                .icon(collapse_icon)
+                                .tooltip(labels.files_heading.clone())
+                                .on_click(on_toggle_collapse),
+                        )
+                        .child(
+                            Button::new("commit-mode-unified")
+                                .ghost()
+                                .xsmall()
+                                .selected(current_mode == DiffMode::Unified)
+                                .icon(LucideIcon::Rows2)
+                                .tooltip(labels.mode_unified.clone())
+                                .on_click(move |_, window, cx| {
+                                    on_set_unified(DiffMode::Unified, window, cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("commit-mode-split")
+                                .ghost()
+                                .xsmall()
+                                .selected(current_mode == DiffMode::Split)
+                                .icon(LucideIcon::Columns2)
+                                .tooltip(labels.mode_split.clone())
+                                .on_click(move |_, window, cx| {
+                                    on_set_split(DiffMode::Split, window, cx);
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .children((total_additions > 0).then(|| {
+                            div()
+                                .text_color(cx.theme().success)
+                                .child(SharedString::from(format!("+{total_additions}")))
+                        }))
+                        .children((total_deletions > 0).then(|| {
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(SharedString::from(format!("-{total_deletions}")))
+                        }))
+                        .child(
+                            Button::new("commit-detail-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(on_close),
+                        ),
+                ),
+        )
         .child(
             div()
                 .w_full()
@@ -427,51 +513,17 @@ where
                                 ),
                         )
                         .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1()
-                                .flex_shrink_0()
-                                .child(
-                                    Button::new("commit-copy-hash")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Copy)
-                                        .label(SharedString::from(summary.short_hash.clone()))
-                                        .tooltip(labels.copy_hash_tooltip.clone())
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                full_hash.clone(),
-                                            ));
-                                        }),
-                                )
-                                .child(
-                                    Button::new("commit-mode-unified")
-                                        .ghost()
-                                        .xsmall()
-                                        .selected(current_mode == DiffMode::Unified)
-                                        .label(labels.mode_unified.clone())
-                                        .on_click(move |_, window, cx| {
-                                            on_set_unified(DiffMode::Unified, window, cx);
-                                        }),
-                                )
-                                .child(
-                                    Button::new("commit-mode-split")
-                                        .ghost()
-                                        .xsmall()
-                                        .selected(current_mode == DiffMode::Split)
-                                        .label(labels.mode_split.clone())
-                                        .on_click(move |_, window, cx| {
-                                            on_set_split(DiffMode::Split, window, cx);
-                                        }),
-                                )
-                                .child(
-                                    Button::new("commit-detail-close")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Close)
-                                        .on_click(on_close),
-                                ),
+                            Button::new("commit-copy-hash")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .label(SharedString::from(summary.short_hash.clone()))
+                                .tooltip(labels.copy_hash_tooltip.clone())
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        full_hash.clone(),
+                                    ));
+                                }),
                         ),
                 )
                 .child(
@@ -503,58 +555,60 @@ where
                 .w_full()
                 .h_flex()
                 .overflow_hidden()
-                .children((!detail.file_stats.is_empty()).then(|| {
-                    div()
-                        .w(px(230.0))
-                        .h_full()
-                        .min_h_0()
-                        .flex_shrink_0()
-                        .v_flex()
-                        .gap_1()
-                        .p_2()
-                        .bg(cx.theme().sidebar)
-                        .border_r_1()
-                        .border_color(cx.theme().border)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .w_full()
-                                .h_flex()
-                                .items_center()
-                                .justify_between()
-                                .px_1()
-                                .pb_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(SharedString::from(format!(
-                                            "{} ({})",
-                                            labels.files_heading,
-                                            detail.file_stats.len()
-                                        ))),
-                                )
-                                .children(selected_file.is_some().then(|| {
-                                    Button::new("commit-files-all")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(labels.all_files.clone())
-                                        .on_click(move |_, window, cx| {
-                                            on_select_all(None, window, cx);
-                                        })
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("commit-files-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .overflow_y_scroll()
-                                .child(files_list),
-                        )
-                }))
+                .children(
+                    (!detail.file_stats.is_empty() && !files_collapsed).then(|| {
+                        div()
+                            .w(px(230.0))
+                            .h_full()
+                            .min_h_0()
+                            .flex_shrink_0()
+                            .v_flex()
+                            .gap_1()
+                            .p_2()
+                            .bg(cx.theme().sidebar)
+                            .border_r_1()
+                            .border_color(cx.theme().border)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px_1()
+                                    .pb_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(SharedString::from(format!(
+                                                "{} ({})",
+                                                labels.files_heading,
+                                                detail.file_stats.len()
+                                            ))),
+                                    )
+                                    .children(selected_file.is_some().then(|| {
+                                        Button::new("commit-files-all")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(labels.all_files.clone())
+                                            .on_click(move |_, window, cx| {
+                                                on_select_all(None, window, cx);
+                                            })
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("commit-files-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .child(files_list),
+                            )
+                    }),
+                )
                 .child(
                     div()
                         .flex_1()
