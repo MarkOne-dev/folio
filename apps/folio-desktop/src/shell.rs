@@ -1290,13 +1290,17 @@ impl FolioShell {
         self.active_doc = Some(doc_id);
         self.status_error = None;
 
+        let doc_path = self
+            .workspace
+            .as_ref()
+            .zip(self.active_doc.as_ref())
+            .and_then(|(ws, id)| ws.buffer(id))
+            .map(|buf| buf.path().to_path_buf());
         self.syncing_editor = true;
         self.editor.update(cx, |state, cx| {
-            let lang = editor_language_for(&format);
+            let lang = editor_language_for(&format, doc_path.as_deref());
             state.set_value(text, window, cx);
-            if !lang.is_empty() {
-                state.set_highlighter(lang, cx);
-            }
+            state.set_highlighter(lang, cx);
         });
         self.syncing_editor = false;
 
@@ -3632,12 +3636,48 @@ fn build_typst_resolver(workspace: &Workspace, doc_dir: Option<PathBuf>) -> Work
     }
 }
 
-fn editor_language_for(format: &DocumentFormat) -> &'static str {
+fn editor_language_for(format: &DocumentFormat, path: Option<&Path>) -> &'static str {
     if format == &DocumentFormat::MARKDOWN {
-        "markdown"
-    } else if format == &DocumentFormat::TYPST {
-        "typst"
-    } else {
-        ""
+        return "markdown";
+    }
+    if format == &DocumentFormat::TYPST {
+        return "typst";
+    }
+    if format == &DocumentFormat::ASCIIDOC {
+        return "asciidoc";
+    }
+    let Some(ext) = path
+        .and_then(Path::extension)
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+    else {
+        return "";
+    };
+    match ext.as_str() {
+        "md" | "markdown" | "qmd" => "markdown",
+        "typ" => "typst",
+        "html" | "htm" => "html",
+        "css" => "css",
+        "js" | "mjs" | "cjs" => "javascript",
+        "jsx" => "jsx",
+        "ts" | "mts" => "typescript",
+        "tsx" => "tsx",
+        "rs" => "rust",
+        "py" => "python",
+        "go" => "go",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" => "cpp",
+        "java" => "java",
+        "json" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        "sh" | "bash" | "zsh" => "bash",
+        "sql" => "sql",
+        "diff" | "patch" => "diff",
+        "astro" => "astro",
+        "svelte" => "svelte",
+        "lua" => "lua",
+        "zig" => "zig",
+        _ => "",
     }
 }
