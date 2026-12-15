@@ -11,6 +11,7 @@ default = []
 driver = ["gpui-kit/driver"]
 
 [dependencies]
+dirs.workspace = true
 folio-analyzer.workspace = true
 folio-config.workspace = true
 folio-core.workspace = true
@@ -20,6 +21,8 @@ folio-runtime.workspace = true
 folio-vcs.workspace = true
 folio-workspace.workspace = true
 gpui-kit.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+sha2 = "0.11"
 tokio.workspace = true
 
 [lints]

@@ -1,6 +1,7 @@
 //! Helper types, visual branch graph lanes, and Commit Detail view for Source Control.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use folio_vcs::{CommitDetail, FileStatus, GraphRow};
 use gpui_kit::base::{Selectable as _, StyledExt as _};
@@ -8,9 +9,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::{
-    App, ClickEvent, ClipboardItem, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    App, ClickEvent, ClipboardItem, ElementId, Entity, FontWeight, Hsla, Image, ImageSource,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 
 /// Active tab displayed inside the Source Control sidebar.
@@ -164,9 +165,10 @@ pub struct CommitDetailActions<F, M, L, C> {
 
 /// Renders a Zed-style Commit Detail view with compact header, file stats sidebar, and `Diff`.
 // Declarative view layout for commit header, author avatar, file stats sidebar, and diff.
-#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn render_commit_detail<F, M, L, C>(
     detail: &CommitDetail,
+    author_avatar: Option<Arc<Image>>,
     selected_file: Option<&str>,
     diff_status: &CommitDiffStatus,
     diff_state: &Entity<DiffState>,
@@ -377,7 +379,16 @@ where
                                     ));
                                 }),
                         )
-                        .child(
+                        .child(if let Some(avatar) = author_avatar {
+                            img(ImageSource::Image(avatar))
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .into_any_element()
+                        } else {
                             div()
                                 .w(px(22.0))
                                 .h(px(22.0))
@@ -392,8 +403,9 @@ where
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(cx.theme().foreground)
-                                .child(initials),
-                        )
+                                .child(initials)
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .text_xs()
