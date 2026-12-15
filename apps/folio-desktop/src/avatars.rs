@@ -91,7 +91,11 @@ pub fn detect_image_format(bytes: &[u8]) -> Option<ImageFormat> {
 fn cache_path_for_email(email: &str) -> Option<PathBuf> {
     let base = dirs::cache_dir()?;
     let hash = email_sha256_hex(email);
-    Some(base.join("folio").join("avatars").join(format!("{hash}.img")))
+    Some(
+        base.join("folio")
+            .join("avatars")
+            .join(format!("{hash}.img")),
+    )
 }
 
 /// Loads an author avatar from disk cache or fetches it over HTTPS.
