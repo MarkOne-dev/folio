@@ -1,6 +1,6 @@
 //! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,6 +36,7 @@ use gpui_kit::{
     px, relative,
 };
 
+use crate::avatars::{AvatarEntry, fetch_avatar_image, normalize_email};
 use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
@@ -122,6 +123,7 @@ pub struct FolioShell {
     commit_diff_status: CommitDiffStatus,
     commit_load_generation: u64,
     pending_large_patch: Option<String>,
+    avatar_cache: HashMap<String, AvatarEntry>,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -273,6 +275,7 @@ impl FolioShell {
             commit_diff_status: CommitDiffStatus::Ready,
             commit_load_generation: 0,
             pending_large_patch: None,
+            avatar_cache: HashMap::new(),
             active_diff: None,
             diff_state,
             commit_input,
@@ -599,7 +602,9 @@ impl FolioShell {
                     return;
                 };
                 let first_file = detail.file_stats.first().map(|s| s.path.clone());
+                let author_email = detail.summary.author_email.clone();
                 shell.selected_commit = Some(detail);
+                shell.ensure_avatar_loaded(&author_email, cx);
                 if let Some(first) = first_file {
                     shell.load_commit_patch_async(Some(first), false, cx);
                 } else {
@@ -705,6 +710,27 @@ impl FolioShell {
                         shell.commit_diff_status = CommitDiffStatus::LargeSkipped { size_label };
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_avatar_loaded(&mut self, email: &str, cx: &mut Context<Self>) {
+        let key = normalize_email(email);
+        if key.is_empty() || self.avatar_cache.contains_key(&key) {
+            return;
+        }
+        self.avatar_cache.insert(key.clone(), AvatarEntry::Loading);
+        let fetch_key = key.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { fetch_avatar_image(&fetch_key) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                let entry = result.map_or(AvatarEntry::Missing, AvatarEntry::Loaded);
+                shell.avatar_cache.insert(key, entry);
                 cx.notify();
             });
         })
@@ -2594,8 +2620,16 @@ impl FolioShell {
                 load_large: cx.listener(Self::load_large_commit_diff),
                 close: cx.listener(Self::close_commit_detail),
             };
+            let author_avatar = self
+                .avatar_cache
+                .get(&normalize_email(&detail.summary.author_email))
+                .and_then(|entry| match entry {
+                    AvatarEntry::Loaded(img) => Some(Arc::clone(img)),
+                    AvatarEntry::Loading | AvatarEntry::Missing => None,
+                });
             return render_commit_detail(
                 &detail,
+                author_avatar,
                 selected_file,
                 &self.commit_diff_status,
                 &self.diff_state,
