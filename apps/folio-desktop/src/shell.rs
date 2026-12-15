@@ -902,24 +902,29 @@ impl FolioShell {
         let wrapped = format!(
             "#set page(width: 720pt, height: auto, margin: (x: 0pt, y: 4pt), fill: none)\n#set text(fill: rgb(\"{fg_hex}\"))\n{source}\n"
         );
-        let doc_path = self
+        let doc_dir = self
             .active_doc
             .as_ref()
             .and_then(|id| workspace.buffer(id))
-            .map_or_else(
-                || PathBuf::from("__folio_inline__.typ"),
-                |buf| buf.path().to_path_buf(),
-            );
+            .and_then(|buf| buf.path().parent().map(Path::to_path_buf));
         let mut files = BTreeMap::<PathBuf, Vec<u8>>::new();
         for entry in workspace.entries() {
-            if let Ok(bytes) = workspace.read_bytes(entry.relative_path()) {
-                files.insert(entry.relative_path().to_path_buf(), bytes);
+            let rel = entry.relative_path();
+            if let Ok(bytes) = workspace.read_bytes(rel) {
+                files.insert(rel.to_path_buf(), bytes.clone());
+                // Also expose files relative to the active Markdown file directory.
+                if let Some(ref dir) = doc_dir
+                    && let Ok(stripped) = rel.strip_prefix(dir)
+                    && !stripped.as_os_str().is_empty()
+                {
+                    files.entry(stripped.to_path_buf()).or_insert(bytes);
+                }
             }
         }
         let resolver = SnapshotResolver::new(files);
         let snapshot = DocumentSnapshot::new(
             DocumentId::new("__folio_inline__"),
-            doc_path,
+            PathBuf::from("__folio_inline__.typ"),
             DocumentFormat::TYPST,
             0,
             wrapped,
@@ -939,11 +944,13 @@ impl FolioShell {
                             gpui_kit::ImageFormat::Svg,
                             svg.as_bytes().to_vec(),
                         )))
+                    } else if let Some(first_diag) = compiled.diagnostics().first() {
+                        Err(Ok(first_diag.message().clone()))
                     } else {
-                        Err("No SVG page rendered".to_owned())
+                        Err(Err("Typst produced no pages".to_owned()))
                     }
                 }
-                Err(err) => Err(err.to_string()),
+                Err(err) => Err(Err(err.to_string())),
             }
         });
 
@@ -952,7 +959,8 @@ impl FolioShell {
             let _ = this.update(cx, |shell, cx| {
                 let entry = match result {
                     Ok(image) => TypstBlockRender::Rendered(image),
-                    Err(msg) => TypstBlockRender::Error(SharedString::from(msg)),
+                    Err(Ok(msg)) => TypstBlockRender::Error(shell.t(&msg)),
+                    Err(Err(text)) => TypstBlockRender::Error(SharedString::from(text)),
                 };
                 shell.typst_block_cache.insert(key, entry);
                 cx.notify();
