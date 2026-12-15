@@ -436,6 +436,7 @@ impl FolioShell {
                     }
                     MarkdownSegment::Markdown(_)
                     | MarkdownSegment::CenteredMarkdown(_)
+                    | MarkdownSegment::CenteredImage { .. }
                     | MarkdownSegment::HtmlBlock(_) => None,
                 })
                 .collect();
