@@ -84,6 +84,7 @@ impl Default for EditorConfig {
 }
 
 /// Live preview panel settings.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PreviewConfig {
@@ -121,6 +122,7 @@ impl Default for PreviewConfig {
 }
 
 /// Analyzer rule settings.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnalyzerConfig {
