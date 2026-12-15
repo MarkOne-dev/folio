@@ -1793,9 +1793,8 @@ impl FolioShell {
         let has_saved_order = !manifest.files.is_empty();
         let mut by_path: HashMap<PathBuf, bool> = HashMap::new();
         for entry in ws.entries() {
-            let is_md = entry.format() == &DocumentFormat::MARKDOWN;
-            if is_md || entry.format() == &DocumentFormat::TYPST {
-                by_path.insert(entry.relative_path().to_path_buf(), is_md);
+            if entry.format() == &DocumentFormat::TYPST {
+                by_path.insert(entry.relative_path().to_path_buf(), false);
             }
         }
 
@@ -1892,6 +1891,51 @@ impl FolioShell {
     fn close_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.pdf_studio.open = false;
         cx.notify();
+    }
+
+    fn create_main_typ_for_pdf_studio(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let target_rel = if ws.root().join("typst").is_dir() {
+            PathBuf::from("typst/main.typ")
+        } else {
+            PathBuf::from("main.typ")
+        };
+        let target_abs = ws.root().join(&target_rel);
+        if !target_abs.exists() {
+            if let Some(parent) = target_abs.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let title = ws.root().file_name().map_or_else(
+                || "Document".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let starter = format!(
+                "#set heading(numbering: \"1.\")\n\n= {title}\n\nStart writing your Typst document here.\n"
+            );
+            if std::fs::write(&target_abs, starter).is_err() {
+                return;
+            }
+        }
+        let _ = ws.refresh_index();
+        let entries = ws
+            .entries()
+            .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+            .chain(
+                ws.asset_paths()
+                    .map(|path| (DocumentId::from_path(path), path.clone())),
+            );
+        let tree = FileTree::from_entries(entries);
+        self.expanded_dirs = tree.all_dir_paths();
+        self.file_tree = tree;
+        self.open_document_path(&target_rel, window, cx);
+        self.open_pdf_studio(&ClickEvent::default(), window, cx);
     }
 
     fn persist_pdf_studio(&self) {
@@ -4813,6 +4857,10 @@ impl FolioShell {
                 compiling_label: self.t(&LocalizedMessage::new(keys::PREVIEW_COMPILING)),
                 export_label: self.t(&LocalizedMessage::new(keys::PDF_ACTION_EXPORT)),
                 page_count_label,
+                engine_label: self.t(&LocalizedMessage::new(keys::PDF_ENGINE_LABEL)),
+                no_typst_files_hint: self.t(&LocalizedMessage::new(keys::PDF_NO_TYPST_FILES)),
+                create_main_typ_label: self
+                    .t(&LocalizedMessage::new(keys::PDF_ACTION_CREATE_MAIN_TYP)),
             };
             let entity = cx.entity();
             let entity_for_tab = entity.clone();
@@ -4897,6 +4945,7 @@ impl FolioShell {
                         this.request_pdf_pages(range, cx);
                     });
                 },
+                cx.listener(Self::create_main_typ_for_pdf_studio),
                 cx,
                 move |idx| {
                     let ent_toggle = entity.clone();

@@ -358,6 +358,13 @@ pub mod keys {
         MessageKey::from_static("settings.preview.font_size");
     /// Font option label for using the default font.
     pub const FONT_DEFAULT_OPTION: MessageKey = MessageKey::from_static("font.default_option");
+    /// Label for the active PDF engine selector.
+    pub const PDF_ENGINE_LABEL: MessageKey = MessageKey::from_static("pdf.engine.label");
+    /// Guidance shown when workspace has no `.typ` files for Typst PDF compilation.
+    pub const PDF_NO_TYPST_FILES: MessageKey = MessageKey::from_static("pdf.no_typst_files");
+    /// Action button to scaffold a starter `main.typ` file.
+    pub const PDF_ACTION_CREATE_MAIN_TYP: MessageKey =
+        MessageKey::from_static("pdf.action.create_main_typ");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -614,6 +621,12 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::SETTINGS_PREVIEW_FONT_FAMILY, "Renderer font family")
         .with_message(keys::SETTINGS_PREVIEW_FONT_SIZE, "Renderer font size")
         .with_message(keys::FONT_DEFAULT_OPTION, "Default")
+        .with_message(keys::PDF_ENGINE_LABEL, "Engine")
+        .with_message(
+            keys::PDF_NO_TYPST_FILES,
+            "Typst compiles .typ source files. Markdown (.md) is for repository reading and live preview.",
+        )
+        .with_message(keys::PDF_ACTION_CREATE_MAIN_TYP, "Create main.typ")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -909,4 +922,10 @@ pub fn spanish() -> InMemoryCatalog {
         )
         .with_message(keys::SETTINGS_PREVIEW_FONT_SIZE, "Tamaño del renderizador")
         .with_message(keys::FONT_DEFAULT_OPTION, "Por defecto")
+        .with_message(keys::PDF_ENGINE_LABEL, "Motor")
+        .with_message(
+            keys::PDF_NO_TYPST_FILES,
+            "Typst compila archivos .typ. Los archivos Markdown (.md) son para lectura y vista previa en vivo.",
+        )
+        .with_message(keys::PDF_ACTION_CREATE_MAIN_TYP, "Crear main.typ")
 }
