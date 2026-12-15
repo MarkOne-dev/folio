@@ -92,6 +92,12 @@ impl VcsProvider for GitCliProvider {
     }
 
     fn commit_detail(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError> {
+        let mut detail = self.commit_metadata(repo_root, hash)?;
+        detail.patch = Self::run_git(repo_root, &["show", "--pretty=format:", "--patch", hash])?;
+        Ok(detail)
+    }
+
+    fn commit_metadata(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError> {
         const FIELD_SEP: char = '\x1f';
         let format_arg = format!(
             "--format=%H{FIELD_SEP}%h{FIELD_SEP}%P{FIELD_SEP}%D{FIELD_SEP}%an{FIELD_SEP}%ae{FIELD_SEP}%cr{FIELD_SEP}%s{FIELD_SEP}%b"
@@ -104,14 +110,12 @@ impl VcsProvider for GitCliProvider {
         let file_stats = parse_numstat(&numstat_out);
         let files_changed: Vec<String> = file_stats.iter().map(|s| s.path.clone()).collect();
 
-        let patch = Self::run_git(repo_root, &["show", "--pretty=format:", "--patch", hash])?;
-
         Ok(CommitDetail {
             summary,
             body,
             files_changed,
             file_stats,
-            patch,
+            patch: String::new(),
         })
     }
 

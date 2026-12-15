@@ -40,8 +40,8 @@ use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::git_panel::{
-    ActiveDiff, CommitDetailActions, CommitDetailLabels, GitSidebarTab, render_commit_detail,
-    render_graph_lanes, status_letter,
+    ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
+    render_commit_detail, render_graph_lanes, status_letter,
 };
 use crate::preview::{PreviewContent, render_preview_pane};
 use crate::project_search::{SearchMatch, search_workspace};
@@ -119,6 +119,9 @@ pub struct FolioShell {
     commit_graph: Vec<GraphRow>,
     selected_commit: Option<CommitDetail>,
     selected_commit_file: Option<String>,
+    commit_diff_status: CommitDiffStatus,
+    commit_load_generation: u64,
+    pending_large_patch: Option<String>,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -267,6 +270,9 @@ impl FolioShell {
             commit_graph: Vec::new(),
             selected_commit: None,
             selected_commit_file: None,
+            commit_diff_status: CommitDiffStatus::Ready,
+            commit_load_generation: 0,
+            pending_large_patch: None,
             active_diff: None,
             diff_state,
             commit_input,
@@ -564,43 +570,145 @@ impl FolioShell {
         let Some(workspace) = &self.workspace else {
             return;
         };
-        let Ok(detail) = GitCliProvider::new().commit_detail(workspace.root(), hash) else {
-            return;
-        };
-        let files = DiffFile::parse(&detail.patch).unwrap_or_default();
-        self.diff_state.update(cx, |state, cx| {
-            state.set_files(files, cx);
-        });
+        let repo_root = workspace.root().to_path_buf();
+        let hash = hash.to_owned();
+        self.commit_load_generation = self.commit_load_generation.wrapping_add(1);
+        let generation = self.commit_load_generation;
+        self.commit_diff_status = CommitDiffStatus::Loading;
+        self.pending_large_patch = None;
         self.active_diff = None;
         self.settings_open = false;
         self.selected_commit_file = None;
-        self.selected_commit = Some(detail);
+        self.diff_state.update(cx, |state, cx| {
+            state.set_files(Vec::new(), cx);
+        });
         cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { GitCliProvider::new().commit_metadata(&repo_root, &hash) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.commit_load_generation != generation {
+                    return;
+                }
+                let Ok(detail) = result else {
+                    shell.commit_diff_status = CommitDiffStatus::Ready;
+                    cx.notify();
+                    return;
+                };
+                let first_file = detail.file_stats.first().map(|s| s.path.clone());
+                shell.selected_commit = Some(detail);
+                if let Some(first) = first_file {
+                    shell.load_commit_patch_async(Some(first), false, cx);
+                } else {
+                    shell.commit_diff_status = CommitDiffStatus::Ready;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn select_commit_file(&mut self, file: Option<String>, cx: &mut Context<Self>) {
+        self.load_commit_patch_async(file, false, cx);
+    }
+
+    fn load_large_commit_diff(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(patch) = self.pending_large_patch.take() else {
+            return;
+        };
+        self.commit_diff_status = CommitDiffStatus::Loading;
+        let generation = self.commit_load_generation;
+        cx.notify();
+
+        let parse_task = cx
+            .background_executor()
+            .spawn(async move { DiffFile::parse(&patch).unwrap_or_default() });
+        cx.spawn(async move |this, cx| {
+            let files = parse_task.await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.commit_load_generation != generation {
+                    return;
+                }
+                shell.diff_state.update(cx, |state, cx| {
+                    state.set_files(files, cx);
+                });
+                shell.commit_diff_status = CommitDiffStatus::Ready;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_commit_patch_async(
+        &mut self,
+        file: Option<String>,
+        allow_large: bool,
+        cx: &mut Context<Self>,
+    ) {
+        const MAX_AUTO_PATCH_BYTES: usize = 256 * 1024;
+
         let Some(detail) = self.selected_commit.clone() else {
             return;
         };
-        let files = if let Some(ref target) = file {
-            let patch = self
-                .workspace
-                .as_ref()
-                .and_then(|ws| {
-                    GitCliProvider::new()
-                        .commit_file_patch(ws.root(), &detail.summary.hash, target)
-                        .ok()
-                })
-                .unwrap_or_default();
-            DiffFile::parse(&patch).unwrap_or_default()
-        } else {
-            DiffFile::parse(&detail.patch).unwrap_or_default()
+        let Some(workspace) = &self.workspace else {
+            return;
         };
-        self.diff_state.update(cx, |state, cx| {
-            state.set_files(files, cx);
-        });
-        self.selected_commit_file = file;
+        let repo_root = workspace.root().to_path_buf();
+        let hash = detail.summary.hash;
+        self.commit_load_generation = self.commit_load_generation.wrapping_add(1);
+        let generation = self.commit_load_generation;
+        self.selected_commit_file.clone_from(&file);
+        self.commit_diff_status = CommitDiffStatus::Loading;
+        self.pending_large_patch = None;
         cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            let patch = if let Some(target) = file {
+                GitCliProvider::new()
+                    .commit_file_patch(&repo_root, &hash, &target)
+                    .unwrap_or_default()
+            } else {
+                GitCliProvider::new()
+                    .commit_detail(&repo_root, &hash)
+                    .map(|d| d.patch)
+                    .unwrap_or_default()
+            };
+            if !allow_large && patch.len() > MAX_AUTO_PATCH_BYTES {
+                return Err(patch);
+            }
+            Ok(DiffFile::parse(&patch).unwrap_or_default())
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.commit_load_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(files) => {
+                        shell.diff_state.update(cx, |state, cx| {
+                            state.set_files(files, cx);
+                        });
+                        shell.commit_diff_status = CommitDiffStatus::Ready;
+                    }
+                    Err(large_patch) => {
+                        let kb = large_patch.len() / 1024;
+                        let size_label = SharedString::from(format!("{kb} KB"));
+                        shell.pending_large_patch = Some(large_patch);
+                        shell.diff_state.update(cx, |state, cx| {
+                            state.set_files(Vec::new(), cx);
+                        });
+                        shell.commit_diff_status = CommitDiffStatus::LargeSkipped { size_label };
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -611,8 +719,11 @@ impl FolioShell {
     }
 
     fn close_commit_detail(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_load_generation = self.commit_load_generation.wrapping_add(1);
         self.selected_commit = None;
         self.selected_commit_file = None;
+        self.commit_diff_status = CommitDiffStatus::Ready;
+        self.pending_large_patch = None;
         cx.notify();
     }
 
@@ -2449,6 +2560,12 @@ impl FolioShell {
             return self.render_settings_view(cx).into_any_element();
         }
         if let Some(detail) = self.selected_commit.clone() {
+            let large_diff_warning = match &self.commit_diff_status {
+                CommitDiffStatus::LargeSkipped { size_label } => self
+                    .t(&LocalizedMessage::new(keys::GIT_DIFF_LARGE_WARNING)
+                        .with_arg("size", size_label.to_string())),
+                _ => SharedString::default(),
+            };
             let labels = CommitDetailLabels {
                 files_heading: self.t(&LocalizedMessage::new(keys::GIT_COMMIT_FILES)),
                 all_files: self.t(&LocalizedMessage::new(keys::GIT_COMMIT_ALL_FILES)),
@@ -2456,6 +2573,9 @@ impl FolioShell {
                 mode_unified: self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED)),
                 mode_split: self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT)),
                 empty_diff: self.t(&LocalizedMessage::new(keys::GIT_DIFF_EMPTY)),
+                loading_diff: self.t(&LocalizedMessage::new(keys::GIT_DIFF_LOADING)),
+                large_diff_warning,
+                load_anyway: self.t(&LocalizedMessage::new(keys::GIT_DIFF_LOAD_ANYWAY)),
             };
             let selected_file = self.selected_commit_file.as_deref();
             let this_for_file = cx.entity();
@@ -2471,11 +2591,13 @@ impl FolioShell {
                         this.set_diff_mode(mode, cx);
                     });
                 },
+                load_large: cx.listener(Self::load_large_commit_diff),
                 close: cx.listener(Self::close_commit_detail),
             };
             return render_commit_detail(
                 &detail,
                 selected_file,
+                &self.commit_diff_status,
                 &self.diff_state,
                 &labels,
                 actions,

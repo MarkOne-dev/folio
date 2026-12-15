@@ -289,6 +289,13 @@ pub trait VcsProvider: Send + Sync {
     /// Returns [`VcsError`] if the commit cannot be inspected.
     fn commit_detail(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError>;
 
+    /// Returns commit metadata and per-file stats without fetching the full unified patch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if inspecting the commit fails.
+    fn commit_metadata(&self, repo_root: &Path, hash: &str) -> Result<CommitDetail, VcsError>;
+
     /// Returns the unified diff patch for a single file within a commit.
     ///
     /// # Errors
