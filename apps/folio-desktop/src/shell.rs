@@ -31,9 +31,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px, relative,
+    ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, img, px, relative,
 };
 
 use crate::avatars::{AvatarEntry, fetch_avatar_image, normalize_email};
@@ -42,7 +42,7 @@ use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::git_panel::{
     ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
-    render_commit_detail, render_graph_lanes, status_letter,
+    lane_color, render_commit_detail, render_graph_lanes, status_letter,
 };
 use crate::preview::{PreviewContent, render_preview_pane};
 use crate::project_search::{SearchMatch, search_workspace};
@@ -569,6 +569,20 @@ impl FolioShell {
             .commit_log(workspace.root(), 100)
             .unwrap_or_default();
         self.commit_graph = layout_graph(commits);
+        let authors: Vec<(String, String)> = self
+            .commit_graph
+            .iter()
+            .take(40)
+            .map(|row| {
+                (
+                    row.commit.author_name.clone(),
+                    row.commit.author_email.clone(),
+                )
+            })
+            .collect();
+        for (name, email) in authors {
+            self.ensure_avatar_loaded(&name, &email, cx);
+        }
     }
 
     fn select_commit(&mut self, hash: &str, cx: &mut Context<Self>) {
@@ -1328,6 +1342,7 @@ impl FolioShell {
     }
 
     /// Renders the commits-only history list without branch tree lanes or ref badges.
+    #[expect(clippy::too_many_lines)]
     fn render_git_history_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.commit_graph.is_empty() {
             return div()
@@ -1357,12 +1372,50 @@ impl FolioShell {
             )
             .into();
             let row_id = ElementId::Name(format!("git-history-commit:{hash}").into());
+            let author_avatar = self
+                .avatar_cache
+                .get(&normalize_email(&row.commit.author_email))
+                .and_then(|entry| match entry {
+                    AvatarEntry::Loaded(avatar) => Some(Arc::clone(avatar)),
+                    AvatarEntry::Loading | AvatarEntry::Missing => None,
+                });
+            let avatar_bg = lane_color(row.commit.author_email.len(), cx);
+            let initials = row.commit.author_initials();
+            let avatar_el = if let Some(avatar) = author_avatar {
+                img(ImageSource::Image(avatar))
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .into_any_element()
+            } else {
+                div()
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(avatar_bg.opacity(0.2))
+                    .border_1()
+                    .border_color(avatar_bg)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(initials)
+                    .into_any_element()
+            };
 
             list = list.child(
                 div()
                     .id(row_id)
                     .w_full()
-                    .v_flex()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
                     .px_2()
                     .py_1()
                     .rounded(cx.theme().radius)
@@ -1372,19 +1425,26 @@ impl FolioShell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_commit(&hash, cx);
                     }))
+                    .child(avatar_el)
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(cx.theme().foreground)
-                            .truncate()
-                            .child(subject),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(meta),
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(subject),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(meta),
+                            ),
                     ),
             );
         }
