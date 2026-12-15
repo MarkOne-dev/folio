@@ -10,4 +10,4 @@ pub use bundle::{
 };
 pub use engine::{TYPST_ENGINE_ID, TypstEngine};
 pub use folio_core;
-pub use world::FolioTypstWorld;
+pub use world::{FolioTypstWorld, available_font_families};

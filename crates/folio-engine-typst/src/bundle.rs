@@ -93,6 +93,10 @@ pub struct PdfBundleConfig {
     pub show_page_numbers: bool,
     /// Insert an automatic table of contents (`#outline()`) at the beginning.
     pub include_toc: bool,
+    /// Optional Typst font family override (uses Typst default when `None`).
+    pub font_family: Option<String>,
+    /// Base text size in tenths of a point (e.g., `105` = `10.5pt`).
+    pub font_size_tenths: u16,
 }
 
 impl Default for PdfBundleConfig {
@@ -104,6 +108,8 @@ impl Default for PdfBundleConfig {
             page_break_between_files: true,
             show_page_numbers: true,
             include_toc: false,
+            font_family: None,
+            font_size_tenths: 105,
         }
     }
 }
@@ -141,13 +147,19 @@ pub fn compose_bundle_typst(files: &[BundleInputFile], config: &PdfBundleConfig)
         "none"
     };
 
+    let size_pt = f32::from(config.font_size_tenths.clamp(70, 200)) / 10.0;
     let _ = writeln!(
         out,
         "#set page(paper: \"{}\", flipped: {flipped}, margin: {}, numbering: {numbering})",
         config.paper.typst_name(),
         config.margin.typst_margin(),
     );
-    out.push_str("#set text(size: 10.5pt)\n");
+    if let Some(family) = config.font_family.as_deref().filter(|s| !s.is_empty()) {
+        let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = writeln!(out, "#set text(font: \"{escaped}\", size: {size_pt}pt)");
+    } else {
+        let _ = writeln!(out, "#set text(size: {size_pt}pt)");
+    }
     out.push_str("#set heading(numbering: none)\n\n");
 
     if config.include_toc {

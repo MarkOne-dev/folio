@@ -15,7 +15,7 @@ use folio_core::{
 };
 use folio_engine_typst::{
     BundleInputFile, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig, TypstEngine,
-    compile_bundle_preview, export_bundle_pdf,
+    available_font_families, compile_bundle_preview, export_bundle_pdf,
 };
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
@@ -33,6 +33,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
@@ -110,6 +111,12 @@ impl UiLocale {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FontPickerTarget {
+    PreviewSettings,
+    PdfStudio,
+}
+
 struct PaneEditor {
     doc_id: Option<DocumentId>,
     editor: Entity<EditorState>,
@@ -176,6 +183,10 @@ pub struct FolioShell {
     terminal_input: Entity<InputState>,
     _terminal_sub: Subscription,
     pdf_studio: PdfStudioState,
+    font_picker_target: Option<FontPickerTarget>,
+    font_filter_input: Entity<InputState>,
+    font_filter_query: String,
+    _font_filter_sub: Subscription,
     palette_open: bool,
     app_menu_open: bool,
     file_find_open: bool,
@@ -289,6 +300,14 @@ impl FolioShell {
             });
         let terminal_input = cx.new(|cx| InputState::new(window, cx));
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
+        let font_filter_input = cx.new(|cx| InputState::new(window, cx));
+        let font_filter_sub =
+            cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.font_filter_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
         let new_project_parent_dir = std::env::current_dir()
             .or_else(|_| dirs::home_dir().ok_or(()))
             .unwrap_or_else(|()| PathBuf::from("."));
@@ -365,6 +384,10 @@ impl FolioShell {
             terminal_input,
             _terminal_sub: terminal_sub,
             pdf_studio: PdfStudioState::new(),
+            font_picker_target: None,
+            font_filter_input,
+            font_filter_query: String::new(),
+            _font_filter_sub: font_filter_sub,
             palette_open: false,
             app_menu_open: false,
             file_find_open: false,
@@ -1301,8 +1324,19 @@ impl FolioShell {
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let fg_hex = format!("#{:02x}{:02x}{:02x}", r as u8, g as u8, b as u8);
 
+        let font_line = self
+            .config
+            .preview
+            .font_family
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|family| {
+                let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("font: \"{escaped}\", ")
+            })
+            .unwrap_or_default();
         let wrapped = format!(
-            "#set page(width: 720pt, height: auto, margin: (x: 0pt, y: 4pt), fill: none)\n#set text(fill: rgb(\"{fg_hex}\"))\n{source}\n"
+            "#set page(width: 720pt, height: auto, margin: (x: 0pt, y: 4pt), fill: none)\n#set text({font_line}fill: rgb(\"{fg_hex}\"))\n{source}\n"
         );
         let active_doc = self.active_doc();
         let doc_dir = active_doc
@@ -1571,6 +1605,180 @@ impl FolioShell {
         cx.notify();
     }
 
+    fn open_font_picker(
+        &mut self,
+        target: FontPickerTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_picker_target = Some(target);
+        self.font_filter_query.clear();
+        let placeholder = self.t(&LocalizedMessage::new(keys::SEARCH_PLACEHOLDER));
+        self.font_filter_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_font_picker(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.font_picker_target = None;
+        cx.notify();
+    }
+
+    fn apply_font_choice(&mut self, family: Option<String>, cx: &mut Context<Self>) {
+        let Some(target) = self.font_picker_target.take() else {
+            return;
+        };
+        match target {
+            FontPickerTarget::PreviewSettings => {
+                self.config.preview.font_family = family;
+                Arc::make_mut(&mut self.typst_block_cache).clear();
+                self.persist_config();
+                self.refresh_preview_for_active(cx);
+            }
+            FontPickerTarget::PdfStudio => {
+                self.pdf_studio.config.font_family = family;
+                self.recompile_pdf_studio(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_font_picker_modal(
+        &self,
+        target: FontPickerTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let query = self.font_filter_query.trim().to_lowercase();
+        let active_family = match target {
+            FontPickerTarget::PreviewSettings => self.config.preview.font_family.as_deref(),
+            FontPickerTarget::PdfStudio => self.pdf_studio.config.font_family.as_deref(),
+        };
+        let default_label = self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION));
+        let title_label = self.t(&LocalizedMessage::new(keys::PDF_OPTION_FONT_FAMILY));
+
+        let mut list = div().v_flex().gap_0p5().w_full();
+        if query.is_empty() || default_label.to_lowercase().contains(&query) {
+            let selected = active_family.is_none();
+            list = list.child(
+                div()
+                    .id("font-choice-default")
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .bg(if selected {
+                        cx.theme().secondary
+                    } else {
+                        cx.theme().popover
+                    })
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .child(default_label)
+                    .children(selected.then(|| Icon::new(IconName::Check).xsmall()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.apply_font_choice(None, cx);
+                    })),
+            );
+        }
+
+        let matches = available_font_families()
+            .iter()
+            .filter(|fam| query.is_empty() || fam.to_lowercase().contains(&query))
+            .take(80);
+        for (idx, fam) in matches.enumerate() {
+            let selected = active_family == Some(fam.as_str());
+            let choice = fam.clone();
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("font-choice-{idx}").into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .bg(if selected {
+                        cx.theme().secondary
+                    } else {
+                        cx.theme().popover
+                    })
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .child(div().truncate().child(SharedString::from(fam.clone())))
+                    .children(selected.then(|| Icon::new(IconName::Check).xsmall()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_font_choice(Some(choice.clone()), cx);
+                    })),
+            );
+        }
+
+        div()
+            .id("font-picker-backdrop")
+            .size_full()
+            .absolute()
+            .top_0()
+            .left_0()
+            .v_flex()
+            .items_center()
+            .pt(px(72.0))
+            .on_click(cx.listener(Self::close_font_picker))
+            .child(
+                div()
+                    .id("font-picker-dialog")
+                    .w(px(360.0))
+                    .v_flex()
+                    .gap_2()
+                    .p_3()
+                    .bg(cx.theme().popover)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius_lg)
+                    .shadow_lg()
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(title_label),
+                            )
+                            .child(
+                                Button::new("font-picker-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(Self::close_font_picker)),
+                            ),
+                    )
+                    .child(Input::new(&self.font_filter_input))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(280.0))
+                            .overflow_y_scrollbar()
+                            .child(list),
+                    ),
+            )
+    }
+
     fn close_settings(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
         cx.notify();
@@ -1630,6 +1838,8 @@ impl FolioShell {
             page_break_between_files: manifest.page_break_between_files,
             show_page_numbers: manifest.show_page_numbers,
             include_toc: manifest.include_toc,
+            font_family: manifest.font_family,
+            font_size_tenths: manifest.font_size_tenths,
         };
         self.pdf_studio.open = true;
         self.pdf_studio.status_note = None;
@@ -1678,6 +1888,8 @@ impl FolioShell {
             page_break_between_files: self.pdf_studio.config.page_break_between_files,
             show_page_numbers: self.pdf_studio.config.show_page_numbers,
             include_toc: self.pdf_studio.config.include_toc,
+            font_family: self.pdf_studio.config.font_family.clone(),
+            font_size_tenths: self.pdf_studio.config.font_size_tenths,
         };
         let _ = cfg.save_for_workspace(ws.root());
     }
@@ -3648,6 +3860,8 @@ impl FolioShell {
                             remote_images: Arc::clone(&self.markdown_remote_images),
                             typst_blocks: Arc::clone(&self.typst_block_cache),
                             scroll_handle,
+                            font_family: self.config.preview.font_family.clone(),
+                            font_size_px: self.config.preview.font_size_px,
                         };
                         render_preview_pane(
                             content,
@@ -3958,6 +4172,17 @@ impl FolioShell {
                 .into_any_element(),
             SettingsCategory::Preview => {
                 let debounce_label = format!("{} ms", self.config.preview.debounce_ms);
+                let font_size_label = format!("{} px", self.config.preview.font_size_px);
+                let font_family_label: SharedString = self
+                    .config
+                    .preview
+                    .font_family
+                    .clone()
+                    .unwrap_or_else(|| {
+                        self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION))
+                            .to_string()
+                    })
+                    .into();
                 let mode_label = match self.config.preview.mode {
                     PreviewModePreference::FollowFocus => self.t(&LocalizedMessage::new(
                         keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
@@ -3985,6 +4210,42 @@ impl FolioShell {
                                         PreviewModePreference::FollowFocus
                                     }
                                 };
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_FAMILY)),
+                        Button::new("settings-preview-font-family")
+                            .outline()
+                            .xsmall()
+                            .max_w(px(180.0))
+                            .label(font_family_label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_font_picker(
+                                    FontPickerTarget::PreviewSettings,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_SIZE)),
+                        Button::new("settings-preview-font-size")
+                            .outline()
+                            .xsmall()
+                            .label(font_size_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.preview.font_size_px =
+                                    match this.config.preview.font_size_px {
+                                        13 => 14,
+                                        14 => 15,
+                                        15 => 16,
+                                        16 => 18,
+                                        _ => 13,
+                                    };
                                 this.persist_config();
                                 cx.notify();
                             })),
@@ -4420,6 +4681,18 @@ impl FolioShell {
                 paper_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_PAPER)),
                 orientation_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_ORIENTATION)),
                 margins_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_MARGINS)),
+                font_family_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_FONT_FAMILY)),
+                font_size_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_FONT_SIZE)),
+                font_family_value: self
+                    .pdf_studio
+                    .config
+                    .font_family
+                    .clone()
+                    .unwrap_or_else(|| {
+                        self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION))
+                            .to_string()
+                    })
+                    .into(),
                 page_break_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_PAGE_BREAK)),
                 page_numbers_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_PAGE_NUMBERS)),
                 toc_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_TOC)),
@@ -4455,6 +4728,20 @@ impl FolioShell {
                         MarginPreset::Narrow => MarginPreset::Wide,
                         MarginPreset::Wide => MarginPreset::Normal,
                     };
+                    this.recompile_pdf_studio(cx);
+                }),
+                cx.listener(|this, _, window, cx| {
+                    this.open_font_picker(FontPickerTarget::PdfStudio, window, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.config.font_size_tenths =
+                        match this.pdf_studio.config.font_size_tenths {
+                            95 => 100,
+                            100 => 105,
+                            105 => 110,
+                            110 => 120,
+                            _ => 95,
+                        };
                     this.recompile_pdf_studio(cx);
                 }),
                 cx.listener(|this, _, _, cx| {
@@ -4623,6 +4910,8 @@ impl FolioShell {
                 remote_images,
                 typst_blocks: Arc::clone(&self.typst_block_cache),
                 scroll_handle: self.preview_scroll.clone(),
+                font_family: self.config.preview.font_family.clone(),
+                font_size_px: self.config.preview.font_size_px,
             };
             let preview_pane = render_preview_pane(
                 &self.preview,
@@ -5377,6 +5666,10 @@ impl Render for FolioShell {
                 .into_any_element()
         });
 
+        let font_picker_modal = self
+            .font_picker_target
+            .map(|target| self.render_font_picker_modal(target, cx).into_any_element());
+
         div()
             .size_full()
             .relative()
@@ -5390,6 +5683,7 @@ impl Render for FolioShell {
             .children(palette)
             .children(branch_switcher)
             .children(new_project_modal)
+            .children(font_picker_modal)
     }
 }
 
