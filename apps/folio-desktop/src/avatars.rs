@@ -1,0 +1,184 @@
+//! Asynchronous commit author avatar resolution with local disk caching.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{Image, ImageFormat};
+use sha2::{Digest as _, Sha256};
+
+/// Maximum accepted avatar image payload (2 MB).
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+/// Network timeout when fetching remote author avatars.
+const AVATAR_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// In-memory cache state for a single normalized author email.
+#[derive(Clone)]
+pub enum AvatarEntry {
+    /// Background fetch is currently in flight.
+    Loading,
+    /// Decoded avatar image ready for GPU rendering.
+    Loaded(Arc<Image>),
+    /// Avatar could not be resolved (404, offline, or invalid payload).
+    Missing,
+}
+
+/// Normalizes an author email address for hashing and cache lookup.
+#[must_use]
+pub fn normalize_email(email: &str) -> String {
+    email.trim().to_ascii_lowercase()
+}
+
+/// Computes the lowercase SHA-256 hex digest of a normalized email.
+#[must_use]
+pub fn email_sha256_hex(email: &str) -> String {
+    let normalized = normalize_email(email);
+    let digest = Sha256::digest(normalized.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Builds a remote avatar URL from a commit author email address.
+///
+/// Supports GitHub `users.noreply.github.com` addresses directly and falls back
+/// to Gravatar (`d=404`) for all other emails so missing avatars cleanly fall back
+/// to author initials.
+#[must_use]
+pub fn avatar_url_for_email(email: &str) -> Option<String> {
+    let normalized = normalize_email(email);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    if let Some(local) = normalized.strip_suffix("@users.noreply.github.com") {
+        if let Some((id, _username)) = local.split_once('+')
+            && !id.is_empty()
+            && id.chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(format!("https://avatars.githubusercontent.com/u/{id}?s=96"));
+        }
+        if !local.is_empty() {
+            return Some(format!("https://github.com/{local}.png?size=96"));
+        }
+        return None;
+    }
+
+    let hash = email_sha256_hex(&normalized);
+    Some(format!("https://gravatar.com/avatar/{hash}?s=96&d=404"))
+}
+
+/// Detects the image container format from the leading magic bytes.
+#[must_use]
+pub fn detect_image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::Webp)
+    } else if bytes.starts_with(b"GIF8") {
+        Some(ImageFormat::Gif)
+    } else {
+        None
+    }
+}
+
+fn cache_path_for_email(email: &str) -> Option<PathBuf> {
+    let base = dirs::cache_dir()?;
+    let hash = email_sha256_hex(email);
+    Some(base.join("folio").join("avatars").join(format!("{hash}.img")))
+}
+
+/// Loads an author avatar from disk cache or fetches it over HTTPS.
+///
+/// Intended to run on a background thread; returns `None` when offline,
+/// missing (HTTP 404), or if the payload is not a supported image format.
+#[must_use]
+pub fn fetch_avatar_image(email: &str) -> Option<Arc<Image>> {
+    let cache_path = cache_path_for_email(email);
+    if let Some(ref path) = cache_path
+        && let Ok(bytes) = fs::read(path)
+        && let Some(format) = detect_image_format(&bytes)
+    {
+        return Some(Arc::new(Image::from_bytes(format, bytes)));
+    }
+
+    let url = avatar_url_for_email(email)?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(AVATAR_HTTP_TIMEOUT)
+        .user_agent("Folio/0.1")
+        .build()
+        .ok()?;
+    let response = client.get(&url).send().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+        return None;
+    }
+    let format = detect_image_format(&bytes)?;
+
+    if let Some(path) = cache_path {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, &bytes);
+    }
+
+    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatar_url_should_handle_github_noreply_with_id() {
+        let url = avatar_url_for_email("123456+OctoCat@users.noreply.github.com");
+        assert_eq!(
+            url.as_deref(),
+            Some("https://avatars.githubusercontent.com/u/123456?s=96")
+        );
+    }
+
+    #[test]
+    fn avatar_url_should_handle_github_noreply_without_id() {
+        let url = avatar_url_for_email("octocat@users.noreply.github.com");
+        assert_eq!(
+            url.as_deref(),
+            Some("https://github.com/octocat.png?size=96")
+        );
+    }
+
+    #[test]
+    fn avatar_url_should_use_gravatar_sha256_for_standard_emails() {
+        let url = avatar_url_for_email("User@Example.COM").unwrap_or_default();
+        assert!(url.starts_with("https://gravatar.com/avatar/"));
+        assert!(url.ends_with("?s=96&d=404"));
+        assert_eq!(avatar_url_for_email("  "), None);
+    }
+
+    #[test]
+    fn detect_image_format_should_identify_common_magic_bytes() {
+        assert_eq!(
+            detect_image_format(b"\x89PNG\r\n\x1a\nrest"),
+            Some(ImageFormat::Png)
+        );
+        assert_eq!(
+            detect_image_format(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(
+            detect_image_format(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some(ImageFormat::Webp)
+        );
+        assert_eq!(detect_image_format(b"GIF89a"), Some(ImageFormat::Gif));
+        assert_eq!(detect_image_format(b"not-an-image"), None);
+    }
+}
