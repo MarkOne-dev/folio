@@ -23,6 +23,8 @@ pub enum SettingsCategory {
     Analyzer,
     /// Version control integration settings.
     Git,
+    /// Integrated terminal panel settings.
+    Terminal,
 }
 
 impl SettingsCategory {
@@ -33,6 +35,7 @@ impl SettingsCategory {
         Self::Preview,
         Self::Analyzer,
         Self::Git,
+        Self::Terminal,
     ];
 
     /// Stable identifier used for `ElementId`s.
@@ -44,6 +47,7 @@ impl SettingsCategory {
             Self::Preview => "settings-cat:preview",
             Self::Analyzer => "settings-cat:analyzer",
             Self::Git => "settings-cat:git",
+            Self::Terminal => "settings-cat:terminal",
         }
     }
 
@@ -56,6 +60,7 @@ impl SettingsCategory {
             Self::Preview => keys::SETTINGS_CAT_PREVIEW,
             Self::Analyzer => keys::SETTINGS_CAT_ANALYZER,
             Self::Git => keys::SETTINGS_CAT_GIT,
+            Self::Terminal => keys::SETTINGS_CAT_TERMINAL,
         }
     }
 }
