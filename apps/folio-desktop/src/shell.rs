@@ -33,9 +33,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
-    ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Image, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, img, point, px, relative,
+    Styled as _, Subscription, Task, Window, div, img, point, px, relative,
 };
 
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
@@ -140,7 +140,9 @@ pub struct FolioShell {
     pending_large_patch: Option<String>,
     avatar_cache: HashMap<String, AvatarEntry>,
     markdown_image_cache: HashMap<String, AvatarEntry>,
-    typst_block_cache: HashMap<String, TypstBlockRender>,
+    markdown_remote_images: Arc<HashMap<String, Arc<Image>>>,
+    typst_block_cache: Arc<HashMap<String, TypstBlockRender>>,
+    preview_debounce_task: Option<Task<()>>,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -318,7 +320,9 @@ impl FolioShell {
             pending_large_patch: None,
             avatar_cache: HashMap::new(),
             markdown_image_cache: HashMap::new(),
-            typst_block_cache: HashMap::new(),
+            markdown_remote_images: Arc::new(HashMap::new()),
+            typst_block_cache: Arc::new(HashMap::new()),
+            preview_debounce_task: None,
             active_diff: None,
             diff_state,
             commit_input,
@@ -419,14 +423,17 @@ impl FolioShell {
         if snapshot.format() == &DocumentFormat::MARKDOWN {
             let text = snapshot.text().to_owned();
             let urls = extract_remote_image_urls(&text);
-            let blocks: Vec<(String, String)> = parse_markdown_segments(&text)
-                .into_iter()
+            let segments: Arc<[MarkdownSegment]> = parse_markdown_segments(&text).into();
+            let blocks: Vec<(String, String)> = segments
+                .iter()
                 .filter_map(|seg| match seg {
-                    MarkdownSegment::TypstBlock { key, source } => Some((key, source)),
+                    MarkdownSegment::TypstBlock { key, source } => {
+                        Some((key.clone(), source.clone()))
+                    }
                     MarkdownSegment::Markdown(_) | MarkdownSegment::HtmlBlock(_) => None,
                 })
                 .collect();
-            self.preview = PreviewContent::Markdown(text.into());
+            self.preview = PreviewContent::Markdown(segments);
             self.diagnostics.clear();
             for url in urls {
                 self.ensure_markdown_image_loaded(&url, cx);
@@ -438,7 +445,9 @@ impl FolioShell {
         }
 
         if snapshot.format() == &DocumentFormat::TYPST {
-            self.preview = PreviewContent::Compiling;
+            if !matches!(self.preview, PreviewContent::Pages(_)) {
+                self.preview = PreviewContent::Compiling;
+            }
             let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
             let resolver: Arc<dyn WorkspaceFileResolver> =
                 Arc::new(build_typst_resolver(workspace, doc_dir));
@@ -459,7 +468,15 @@ impl FolioShell {
             buffer.set_text(text);
             self.status_error = None;
             if self.config.preview.auto_compile {
-                self.refresh_preview_for_active(cx);
+                self.preview_debounce_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.refresh_preview_for_active(cx);
+                        cx.notify();
+                    });
+                }));
             }
             cx.notify();
         }
@@ -996,8 +1013,7 @@ impl FolioShell {
             wrapped,
         );
 
-        self.typst_block_cache
-            .insert(key.clone(), TypstBlockRender::Loading);
+        Arc::make_mut(&mut self.typst_block_cache).insert(key.clone(), TypstBlockRender::Loading);
 
         let task = cx.background_executor().spawn(async move {
             let engine = TypstEngine::new();
@@ -1028,7 +1044,7 @@ impl FolioShell {
                     Err(Ok(msg)) => TypstBlockRender::Error(shell.t(&msg)),
                     Err(Err(text)) => TypstBlockRender::Error(SharedString::from(text)),
                 };
-                shell.typst_block_cache.insert(key, entry);
+                Arc::make_mut(&mut shell.typst_block_cache).insert(key, entry);
                 cx.notify();
             });
         })
@@ -1049,7 +1065,14 @@ impl FolioShell {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
-                let entry = result.map_or(AvatarEntry::Missing, AvatarEntry::Loaded);
+                let entry = match result {
+                    Some(img) => {
+                        Arc::make_mut(&mut shell.markdown_remote_images)
+                            .insert(key.clone(), Arc::clone(&img));
+                        AvatarEntry::Loaded(img)
+                    }
+                    None => AvatarEntry::Missing,
+                };
                 shell.markdown_image_cache.insert(key, entry);
                 cx.notify();
             });
@@ -1265,6 +1288,10 @@ impl FolioShell {
         self.persist_config();
         Theme::change(next, Some(window), cx);
         apply_folio_highlight_theme(cx, next == ThemeMode::Dark);
+        Arc::make_mut(&mut self.typst_block_cache).clear();
+        if self.config.preview.auto_compile {
+            self.refresh_preview_for_active(cx);
+        }
         cx.notify();
     }
 
@@ -3104,20 +3131,12 @@ impl FolioShell {
                 .and_then(|(ws, id)| ws.buffer(id))
                 .and_then(|buf| buf.path().parent().map(Path::to_path_buf))
                 .and_then(|rel| workspace_root.as_ref().map(|root| root.join(rel)));
-            let remote_images = Arc::new(
-                self.markdown_image_cache
-                    .iter()
-                    .filter_map(|(url, entry)| match entry {
-                        AvatarEntry::Loaded(img) => Some((url.clone(), Arc::clone(img))),
-                        AvatarEntry::Loading | AvatarEntry::Missing => None,
-                    })
-                    .collect(),
-            );
+            let remote_images = Arc::clone(&self.markdown_remote_images);
             let image_ctx = PreviewImageContext {
                 doc_dir,
                 workspace_root,
                 remote_images,
-                typst_blocks: Arc::new(self.typst_block_cache.clone()),
+                typst_blocks: Arc::clone(&self.typst_block_cache),
                 scroll_handle: self.preview_scroll.clone(),
             };
             let preview_pane = render_preview_pane(
@@ -3647,15 +3666,16 @@ impl Render for FolioShell {
 
 struct WorkspaceDiskResolver {
     root: PathBuf,
+    canonical_root: Option<PathBuf>,
     doc_dir: Option<PathBuf>,
     open_buffers: BTreeMap<PathBuf, Vec<u8>>,
 }
 
 impl WorkspaceDiskResolver {
     fn read_confined(&self, candidate: &Path) -> Option<Vec<u8>> {
-        let canonical_root = self.root.canonicalize().ok()?;
+        let canonical_root = self.canonical_root.as_ref()?;
         let canonical_target = candidate.canonicalize().ok()?;
-        if !canonical_target.starts_with(&canonical_root) {
+        if !canonical_target.starts_with(canonical_root) {
             return None;
         }
         std::fs::read(canonical_target).ok()
@@ -3668,18 +3688,18 @@ impl WorkspaceFileResolver for WorkspaceDiskResolver {
         if self.open_buffers.contains_key(normalized) {
             return true;
         }
-        let Ok(canonical_root) = self.root.canonicalize() else {
+        let Some(canonical_root) = self.canonical_root.as_ref() else {
             return false;
         };
         if let Ok(target) = self.root.join(normalized).canonicalize()
-            && target.starts_with(&canonical_root)
+            && target.starts_with(canonical_root)
             && target.is_file()
         {
             return true;
         }
         if let Some(ref dir) = self.doc_dir
             && let Ok(target) = self.root.join(dir).join(normalized).canonicalize()
-            && target.starts_with(&canonical_root)
+            && target.starts_with(canonical_root)
             && target.is_file()
         {
             return true;
@@ -3716,8 +3736,11 @@ fn build_typst_resolver(workspace: &Workspace, doc_dir: Option<PathBuf>) -> Work
             open_buffers.insert(entry.relative_path().to_path_buf(), buf.text().into_bytes());
         }
     }
+    let root = workspace.root().to_path_buf();
+    let canonical_root = root.canonicalize().ok();
     WorkspaceDiskResolver {
-        root: workspace.root().to_path_buf(),
+        root,
+        canonical_root,
         doc_dir,
         open_buffers,
     }
