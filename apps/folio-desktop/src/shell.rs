@@ -11,7 +11,7 @@ use folio_config::{
 };
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
-    RenderedContent, WorkspaceFileResolver,
+    RenderedContent, Severity, WorkspaceFileResolver,
 };
 use folio_engine_typst::{
     BundleInputFile, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig, TypstEngine,
@@ -1812,9 +1812,16 @@ impl FolioShell {
         let mut remaining: Vec<_> = by_path.into_iter().collect();
         remaining.sort_by(|a, b| a.0.cmp(&b.0));
         for (rel, is_md) in remaining {
+            let is_pandoc_template = !is_md
+                && (rel
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("template")
+                    || std::fs::read_to_string(ws.root().join(&rel))
+                        .is_ok_and(|src| src.contains("$body$") || src.contains("$for(")));
             ordered.push(PdfBundleEntry {
                 relative_path: rel,
-                included: !has_saved_order,
+                included: !has_saved_order && !is_pandoc_template,
                 is_markdown: is_md,
             });
         }
@@ -1963,9 +1970,18 @@ impl FolioShell {
                             })
                             .collect();
                         if pages.is_empty() && !bundle.diagnostics.is_empty() {
-                            let msgs: Vec<String> = bundle
+                            let error_diags: Vec<_> = bundle
                                 .diagnostics
                                 .iter()
+                                .filter(|d| d.severity() == Severity::Error)
+                                .collect();
+                            let source_diags: Vec<_> = if error_diags.is_empty() {
+                                bundle.diagnostics.iter().collect()
+                            } else {
+                                error_diags
+                            };
+                            let msgs: Vec<String> = source_diags
+                                .into_iter()
                                 .take(5)
                                 .map(|d| {
                                     let base = shell.t(d.message()).to_string();
