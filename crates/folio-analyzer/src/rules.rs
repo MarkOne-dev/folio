@@ -11,11 +11,21 @@ use folio_i18n::locales::keys;
 
 const BROKEN_LINK_ID: &str = "folio.broken_link";
 const MISSING_ASSET_ID: &str = "folio.missing_asset";
+const FORMAT_MISMATCH_ID: &str = "folio.format_mismatch";
+const UNCLOSED_BLOCK_ID: &str = "folio.unclosed_block";
+const NON_PORTABLE_PATH_ID: &str = "folio.non_portable_path";
 
 /// Diagnostic code emitted for broken internal file links or imports.
 pub const CODE_BROKEN_LINK: DiagnosticCode = DiagnosticCode::from_static(BROKEN_LINK_ID);
 /// Diagnostic code emitted for missing referenced images or assets.
 pub const CODE_MISSING_ASSET: DiagnosticCode = DiagnosticCode::from_static(MISSING_ASSET_ID);
+/// Diagnostic code emitted when Markdown/Typst syntax does not match the file extension.
+pub const CODE_FORMAT_MISMATCH: DiagnosticCode = DiagnosticCode::from_static(FORMAT_MISMATCH_ID);
+/// Diagnostic code emitted when a raw fence or centered HTML block is left unclosed.
+pub const CODE_UNCLOSED_BLOCK: DiagnosticCode = DiagnosticCode::from_static(UNCLOSED_BLOCK_ID);
+/// Diagnostic code emitted when a file/asset path contains Windows backslashes.
+pub const CODE_NON_PORTABLE_PATH: DiagnosticCode =
+    DiagnosticCode::from_static(NON_PORTABLE_PATH_ID);
 
 /// Detects broken local file links in Markdown and `#include`/`#import` targets in Typst.
 #[derive(Debug, Default)]
@@ -235,4 +245,273 @@ fn scan_markdown_links(source: &str, images_only: bool) -> Vec<ReferenceHit> {
     }
 
     hits
+}
+
+/// Detects raw Typst directives inside `.md` files and Markdown syntax inside `.typ` files.
+#[derive(Debug, Default)]
+pub struct FormatMismatchRule;
+
+impl DiagnosticRule for FormatMismatchRule {
+    fn id(&self) -> &'static str {
+        FORMAT_MISMATCH_ID
+    }
+
+    fn applies_to(&self, format: &DocumentFormat) -> bool {
+        format == &DocumentFormat::MARKDOWN || format == &DocumentFormat::TYPST
+    }
+
+    fn check(
+        &self,
+        document: &DocumentSnapshot,
+        _resolver: &dyn WorkspaceFileResolver,
+    ) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        let text = document.text();
+        let mut offset = 0;
+        let mut in_fence = false;
+
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                offset += line.len();
+                continue;
+            }
+            if in_fence {
+                offset += line.len();
+                continue;
+            }
+
+            if document.format() == &DocumentFormat::MARKDOWN {
+                let looks_like_typst = trimmed.starts_with("#set page(")
+                    || trimmed.starts_with("#set text(")
+                    || trimmed.starts_with("#show ")
+                    || trimmed.starts_with("#align(")
+                    || trimmed.starts_with("#grid(")
+                    || trimmed.starts_with("#import \"")
+                    || trimmed.starts_with("#include \"");
+                if looks_like_typst {
+                    diagnostics.push(Diagnostic::new(
+                        document.id().clone(),
+                        SourceSpan::new(offset, offset + line.trim_end().len()),
+                        Severity::Warning,
+                        DiagnosticSource::Analyzer,
+                        CODE_FORMAT_MISMATCH,
+                        LocalizedMessage::new(keys::VALIDATOR_TYPST_IN_MARKDOWN),
+                    ));
+                }
+            } else if document.format() == &DocumentFormat::TYPST
+                && !trimmed.starts_with("//")
+                && (trimmed.contains("![")
+                    || trimmed.contains("**")
+                    || trimmed
+                        .to_ascii_lowercase()
+                        .contains("<div align=\"center\">"))
+            {
+                diagnostics.push(Diagnostic::new(
+                    document.id().clone(),
+                    SourceSpan::new(offset, offset + line.trim_end().len()),
+                    Severity::Warning,
+                    DiagnosticSource::Analyzer,
+                    CODE_FORMAT_MISMATCH,
+                    LocalizedMessage::new(keys::VALIDATOR_MARKDOWN_IN_TYPST),
+                ));
+            }
+
+            offset += line.len();
+        }
+        diagnostics
+    }
+}
+
+/// Detects unclosed raw `{=typst}` / `{=html}` fences and centered HTML containers in Markdown.
+#[derive(Debug, Default)]
+pub struct UnclosedBlockRule;
+
+impl DiagnosticRule for UnclosedBlockRule {
+    fn id(&self) -> &'static str {
+        UNCLOSED_BLOCK_ID
+    }
+
+    fn applies_to(&self, format: &DocumentFormat) -> bool {
+        format == &DocumentFormat::MARKDOWN
+    }
+
+    fn check(
+        &self,
+        document: &DocumentSnapshot,
+        _resolver: &dyn WorkspaceFileResolver,
+    ) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        let mut offset = 0;
+        let mut open_fence: Option<(char, &'static str, usize, usize)> = None;
+        let mut open_center: Option<(&'static str, usize, usize)> = None;
+
+        for line in document.text().split_inclusive('\n') {
+            let trimmed = line.trim();
+            let line_end = offset + line.trim_end().len();
+
+            if let Some((fence_char, _, _, _)) = open_fence {
+                if trimmed.len() >= 3 && trimmed.chars().all(|c| c == fence_char) {
+                    open_fence = None;
+                }
+                offset += line.len();
+                continue;
+            }
+
+            match trimmed {
+                "```{=typst}" => open_fence = Some(('`', "```{=typst}", offset, line_end)),
+                "~~~{=typst}" => open_fence = Some(('~', "~~~{=typst}", offset, line_end)),
+                "```{=html}" => open_fence = Some(('`', "```{=html}", offset, line_end)),
+                "~~~{=html}" => open_fence = Some(('~', "~~~{=html}", offset, line_end)),
+                _ => {
+                    let lower = trimmed.to_ascii_lowercase();
+                    if lower.starts_with("<div") && lower.contains("align=\"center\"") {
+                        open_center = Some(("<div align=\"center\">", offset, line_end));
+                    } else if lower == "<center>" {
+                        open_center = Some(("<center>", offset, line_end));
+                    } else if lower == "</div>" || lower == "</center>" {
+                        open_center = None;
+                    }
+                }
+            }
+            offset += line.len();
+        }
+
+        if let Some((_, label, start, end)) = open_fence {
+            diagnostics.push(Diagnostic::new(
+                document.id().clone(),
+                SourceSpan::new(start, end),
+                Severity::Warning,
+                DiagnosticSource::Analyzer,
+                CODE_UNCLOSED_BLOCK,
+                LocalizedMessage::new(keys::VALIDATOR_UNCLOSED_BLOCK).with_arg("block", label),
+            ));
+        }
+        if let Some((label, start, end)) = open_center {
+            diagnostics.push(Diagnostic::new(
+                document.id().clone(),
+                SourceSpan::new(start, end),
+                Severity::Warning,
+                DiagnosticSource::Analyzer,
+                CODE_UNCLOSED_BLOCK,
+                LocalizedMessage::new(keys::VALIDATOR_UNCLOSED_BLOCK).with_arg("block", label),
+            ));
+        }
+        diagnostics
+    }
+}
+
+/// Detects non-portable Windows backslashes (`\`) inside local asset/link paths.
+#[derive(Debug, Default)]
+pub struct PortablePathRule;
+
+impl DiagnosticRule for PortablePathRule {
+    fn id(&self) -> &'static str {
+        NON_PORTABLE_PATH_ID
+    }
+
+    fn applies_to(&self, format: &DocumentFormat) -> bool {
+        format == &DocumentFormat::MARKDOWN || format == &DocumentFormat::TYPST
+    }
+
+    fn check(
+        &self,
+        document: &DocumentSnapshot,
+        _resolver: &dyn WorkspaceFileResolver,
+    ) -> Vec<Diagnostic> {
+        let refs = if document.format() == &DocumentFormat::TYPST {
+            let mut found = scan_quoted_calls(document.text(), "#image");
+            found.extend(scan_quoted_calls(document.text(), "#include"));
+            found.extend(scan_quoted_calls(document.text(), "#import"));
+            found
+        } else {
+            let mut found = scan_markdown_links(document.text(), true);
+            found.extend(scan_markdown_links(document.text(), false));
+            found
+        };
+
+        refs.into_iter()
+            .filter(|item| !is_external_or_anchor(&item.target) && item.target.contains('\\'))
+            .map(|item| {
+                Diagnostic::new(
+                    document.id().clone(),
+                    item.span,
+                    Severity::Warning,
+                    DiagnosticSource::Analyzer,
+                    CODE_NON_PORTABLE_PATH,
+                    LocalizedMessage::new(keys::VALIDATOR_NON_PORTABLE_PATH)
+                        .with_arg("path", item.target),
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use folio_core::{CoreError, DocumentId};
+
+    struct EmptyResolver;
+    impl WorkspaceFileResolver for EmptyResolver {
+        fn exists(&self, _path: &Path) -> bool {
+            true
+        }
+        fn read_bytes(&self, _path: &Path) -> Result<Vec<u8>, CoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn format_mismatch_should_flag_raw_typst_in_markdown_and_markdown_in_typst() {
+        let md = DocumentSnapshot::new(
+            DocumentId::new("a"),
+            PathBuf::from("a.md"),
+            DocumentFormat::MARKDOWN,
+            0,
+            "# Title\n#set page(width: auto)\n```{=typst}\n#grid(columns: 2)\n```\n",
+        );
+        let diags = FormatMismatchRule.check(&md, &EmptyResolver);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code(), &CODE_FORMAT_MISMATCH);
+
+        let typ = DocumentSnapshot::new(
+            DocumentId::new("b"),
+            PathBuf::from("b.typ"),
+            DocumentFormat::TYPST,
+            0,
+            "= Heading\n**bold** text\n// **ignored comment**\n",
+        );
+        let diags = FormatMismatchRule.check(&typ, &EmptyResolver);
+        assert_eq!(diags.len(), 1);
+    }
+
+    #[test]
+    fn unclosed_block_should_flag_missing_closing_fence_or_div() {
+        let md = DocumentSnapshot::new(
+            DocumentId::new("a"),
+            PathBuf::from("a.md"),
+            DocumentFormat::MARKDOWN,
+            0,
+            "<div align=\"center\">\n# Title\n",
+        );
+        let diags = UnclosedBlockRule.check(&md, &EmptyResolver);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code(), &CODE_UNCLOSED_BLOCK);
+    }
+
+    #[test]
+    fn portable_path_should_flag_windows_backslashes() {
+        let md = DocumentSnapshot::new(
+            DocumentId::new("a"),
+            PathBuf::from("a.md"),
+            DocumentFormat::MARKDOWN,
+            0,
+            "![logo](assets\\logo.png)\n",
+        );
+        let diags = PortablePathRule.check(&md, &EmptyResolver);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code(), &CODE_NON_PORTABLE_PATH);
+    }
 }

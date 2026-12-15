@@ -7,7 +7,7 @@ use std::sync::Arc;
 use folio_analyzer::default_analyzer;
 use folio_config::{FolioConfig, LocalePreference, ThemePreference};
 use folio_core::{
-    Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
+    Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
     WorkspaceFileResolver,
 };
 use folio_engine_typst::TypstEngine;
@@ -440,7 +440,9 @@ impl FolioShell {
                 })
                 .collect();
             self.preview = PreviewContent::Markdown(segments);
-            self.diagnostics.clear();
+            let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
+            let resolver = build_typst_resolver(workspace, doc_dir);
+            self.diagnostics = default_analyzer().analyze(&snapshot, &resolver, &[]);
             for url in urls {
                 self.ensure_markdown_image_loaded(&url, cx);
             }
