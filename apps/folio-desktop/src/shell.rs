@@ -14,8 +14,7 @@ use folio_engine_typst::TypstEngine;
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
 use folio_runtime::{
-    EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, SnapshotResolver,
-    spawn_runtime,
+    EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, spawn_runtime,
 };
 use folio_vcs::{
     BranchInfo, CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider,
@@ -416,13 +415,9 @@ impl FolioShell {
 
         if snapshot.format() == &DocumentFormat::TYPST {
             self.preview = PreviewContent::Compiling;
-            let mut files = BTreeMap::<PathBuf, Vec<u8>>::new();
-            for entry in workspace.entries() {
-                if let Ok(bytes) = workspace.read_bytes(entry.relative_path()) {
-                    files.insert(entry.relative_path().to_path_buf(), bytes);
-                }
-            }
-            let resolver: Arc<dyn WorkspaceFileResolver> = Arc::new(SnapshotResolver::new(files));
+            let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
+            let resolver: Arc<dyn WorkspaceFileResolver> =
+                Arc::new(build_typst_resolver(workspace, doc_dir));
             let _ = self.runtime_handle.try_send(RuntimeCommand::Compile {
                 document: snapshot,
                 resolver,
@@ -907,21 +902,7 @@ impl FolioShell {
             .as_ref()
             .and_then(|id| workspace.buffer(id))
             .and_then(|buf| buf.path().parent().map(Path::to_path_buf));
-        let mut files = BTreeMap::<PathBuf, Vec<u8>>::new();
-        for entry in workspace.entries() {
-            let rel = entry.relative_path();
-            if let Ok(bytes) = workspace.read_bytes(rel) {
-                files.insert(rel.to_path_buf(), bytes.clone());
-                // Also expose files relative to the active Markdown file directory.
-                if let Some(ref dir) = doc_dir
-                    && let Ok(stripped) = rel.strip_prefix(dir)
-                    && !stripped.as_os_str().is_empty()
-                {
-                    files.entry(stripped.to_path_buf()).or_insert(bytes);
-                }
-            }
-        }
-        let resolver = SnapshotResolver::new(files);
+        let resolver = build_typst_resolver(workspace, doc_dir);
         let snapshot = DocumentSnapshot::new(
             DocumentId::new("__folio_inline__"),
             PathBuf::from("__folio_inline__.typ"),
@@ -3570,6 +3551,84 @@ impl Render for FolioShell {
             .children(app_menu)
             .children(palette)
             .children(branch_switcher)
+    }
+}
+
+struct WorkspaceDiskResolver {
+    root: PathBuf,
+    doc_dir: Option<PathBuf>,
+    open_buffers: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+impl WorkspaceDiskResolver {
+    fn read_confined(&self, candidate: &Path) -> Option<Vec<u8>> {
+        let canonical_root = self.root.canonicalize().ok()?;
+        let canonical_target = candidate.canonicalize().ok()?;
+        if !canonical_target.starts_with(&canonical_root) {
+            return None;
+        }
+        std::fs::read(canonical_target).ok()
+    }
+}
+
+impl WorkspaceFileResolver for WorkspaceDiskResolver {
+    fn exists(&self, path: &Path) -> bool {
+        let normalized = path.strip_prefix("/").unwrap_or(path);
+        if self.open_buffers.contains_key(normalized) {
+            return true;
+        }
+        let Ok(canonical_root) = self.root.canonicalize() else {
+            return false;
+        };
+        if let Ok(target) = self.root.join(normalized).canonicalize()
+            && target.starts_with(&canonical_root)
+            && target.is_file()
+        {
+            return true;
+        }
+        if let Some(ref dir) = self.doc_dir
+            && let Ok(target) = self.root.join(dir).join(normalized).canonicalize()
+            && target.starts_with(&canonical_root)
+            && target.is_file()
+        {
+            return true;
+        }
+        false
+    }
+
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, folio_core::CoreError> {
+        let normalized = path.strip_prefix("/").unwrap_or(path);
+        if let Some(bytes) = self.open_buffers.get(normalized) {
+            return Ok(bytes.clone());
+        }
+        let root_candidate = self.root.join(normalized);
+        if let Some(bytes) = self.read_confined(&root_candidate) {
+            return Ok(bytes);
+        }
+        if let Some(ref dir) = self.doc_dir {
+            let rel_candidate = self.root.join(dir).join(normalized);
+            if let Some(bytes) = self.read_confined(&rel_candidate) {
+                return Ok(bytes);
+            }
+        }
+        Err(folio_core::CoreError::EngineFailure {
+            engine: "typst".to_owned(),
+            reason: format!("file not found: {}", path.display()),
+        })
+    }
+}
+
+fn build_typst_resolver(workspace: &Workspace, doc_dir: Option<PathBuf>) -> WorkspaceDiskResolver {
+    let mut open_buffers = BTreeMap::new();
+    for entry in workspace.entries() {
+        if let Some(buf) = workspace.buffer(entry.id()) {
+            open_buffers.insert(entry.relative_path().to_path_buf(), buf.text().into_bytes());
+        }
+    }
+    WorkspaceDiskResolver {
+        root: workspace.root().to_path_buf(),
+        doc_dir,
+        open_buffers,
     }
 }
 
