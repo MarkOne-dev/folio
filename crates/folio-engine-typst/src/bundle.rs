@@ -223,6 +223,7 @@ pub fn export_bundle_pdf(
 }
 
 /// Converts a Markdown (or Markdown + ```` ```{=typst} ```` hybrid) document into Typst markup.
+#[expect(clippy::too_many_lines)]
 #[must_use]
 pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
     let lines: Vec<&str> = markdown.lines().collect();
@@ -310,7 +311,7 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
         // Headings (# .. ######).
         if let Some((level, rest)) = parse_heading(trimmed) {
             let eqs = "=".repeat(level);
-            let _ = writeln!(out, "{eqs} {}", format_inline_typst(rest, doc_dir));
+            let _ = writeln!(out, "{eqs} {}", format_inline_typst(rest));
             idx += 1;
             continue;
         }
@@ -333,12 +334,12 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
                 "#table(columns: {cols}, stroke: 0.5pt + luma(200), inset: 6pt,"
             );
             for cell in headers {
-                let _ = writeln!(out, "  [*{}*],", format_inline_typst(&cell, doc_dir));
+                let _ = writeln!(out, "  [*{}*],", format_inline_typst(&cell));
             }
             for row in rows {
                 for col_idx in 0..cols {
                     let cell = row.get(col_idx).map_or("", String::as_str);
-                    let _ = writeln!(out, "  [{}],", format_inline_typst(cell, doc_dir));
+                    let _ = writeln!(out, "  [{}],", format_inline_typst(cell));
                 }
             }
             out.push_str(")\n");
@@ -347,7 +348,7 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
 
         // Blockquote.
         if let Some(quoted) = trimmed.strip_prefix("> ") {
-            let _ = writeln!(out, "#quote[{}]", format_inline_typst(quoted, doc_dir));
+            let _ = writeln!(out, "#quote[{}]", format_inline_typst(quoted));
             idx += 1;
             continue;
         }
@@ -357,14 +358,14 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            let _ = writeln!(out, "- {}", format_inline_typst(item, doc_dir));
+            let _ = writeln!(out, "- {}", format_inline_typst(item));
             idx += 1;
             continue;
         }
 
         // Ordered list (1. item).
         if let Some(item) = strip_ordered_list_prefix(trimmed) {
-            let _ = writeln!(out, "+ {}", format_inline_typst(item, doc_dir));
+            let _ = writeln!(out, "+ {}", format_inline_typst(item));
             idx += 1;
             continue;
         }
@@ -387,7 +388,7 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
         if trimmed.is_empty() {
             out.push('\n');
         } else {
-            let _ = writeln!(out, "{}", format_inline_typst(line, doc_dir));
+            let _ = writeln!(out, "{}", format_inline_typst(line));
         }
         idx += 1;
     }
@@ -487,7 +488,7 @@ fn parse_markdown_image_line(trimmed: &str) -> Option<(String, Option<String>)> 
     let close_url = rest.find(')')?;
     let src = rest[..close_url].trim().to_owned();
     let after = rest[close_url + 1..].trim();
-    if !after.is_empty() && !(after.starts_with('{') && after.ends_with('}')) {
+    if !(after.is_empty() || after.starts_with('{') && after.ends_with('}')) {
         return None;
     }
     let width = after
@@ -544,7 +545,7 @@ fn resolve_asset_rel_path(src: &str, doc_dir: Option<&Path>) -> String {
     }
 }
 
-fn format_inline_typst(input: &str, doc_dir: Option<&Path>) -> String {
+fn format_inline_typst(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 16);
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -568,7 +569,7 @@ fn format_inline_typst(input: &str, doc_dir: Option<&Path>) -> String {
         {
             let inner = &input[i + 2..i + 2 + end];
             out.push('*');
-            out.push_str(&format_inline_typst(inner, doc_dir));
+            out.push_str(&format_inline_typst(inner));
             out.push('*');
             i += end + 4;
             continue;
@@ -580,7 +581,7 @@ fn format_inline_typst(input: &str, doc_dir: Option<&Path>) -> String {
         {
             let inner = &input[i + 1..i + 1 + end];
             out.push('_');
-            out.push_str(&format_inline_typst(inner, doc_dir));
+            out.push_str(&format_inline_typst(inner));
             out.push('_');
             i += end + 2;
             continue;
@@ -594,11 +595,7 @@ fn format_inline_typst(input: &str, doc_dir: Option<&Path>) -> String {
             let label = &input[i + 1..i + 1 + close_bracket];
             let url_start = i + 1 + close_bracket + 2;
             let url = &input[url_start..url_start + close_paren];
-            let _ = write!(
-                out,
-                "#link(\"{url}\")[{}]",
-                format_inline_typst(label, doc_dir)
-            );
+            let _ = write!(out, "#link(\"{url}\")[{}]", format_inline_typst(label));
             i = url_start + close_paren + 1;
             continue;
         }

@@ -871,7 +871,10 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::PDF_OPTION_PAPER, "Tamaño de hoja")
         .with_message(keys::PDF_OPTION_ORIENTATION, "Orientación")
         .with_message(keys::PDF_OPTION_MARGINS, "Márgenes")
-        .with_message(keys::PDF_OPTION_PAGE_BREAK, "Salto de página entre archivos")
+        .with_message(
+            keys::PDF_OPTION_PAGE_BREAK,
+            "Salto de página entre archivos",
+        )
         .with_message(keys::PDF_OPTION_PAGE_NUMBERS, "Numeración de páginas")
         .with_message(keys::PDF_OPTION_TOC, "Tabla de contenido")
         .with_message(

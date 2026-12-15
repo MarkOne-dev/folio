@@ -314,7 +314,6 @@ impl FolioConfig {
 }
 
 /// Persisted per-project PDF bundle manifest stored in `.folio/pdf.toml`.
-#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PdfProjectConfig {
