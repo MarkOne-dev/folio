@@ -130,6 +130,91 @@ pub fn extract_remote_image_urls(markdown: &str) -> Vec<String> {
     urls
 }
 
+/// Parsed segment of a hybrid Markdown document containing optional `{=typst}` blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkdownSegment {
+    /// Standard Markdown content rendered with `TextView::markdown`.
+    Markdown(String),
+    /// Raw Pandoc/Quarto `{=typst}` block compiled into an inline SVG.
+    TypstBlock {
+        /// Stable hash key used for caching compiled SVGs.
+        key: String,
+        /// Inner Typst source code inside the fenced block.
+        source: String,
+    },
+}
+
+/// Cached compilation result for a single embedded `{=typst}` block.
+#[derive(Clone)]
+pub enum TypstBlockRender {
+    /// Compilation is running in the background.
+    Loading,
+    /// Compiled SVG ready to display inline.
+    Rendered(Arc<Image>),
+    /// Compilation error message displayed inline without breaking the rest of the preview.
+    Error(SharedString),
+}
+
+/// Splits Markdown text into alternating Markdown and raw `{=typst}` block segments.
+///
+/// Regular ```` ```typst ```` code blocks remain inside `MarkdownSegment::Markdown`.
+#[must_use]
+pub fn parse_markdown_segments(source: &str) -> Vec<MarkdownSegment> {
+    let mut segments = Vec::new();
+    let mut md_buf = String::new();
+    let mut typst_buf = String::new();
+    let mut active_fence: Option<char> = None;
+
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(fence_char) = active_fence {
+            let is_closing = trimmed.len() >= 3 && trimmed.chars().all(|c| c == fence_char);
+            if is_closing {
+                let inner = typst_buf.trim().to_owned();
+                if !inner.is_empty() {
+                    let key = typst_block_key(&inner);
+                    segments.push(MarkdownSegment::TypstBlock { key, source: inner });
+                }
+                typst_buf.clear();
+                active_fence = None;
+            } else {
+                typst_buf.push_str(line);
+            }
+            continue;
+        }
+
+        let is_raw_typst_open = matches!(trimmed, "```{=typst}" | "~~~{=typst}");
+        if is_raw_typst_open {
+            if md_buf.trim().is_empty() {
+                md_buf.clear();
+            } else {
+                segments.push(MarkdownSegment::Markdown(std::mem::take(&mut md_buf)));
+            }
+            active_fence = trimmed.chars().next();
+            typst_buf.clear();
+        } else {
+            md_buf.push_str(line);
+        }
+    }
+
+    if active_fence.is_some() {
+        // Keep unclosed fence as raw Markdown so typing in progress never hides content.
+        md_buf.push_str("```{=typst}\n");
+        md_buf.push_str(&typst_buf);
+    }
+    if !md_buf.trim().is_empty() {
+        segments.push(MarkdownSegment::Markdown(md_buf));
+    }
+    segments
+}
+
+fn typst_block_key(source: &str) -> String {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// Context passed into the Markdown preview pane for resolving local and remote images.
 #[derive(Clone, Default)]
 pub struct PreviewImageContext {
@@ -139,9 +224,13 @@ pub struct PreviewImageContext {
     pub workspace_root: Option<PathBuf>,
     /// Pre-fetched remote images keyed by URL.
     pub remote_images: Arc<HashMap<String, Arc<Image>>>,
+    /// Cached SVG renders for embedded `{=typst}` blocks keyed by block hash.
+    pub typst_blocks: Arc<HashMap<String, TypstBlockRender>>,
 }
 
 /// Renders the preview pane header and body using semantic theme tokens.
+// Declarative view layout for Markdown, hybrid Typst blocks, and Typst SVG pages.
+#[expect(clippy::too_many_lines)]
 pub fn render_preview_pane(
     content: &PreviewContent,
     image_ctx: &PreviewImageContext,
@@ -156,34 +245,80 @@ pub fn render_preview_pane(
         PreviewContent::Compiling => centered_message(compiling_label, cx).into_any_element(),
         PreviewContent::Unsupported => centered_message(unsupported_label, cx).into_any_element(),
         PreviewContent::Markdown(source) => {
-            let doc_dir = image_ctx.doc_dir.clone();
-            let ws_root = image_ctx.workspace_root.clone();
-            let remote = Arc::clone(&image_ctx.remote_images);
-            div()
+            let segments = parse_markdown_segments(source.as_ref());
+            let mut stack = div()
                 .id("preview-markdown-scroll")
                 .size_full()
+                .v_flex()
+                .gap_3()
                 .overflow_y_scroll()
                 .px_6()
-                .py_5()
-                .child(
-                    TextView::markdown("preview-markdown-view", source.clone()).image_source(
-                        move |uri| {
-                            let raw = uri.as_ref();
-                            if let Some(cached) = remote.get(raw) {
-                                return ImageSource::Image(Arc::clone(cached));
-                            }
-                            if let Some(local_path) = resolve_markdown_image_path(
-                                raw,
-                                doc_dir.as_deref(),
-                                ws_root.as_deref(),
-                            ) {
-                                return ImageSource::from(local_path);
-                            }
-                            ImageSource::from(uri.clone())
-                        },
-                    ),
-                )
-                .into_any_element()
+                .py_5();
+
+            for (index, segment) in segments.into_iter().enumerate() {
+                match segment {
+                    MarkdownSegment::Markdown(md) => {
+                        let doc_dir = image_ctx.doc_dir.clone();
+                        let ws_root = image_ctx.workspace_root.clone();
+                        let remote = Arc::clone(&image_ctx.remote_images);
+                        let view_id = SharedString::from(format!("preview-markdown-view-{index}"));
+                        stack = stack.child(
+                            TextView::markdown(view_id, SharedString::from(md)).image_source(
+                                move |uri| {
+                                    let raw = uri.as_ref();
+                                    if let Some(cached) = remote.get(raw) {
+                                        return ImageSource::Image(Arc::clone(cached));
+                                    }
+                                    if let Some(local_path) = resolve_markdown_image_path(
+                                        raw,
+                                        doc_dir.as_deref(),
+                                        ws_root.as_deref(),
+                                    ) {
+                                        return ImageSource::from(local_path);
+                                    }
+                                    ImageSource::from(uri.clone())
+                                },
+                            ),
+                        );
+                    }
+                    MarkdownSegment::TypstBlock { key, .. } => {
+                        let block_el = match image_ctx.typst_blocks.get(&key) {
+                            Some(TypstBlockRender::Rendered(svg_img)) => div()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    img(ImageSource::Image(Arc::clone(svg_img)))
+                                        .w_full()
+                                        .max_w(px(720.0)),
+                                )
+                                .into_any_element(),
+                            Some(TypstBlockRender::Error(err)) => div()
+                                .w_full()
+                                .px_3()
+                                .py_2()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().danger)
+                                .bg(cx.theme().danger.opacity(0.1))
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(err.clone())
+                                .into_any_element(),
+                            Some(TypstBlockRender::Loading) | None => div()
+                                .w_full()
+                                .py_2()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(compiling_label.clone())
+                                .into_any_element(),
+                        };
+                        stack = stack.child(block_el);
+                    }
+                }
+            }
+
+            stack.into_any_element()
         }
         PreviewContent::Pages(pages) => {
             if pages.is_empty() {
@@ -271,6 +406,24 @@ mod tests {
                 "http://example.com/d.jpg".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn parse_markdown_segments_should_split_raw_typst_blocks_only() {
+        let md = "# Title\n\n```{=typst}\n#align(center)[Hi]\n```\n\n```typst\n#let x = 1\n```\n";
+        let segs = parse_markdown_segments(md);
+        assert_eq!(segs.len(), 3);
+        assert!(matches!(segs[0], MarkdownSegment::Markdown(_)));
+        assert!(matches!(segs[1], MarkdownSegment::TypstBlock { .. }));
+        assert!(matches!(segs[2], MarkdownSegment::Markdown(_)));
+    }
+
+    #[test]
+    fn parse_markdown_segments_should_preserve_unclosed_fence_as_markdown() {
+        let md = "Intro\n```{=typst}\n#image(\"a.png\")";
+        let segs = parse_markdown_segments(md);
+        assert_eq!(segs.len(), 2);
+        assert!(matches!(segs[1], MarkdownSegment::Markdown(_)));
     }
 
     #[test]
