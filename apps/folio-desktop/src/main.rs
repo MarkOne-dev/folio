@@ -9,6 +9,7 @@ mod preview;
 mod project_search;
 mod settings_view;
 mod shell;
+mod syntax_theme;
 mod terminal_panel;
 
 use gpui_kit::{AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
@@ -19,6 +20,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            syntax_theme::register_extra_languages();
 
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             let options = WindowOptions {
