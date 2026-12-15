@@ -110,15 +110,16 @@ pub struct ScaffoldResult {
 pub fn validate_project_name(name: &str) -> Result<String, ScaffoldError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err(ScaffoldError::InvalidName("name cannot be empty".to_owned()));
+        return Err(ScaffoldError::InvalidName(
+            "name cannot be empty".to_owned(),
+        ));
     }
     if trimmed == "." || trimmed == ".." {
         return Err(ScaffoldError::InvalidName("reserved name".to_owned()));
     }
-    if trimmed
-        .chars()
-        .any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
-    {
+    if trimmed.chars().any(|c| {
+        matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+    }) {
         return Err(ScaffoldError::InvalidName(
             "contains invalid filename characters".to_owned(),
         ));
@@ -281,11 +282,14 @@ impl ProjectTemplate for MarkdownTemplate {
             },
             TemplateFile {
                 path: "content/index.md",
-                contents: format!("# {project_name}\n\nWelcome to your Markdown documentation.\n\n- [Introduction](01-intro.md)\n"),
+                contents: format!(
+                    "# {project_name}\n\nWelcome to your Markdown documentation.\n\n- [Introduction](01-intro.md)\n"
+                ),
             },
             TemplateFile {
                 path: "content/01-intro.md",
-                contents: "# Introduction\n\nWrite clear, versioned documentation in Markdown.\n".to_owned(),
+                contents: "# Introduction\n\nWrite clear, versioned documentation in Markdown.\n"
+                    .to_owned(),
             },
         ]
     }
@@ -434,16 +438,17 @@ mod tests {
     }
 
     #[test]
-    fn scaffold_project_should_create_all_four_templates_and_refuse_overwrite() {
+    fn scaffold_project_should_create_all_four_templates_and_refuse_overwrite()
+    -> Result<(), Box<dyn std::error::Error>> {
         let registry = TemplateRegistry::with_defaults();
         assert_eq!(registry.all().len(), 4);
 
         let base = std::env::temp_dir().join(format!("folio-scaffold-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(&base)?;
 
         for tpl in registry.all() {
-            let result = scaffold_project(&base, tpl.id(), tpl.as_ref(), false).unwrap();
+            let result = scaffold_project(&base, tpl.id(), tpl.as_ref(), false)?;
             assert!(result.root.join(&result.entry_file).is_file());
             assert!(result.root.join(".folio/config.toml").is_file());
             assert!(matches!(
@@ -453,5 +458,6 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 }

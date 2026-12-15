@@ -20,7 +20,7 @@ use folio_vcs::{
     BranchInfo, CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider,
     layout_graph,
 };
-use folio_workspace::Workspace;
+use folio_workspace::{TemplateRegistry, Workspace, scaffold_project};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -45,6 +45,9 @@ use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::git_panel::{
     ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
     lane_color, render_commit_detail, render_graph_lanes, status_letter,
+};
+use crate::new_project_modal::{
+    NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
 };
 use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
@@ -104,6 +107,13 @@ pub struct FolioShell {
     sidebar_mode: SidebarMode,
     preview_open: bool,
     diagnostics_open: bool,
+    new_project_open: bool,
+    template_registry: TemplateRegistry,
+    new_project_name_input: Entity<InputState>,
+    new_project_parent_dir: PathBuf,
+    new_project_template_id: String,
+    new_project_init_git: bool,
+    new_project_error: Option<String>,
     terminal_open: bool,
     terminal_state: TerminalState,
     terminal_input: Entity<InputState>,
@@ -225,6 +235,10 @@ impl FolioShell {
                 }
             });
         let terminal_input = cx.new(|cx| InputState::new(window, cx));
+        let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
+        let new_project_parent_dir = std::env::current_dir()
+            .or_else(|_| dirs::home_dir().ok_or(()))
+            .unwrap_or_else(|()| PathBuf::from("."));
         let terminal_sub = cx.subscribe_in(
             &terminal_input,
             window,
@@ -286,6 +300,13 @@ impl FolioShell {
             sidebar_mode: SidebarMode::Explorer,
             preview_open: config.preview.open_by_default,
             diagnostics_open: false,
+            new_project_open: false,
+            template_registry: TemplateRegistry::with_defaults(),
+            new_project_name_input,
+            new_project_parent_dir,
+            new_project_template_id: "typst".to_owned(),
+            new_project_init_git: true,
+            new_project_error: None,
             terminal_open: false,
             terminal_state: TerminalState::default(),
             terminal_input,
@@ -662,6 +683,89 @@ impl FolioShell {
             }
             if preview_guarded && preview_moved {
                 self.last_preview_scroll_ratio = preview_ratio;
+            }
+        }
+    }
+
+    fn open_new_project_modal(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.app_menu_open = false;
+        self.new_project_open = true;
+        self.new_project_error = None;
+        let placeholder = self.t(&LocalizedMessage::new(keys::PROJECT_NEW_NAME_PLACEHOLDER));
+        self.new_project_name_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_new_project_modal(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_project_open = false;
+        self.new_project_error = None;
+        cx.notify();
+    }
+
+    fn on_new_project_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" {
+            self.new_project_open = false;
+            self.new_project_error = None;
+            cx.notify();
+        }
+    }
+
+    fn browse_new_project_dir(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.t(&LocalizedMessage::new(keys::PROJECT_NEW_LOCATION))),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.new_project_parent_dir = dir;
+                    shell.new_project_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn create_new_project(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_project_name_input.read(cx).value().to_string();
+        let Some(template) = self.template_registry.find(&self.new_project_template_id) else {
+            return;
+        };
+        match scaffold_project(
+            &self.new_project_parent_dir,
+            &name,
+            template,
+            self.new_project_init_git,
+        ) {
+            Ok(result) => {
+                self.new_project_open = false;
+                self.new_project_error = None;
+                self.new_project_name_input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                self.load_workspace(&result.root, window, cx);
+                self.open_document_path(&result.entry_file, window, cx);
+            }
+            Err(err) => {
+                self.new_project_error = Some(err.to_string());
+                cx.notify();
             }
         }
     }
@@ -2551,6 +2655,7 @@ impl FolioShell {
         let title = self.t(&LocalizedMessage::new(keys::SHELL_EMPTY_TITLE));
         let description = self.t(&LocalizedMessage::new(keys::SHELL_EMPTY_DESCRIPTION));
         let open_label = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_OPEN_FOLDER));
+        let new_project_label = self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TITLE));
 
         div()
             .size_full()
@@ -2591,11 +2696,24 @@ impl FolioShell {
                             ),
                     )
                     .child(
-                        Button::new("shell-open-folder")
-                            .primary()
-                            .icon(IconName::FolderOpen)
-                            .label(open_label)
-                            .on_click(cx.listener(Self::prompt_open_folder)),
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("shell-new-project")
+                                    .primary()
+                                    .icon(IconName::Plus)
+                                    .label(new_project_label)
+                                    .on_click(cx.listener(Self::open_new_project_modal)),
+                            )
+                            .child(
+                                Button::new("shell-open-folder")
+                                    .outline()
+                                    .icon(IconName::FolderOpen)
+                                    .label(open_label)
+                                    .on_click(cx.listener(Self::prompt_open_folder)),
+                            ),
                     ),
             )
     }
@@ -3733,6 +3851,24 @@ impl FolioShell {
         };
         let divider = |cx: &App| div().w_full().h(px(1.0)).my_1().bg(cx.theme().border);
 
+        let new_proj_label = self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TITLE));
+        menu = menu.child(
+            div()
+                .id("app-menu:new-project")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .child(new_proj_label)
+                .on_click(cx.listener(Self::open_new_project_modal)),
+        );
         menu = add_cmd_item(
             menu,
             PaletteCommand::OpenFolder,
@@ -4108,6 +4244,49 @@ impl Render for FolioShell {
             workspace
         };
 
+        let new_project_modal = self.new_project_open.then(|| {
+            let name_value = self.new_project_name_input.read(cx).value().to_string();
+            let labels = NewProjectLabels {
+                title: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TITLE)),
+                name_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_NAME)),
+                location_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_LOCATION)),
+                browse_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_BROWSE)),
+                template_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TEMPLATE)),
+                preview_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_PREVIEW)),
+                init_git_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_INIT_GIT)),
+                create_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CREATE)),
+                cancel_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CANCEL)),
+            };
+            let view_state = NewProjectViewState {
+                name_input: &self.new_project_name_input,
+                name_value: &name_value,
+                parent_dir: &self.new_project_parent_dir,
+                selected_template_id: &self.new_project_template_id,
+                init_git: self.new_project_init_git,
+                error: self.new_project_error.as_deref(),
+            };
+            let this_for_tpl = cx.entity();
+            let actions = NewProjectActions {
+                select_template: move |id: String, _: &mut Window, cx: &mut App| {
+                    this_for_tpl.update(cx, |shell, cx| {
+                        shell.new_project_template_id = id;
+                        shell.new_project_error = None;
+                        cx.notify();
+                    });
+                },
+                browse_location: cx.listener(Self::browse_new_project_dir),
+                create: cx.listener(Self::create_new_project),
+                close: cx.listener(Self::close_new_project_modal),
+                on_key_down: cx.listener(Self::on_new_project_key_down),
+                toggle_git: cx.listener(|this, checked: &bool, _, cx| {
+                    this.new_project_init_git = *checked;
+                    cx.notify();
+                }),
+            };
+            render_new_project_modal(&self.template_registry, &view_state, &labels, actions, cx)
+                .into_any_element()
+        });
+
         div()
             .size_full()
             .relative()
@@ -4120,6 +4299,7 @@ impl Render for FolioShell {
             .children(app_menu)
             .children(palette)
             .children(branch_switcher)
+            .children(new_project_modal)
     }
 }
 

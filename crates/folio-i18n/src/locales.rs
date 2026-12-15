@@ -709,10 +709,7 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::PROJECT_NEW_BROWSE, "Examinar…")
         .with_message(keys::PROJECT_NEW_TEMPLATE, "Plantilla")
         .with_message(keys::PROJECT_NEW_PREVIEW, "Vista previa de estructura")
-        .with_message(
-            keys::PROJECT_NEW_INIT_GIT,
-            "Inicializar repositorio Git",
-        )
+        .with_message(keys::PROJECT_NEW_INIT_GIT, "Inicializar repositorio Git")
         .with_message(keys::PROJECT_NEW_CREATE, "Crear proyecto")
         .with_message(keys::PROJECT_NEW_CANCEL, "Cancelar")
         .with_message(keys::GIT_TAB_CHANGES, "Cambios")
