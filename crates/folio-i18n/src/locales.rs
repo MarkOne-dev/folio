@@ -425,7 +425,10 @@ pub fn english() -> InMemoryCatalog {
             keys::SETTINGS_TERMINAL_MAX_LINES,
             "Max output lines per command",
         )
-        .with_message(keys::SETTINGS_TERMINAL_MAX_ENTRIES, "Max scrollback entries")
+        .with_message(
+            keys::SETTINGS_TERMINAL_MAX_ENTRIES,
+            "Max scrollback entries",
+        )
         .with_message(keys::GIT_TAB_CHANGES, "Changes")
         .with_message(keys::GIT_TAB_HISTORY, "History")
         .with_message(keys::GIT_TAB_GRAPH, "Graph")
