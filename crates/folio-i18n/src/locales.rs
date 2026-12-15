@@ -53,6 +53,17 @@ pub mod keys {
     pub const EXPLORER_NO_DOCUMENTS: MessageKey = MessageKey::from_static("explorer.no_documents");
     /// Tooltip or label for saving the active document.
     pub const EDITOR_ACTION_SAVE: MessageKey = MessageKey::from_static("editor.action.save");
+    /// Tooltip for splitting the current editor pane to the right.
+    pub const EDITOR_ACTION_SPLIT_RIGHT: MessageKey =
+        MessageKey::from_static("editor.action.split_right");
+    /// Tooltip for splitting the current editor pane downward.
+    pub const EDITOR_ACTION_SPLIT_DOWN: MessageKey =
+        MessageKey::from_static("editor.action.split_down");
+    /// Tooltip for opening a preview tab for the active document.
+    pub const EDITOR_ACTION_OPEN_PREVIEW_TAB: MessageKey =
+        MessageKey::from_static("editor.action.open_preview_tab");
+    /// Tab label prefix for an independent preview tab (`name`).
+    pub const PREVIEW_TAB_TITLE: MessageKey = MessageKey::from_static("preview.tab_title");
     /// Status indicator when active document has unsaved edits.
     pub const EDITOR_UNSAVED: MessageKey = MessageKey::from_static("editor.unsaved");
     /// Status indicator when active document is saved.
@@ -165,6 +176,14 @@ pub mod keys {
     /// Setting label: strip Pandoc image attributes in Markdown preview.
     pub const SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS: MessageKey =
         MessageKey::from_static("settings.preview.strip_pandoc_attrs");
+    /// Setting label: preview placement mode (follow focus vs independent tabs).
+    pub const SETTINGS_PREVIEW_MODE: MessageKey = MessageKey::from_static("settings.preview.mode");
+    /// Setting option: preview follows the focused pane.
+    pub const SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS: MessageKey =
+        MessageKey::from_static("settings.preview.mode_follow_focus");
+    /// Setting option: preview opens as independent draggable tabs.
+    pub const SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS: MessageKey =
+        MessageKey::from_static("settings.preview.mode_independent_tabs");
     /// Setting label: preview debounce interval in milliseconds.
     pub const SETTINGS_PREVIEW_DEBOUNCE: MessageKey =
         MessageKey::from_static("settings.preview.debounce");
@@ -339,6 +358,10 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::SHELL_STATUS_READY, "Ready")
         .with_message(keys::EXPLORER_NO_DOCUMENTS, "No supported documents found")
         .with_message(keys::EDITOR_ACTION_SAVE, "Save")
+        .with_message(keys::EDITOR_ACTION_SPLIT_RIGHT, "Split Right")
+        .with_message(keys::EDITOR_ACTION_SPLIT_DOWN, "Split Down")
+        .with_message(keys::EDITOR_ACTION_OPEN_PREVIEW_TAB, "Open Preview Tab")
+        .with_message(keys::PREVIEW_TAB_TITLE, "Preview: {name}")
         .with_message(keys::EDITOR_UNSAVED, "Unsaved")
         .with_message(keys::EDITOR_SAVED, "Saved")
         .with_message(keys::EDITOR_NO_FILE_OPEN, "Select a document to edit")
@@ -424,6 +447,15 @@ pub fn english() -> InMemoryCatalog {
         .with_message(
             keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
             "Hide Pandoc image attributes ({width=...})",
+        )
+        .with_message(keys::SETTINGS_PREVIEW_MODE, "Preview layout mode")
+        .with_message(
+            keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
+            "Follow focused pane",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
+            "Independent tabs",
         )
         .with_message(keys::SETTINGS_PREVIEW_DEBOUNCE, "Compile debounce delay")
         .with_message(
@@ -566,6 +598,13 @@ pub fn spanish() -> InMemoryCatalog {
             "No se encontraron documentos compatibles",
         )
         .with_message(keys::EDITOR_ACTION_SAVE, "Guardar")
+        .with_message(keys::EDITOR_ACTION_SPLIT_RIGHT, "Dividir a la derecha")
+        .with_message(keys::EDITOR_ACTION_SPLIT_DOWN, "Dividir abajo")
+        .with_message(
+            keys::EDITOR_ACTION_OPEN_PREVIEW_TAB,
+            "Abrir pestaña de vista previa",
+        )
+        .with_message(keys::PREVIEW_TAB_TITLE, "Vista previa: {name}")
         .with_message(keys::EDITOR_UNSAVED, "Sin guardar")
         .with_message(keys::EDITOR_SAVED, "Guardado")
         .with_message(
@@ -666,6 +705,15 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(
             keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
             "Ocultar atributos Pandoc ({width=...})",
+        )
+        .with_message(keys::SETTINGS_PREVIEW_MODE, "Modo de vista previa")
+        .with_message(
+            keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
+            "Seguir al panel activo",
+        )
+        .with_message(
+            keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
+            "Pestañas independientes",
         )
         .with_message(keys::SETTINGS_PREVIEW_DEBOUNCE, "Retraso de compilación")
         .with_message(
