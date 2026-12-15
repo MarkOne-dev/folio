@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use folio_analyzer::default_analyzer;
 use folio_config::{FolioConfig, LocalePreference, ThemePreference};
-use folio_core::{Diagnostic, DocumentFormat, DocumentId, WorkspaceFileResolver};
+use folio_core::{
+    Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
+    WorkspaceFileResolver,
+};
 use folio_engine_typst::TypstEngine;
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
@@ -45,7 +48,8 @@ use crate::git_panel::{
     lane_color, render_commit_detail, render_graph_lanes, status_letter,
 };
 use crate::preview::{
-    PreviewContent, PreviewImageContext, extract_remote_image_urls, render_preview_pane,
+    MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
+    extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
 };
 use crate::project_search::{SearchMatch, search_workspace};
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
@@ -136,6 +140,7 @@ pub struct FolioShell {
     pending_large_patch: Option<String>,
     avatar_cache: HashMap<String, AvatarEntry>,
     markdown_image_cache: HashMap<String, AvatarEntry>,
+    typst_block_cache: HashMap<String, TypstBlockRender>,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -308,6 +313,7 @@ impl FolioShell {
             pending_large_patch: None,
             avatar_cache: HashMap::new(),
             markdown_image_cache: HashMap::new(),
+            typst_block_cache: HashMap::new(),
             active_diff: None,
             diff_state,
             commit_input,
@@ -390,10 +396,20 @@ impl FolioShell {
         if snapshot.format() == &DocumentFormat::MARKDOWN {
             let text = snapshot.text().to_owned();
             let urls = extract_remote_image_urls(&text);
+            let blocks: Vec<(String, String)> = parse_markdown_segments(&text)
+                .into_iter()
+                .filter_map(|seg| match seg {
+                    MarkdownSegment::TypstBlock { key, source } => Some((key, source)),
+                    MarkdownSegment::Markdown(_) => None,
+                })
+                .collect();
             self.preview = PreviewContent::Markdown(text.into());
             self.diagnostics.clear();
             for url in urls {
                 self.ensure_markdown_image_loaded(&url, cx);
+            }
+            for (key, source) in blocks {
+                self.ensure_typst_block_compiled(key, &source, cx);
             }
             return;
         }
@@ -863,6 +879,82 @@ impl FolioShell {
                         shell.commit_diff_status = CommitDiffStatus::LargeSkipped { size_label };
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_typst_block_compiled(&mut self, key: String, source: &str, cx: &mut Context<Self>) {
+        if self.typst_block_cache.contains_key(&key) {
+            return;
+        }
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let fg = cx.theme().foreground.to_rgb();
+        let r = (fg.r.clamp(0.0, 1.0) * 255.0).round();
+        let g = (fg.g.clamp(0.0, 1.0) * 255.0).round();
+        let b = (fg.b.clamp(0.0, 1.0) * 255.0).round();
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let fg_hex = format!("#{:02x}{:02x}{:02x}", r as u8, g as u8, b as u8);
+
+        let wrapped = format!(
+            "#set page(width: 720pt, height: auto, margin: (x: 0pt, y: 4pt), fill: none)\n#set text(fill: rgb(\"{fg_hex}\"))\n{source}\n"
+        );
+        let doc_path = self
+            .active_doc
+            .as_ref()
+            .and_then(|id| workspace.buffer(id))
+            .map_or_else(
+                || PathBuf::from("__folio_inline__.typ"),
+                |buf| buf.path().to_path_buf(),
+            );
+        let mut files = BTreeMap::<PathBuf, Vec<u8>>::new();
+        for entry in workspace.entries() {
+            if let Ok(bytes) = workspace.read_bytes(entry.relative_path()) {
+                files.insert(entry.relative_path().to_path_buf(), bytes);
+            }
+        }
+        let resolver = SnapshotResolver::new(files);
+        let snapshot = DocumentSnapshot::new(
+            DocumentId::new("__folio_inline__"),
+            doc_path,
+            DocumentFormat::TYPST,
+            0,
+            wrapped,
+        );
+
+        self.typst_block_cache
+            .insert(key.clone(), TypstBlockRender::Loading);
+
+        let task = cx.background_executor().spawn(async move {
+            let engine = TypstEngine::new();
+            match engine.compile(&snapshot, &resolver) {
+                Ok(compiled) => {
+                    if let Some(page) = compiled.pages().first()
+                        && let folio_core::RenderedContent::Svg(svg) = page.content()
+                    {
+                        Ok(Arc::new(gpui_kit::Image::from_bytes(
+                            gpui_kit::ImageFormat::Svg,
+                            svg.as_bytes().to_vec(),
+                        )))
+                    } else {
+                        Err("No SVG page rendered".to_owned())
+                    }
+                }
+                Err(err) => Err(err.to_string()),
+            }
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                let entry = match result {
+                    Ok(image) => TypstBlockRender::Rendered(image),
+                    Err(msg) => TypstBlockRender::Error(SharedString::from(msg)),
+                };
+                shell.typst_block_cache.insert(key, entry);
                 cx.notify();
             });
         })
@@ -2946,6 +3038,7 @@ impl FolioShell {
                 doc_dir,
                 workspace_root,
                 remote_images,
+                typst_blocks: Arc::new(self.typst_block_cache.clone()),
             };
             let preview_pane = render_preview_pane(
                 &self.preview,
