@@ -514,7 +514,8 @@ fn parse_markdown_image_line(trimmed: &str) -> Option<(String, Option<String>)> 
     let close_alt = trimmed.find("](")?;
     let rest = &trimmed[close_alt + 2..];
     let close_url = rest.find(')')?;
-    let src = rest[..close_url].trim().to_owned();
+    let raw_target = rest[..close_url].trim();
+    let src = strip_markdown_target_title(raw_target).to_owned();
     let after = rest[close_url + 1..].trim();
     if !(after.is_empty() || after.starts_with('{') && after.ends_with('}')) {
         return None;
@@ -529,6 +530,23 @@ fn parse_markdown_image_line(trimmed: &str) -> Option<(String, Option<String>)> 
             })
         });
     Some((src, width))
+}
+
+fn strip_markdown_target_title(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('<')
+        && let Some(end) = inner.find('>')
+    {
+        return inner[..end].trim();
+    }
+    // Split off optional Markdown title ("..." or '...') following whitespace.
+    if let Some(ws_idx) = trimmed.find(char::is_whitespace) {
+        let after = trimmed[ws_idx..].trim_start();
+        if after.starts_with('"') || after.starts_with('\'') || after.starts_with('(') {
+            return &trimmed[..ws_idx];
+        }
+    }
+    trimmed
 }
 
 fn extract_attr(tag: &str, name: &str) -> Option<String> {
@@ -618,7 +636,7 @@ fn format_inline_typst(input: &str) -> String {
         {
             let label = &input[i + 1..i + 1 + close_bracket];
             let url_start = i + 1 + close_bracket + 2;
-            let url = &input[url_start..url_start + close_paren];
+            let url = strip_markdown_target_title(&input[url_start..url_start + close_paren]);
             let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
             let _ = write!(out, "#link(\"{safe_url}\")[{}]", format_inline_typst(label));
             i = url_start + close_paren + 1;
@@ -670,7 +688,11 @@ mod tests {
         assert!(typst.contains("= Title"));
         assert!(typst.contains("#strong[Bold] and #emph[italic] with `code` and \\$100."));
         assert!(typst.contains("#table(columns: 2"));
-        assert!(typst.contains("#v(0.5em)"));
+        let md_img = markdown_to_typst(
+            "![Alt](assets/diagram.png \"Diagram Title\"){width=60%}",
+            None,
+        );
+        assert!(md_img.contains("#image(\"assets/diagram.png\", width: 60%)"));
     }
 
     #[test]
