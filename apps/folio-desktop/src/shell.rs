@@ -157,6 +157,8 @@ pub struct FolioShell {
     preview_scroll: ScrollHandle,
     last_editor_scroll_ratio: f64,
     last_preview_scroll_ratio: f64,
+    ignore_editor_sync_until: Option<std::time::Instant>,
+    ignore_preview_sync_until: Option<std::time::Instant>,
     diagnostics: Vec<Diagnostic>,
     status_error: Option<String>,
     _tokio_runtime: Arc<tokio::runtime::Runtime>,
@@ -337,6 +339,8 @@ impl FolioShell {
             preview_scroll,
             last_editor_scroll_ratio: 0.0,
             last_preview_scroll_ratio: 0.0,
+            ignore_editor_sync_until: None,
+            ignore_preview_sync_until: None,
             diagnostics: Vec::new(),
             status_error: None,
             _tokio_runtime: tokio_runtime,
@@ -552,7 +556,9 @@ impl FolioShell {
     }
 
     fn sync_preview_scroll(&mut self, cx: &mut Context<Self>) {
-        const EPSILON: f64 = 0.002;
+        const EPSILON: f64 = 0.005;
+        const ECHO_GUARD: std::time::Duration = std::time::Duration::from_millis(160);
+
         if !self.preview_open || self.active_doc.is_none() || self.settings_open {
             return;
         }
@@ -580,6 +586,7 @@ impl FolioShell {
             return;
         }
 
+        let now = std::time::Instant::now();
         let editor_ratio = if editor_max > 1.0 {
             (editor_y / editor_max).clamp(0.0, 1.0)
         } else {
@@ -591,24 +598,41 @@ impl FolioShell {
             self.last_preview_scroll_ratio
         };
 
+        let editor_guarded = self
+            .ignore_editor_sync_until
+            .is_some_and(|until| now < until);
+        let preview_guarded = self
+            .ignore_preview_sync_until
+            .is_some_and(|until| now < until);
+
         let editor_moved = (editor_ratio - self.last_editor_scroll_ratio).abs() > EPSILON;
         let preview_moved = (preview_ratio - self.last_preview_scroll_ratio).abs() > EPSILON;
 
-        if editor_moved && preview_max > 1.0 {
+        if preview_moved && !preview_guarded && editor_max > 1.0 {
+            let target_y = -(preview_ratio * editor_max);
+            self.editor.update(cx, |state, cx| {
+                state.set_scroll_y_f64(target_y, cx);
+            });
+            self.last_preview_scroll_ratio = preview_ratio;
+            self.last_editor_scroll_ratio = preview_ratio;
+            self.ignore_editor_sync_until = Some(now + ECHO_GUARD);
+        } else if editor_moved && !editor_guarded && preview_max > 1.0 {
             let target_y = -(editor_ratio * preview_max);
             #[expect(clippy::cast_possible_truncation)]
             let target_px = px(target_y as f32);
             self.preview_scroll.set_offset(point(px(0.0), target_px));
             self.last_editor_scroll_ratio = editor_ratio;
             self.last_preview_scroll_ratio = editor_ratio;
+            self.ignore_preview_sync_until = Some(now + ECHO_GUARD);
             cx.notify();
-        } else if preview_moved && editor_max > 1.0 {
-            let target_y = -(preview_ratio * editor_max);
-            self.editor.update(cx, |state, cx| {
-                state.set_scroll_y_f64(target_y, cx);
-            });
-            self.last_editor_scroll_ratio = preview_ratio;
-            self.last_preview_scroll_ratio = preview_ratio;
+        } else {
+            // Absorb stale/clamped echo while cooldown is active without bouncing back.
+            if editor_guarded && editor_moved {
+                self.last_editor_scroll_ratio = editor_ratio;
+            }
+            if preview_guarded && preview_moved {
+                self.last_preview_scroll_ratio = preview_ratio;
+            }
         }
     }
 
