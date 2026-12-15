@@ -114,6 +114,20 @@ pub fn render_graph_lanes(row: &GraphRow, cx: &App) -> impl IntoElement {
     container
 }
 
+/// Loading and size-guard state for the active commit diff pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitDiffStatus {
+    /// Diff is ready to display (empty if no patch rows exist).
+    Ready,
+    /// Metadata or patch is currently loading in the background.
+    Loading,
+    /// Patch exceeded the auto-parse threshold and awaits explicit opt-in.
+    LargeSkipped {
+        /// Human-readable patch size (for example `315 KB`).
+        size_label: SharedString,
+    },
+}
+
 /// Localized labels used inside the Commit Detail view.
 pub struct CommitDetailLabels {
     /// Heading above the changed files list.
@@ -128,14 +142,22 @@ pub struct CommitDetailLabels {
     pub mode_split: SharedString,
     /// Empty state message when no diff content is available.
     pub empty_diff: SharedString,
+    /// Status text shown while loading a diff in the background.
+    pub loading_diff: SharedString,
+    /// Warning message when a large patch is skipped automatically.
+    pub large_diff_warning: SharedString,
+    /// Button label to explicitly load a skipped large patch.
+    pub load_anyway: SharedString,
 }
 
 /// Callbacks wired from the shell into the Commit Detail view.
-pub struct CommitDetailActions<F, M, C> {
+pub struct CommitDetailActions<F, M, L, C> {
     /// Invoked when the user selects a single file or resets to all files (`None`).
     pub select_file: F,
     /// Invoked when the user switches between Unified and Split diff modes.
     pub set_mode: M,
+    /// Invoked when the user clicks "Load diff" on a skipped large patch.
+    pub load_large: L,
     /// Invoked when the user closes the Commit Detail view.
     pub close: C,
 }
@@ -143,22 +165,25 @@ pub struct CommitDetailActions<F, M, C> {
 /// Renders a Zed-style Commit Detail view with compact header, file stats sidebar, and `Diff`.
 // Declarative view layout for commit header, author avatar, file stats sidebar, and diff.
 #[expect(clippy::too_many_lines)]
-pub fn render_commit_detail<F, M, C>(
+pub fn render_commit_detail<F, M, L, C>(
     detail: &CommitDetail,
     selected_file: Option<&str>,
+    diff_status: &CommitDiffStatus,
     diff_state: &Entity<DiffState>,
     labels: &CommitDetailLabels,
-    actions: CommitDetailActions<F, M, C>,
+    actions: CommitDetailActions<F, M, L, C>,
     cx: &App,
 ) -> impl IntoElement
 where
     F: Fn(Option<String>, &mut Window, &mut App) + 'static,
     M: Fn(DiffMode, &mut Window, &mut App) + 'static,
+    L: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     C: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let CommitDetailActions {
         select_file: on_select_file,
         set_mode: on_set_mode,
+        load_large: on_load_large,
         close: on_close,
     } = actions;
     let summary = &detail.summary;
@@ -262,8 +287,37 @@ where
         );
     }
 
-    let diff_body = if has_diff {
-        div()
+    let diff_body = match diff_status {
+        CommitDiffStatus::Loading => div()
+            .size_full()
+            .v_flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(labels.loading_diff.clone())
+            .into_any_element(),
+        CommitDiffStatus::LargeSkipped { .. } => div()
+            .size_full()
+            .v_flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels.large_diff_warning.clone()),
+            )
+            .child(
+                Button::new("commit-load-large-diff")
+                    .primary()
+                    .small()
+                    .label(labels.load_anyway.clone())
+                    .on_click(on_load_large),
+            )
+            .into_any_element(),
+        CommitDiffStatus::Ready if has_diff => div()
             .size_full()
             .min_h_0()
             .min_w_0()
@@ -274,9 +328,8 @@ where
                     .soft_wrap(true)
                     .sticky_header(false),
             )
-            .into_any_element()
-    } else {
-        div()
+            .into_any_element(),
+        CommitDiffStatus::Ready => div()
             .size_full()
             .v_flex()
             .items_center()
@@ -284,7 +337,7 @@ where
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(labels.empty_diff.clone())
-            .into_any_element()
+            .into_any_element(),
     };
 
     div()
