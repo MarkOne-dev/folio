@@ -3,7 +3,7 @@
 use folio_core::DocumentId;
 
 /// Stable identifier for a leaf or split node inside [`PaneTree`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PaneId(pub u64);
 
 /// Orientation along which a split container arranges its child panes.
@@ -115,12 +115,6 @@ impl PaneTree {
     pub fn clear(&mut self) {
         self.root = None;
         self.focused = None;
-    }
-
-    /// Returns `true` when no panes exist.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.root.is_none()
     }
 
     /// Returns the root node of the tree, if any.
@@ -269,14 +263,7 @@ impl PaneTree {
                 };
                 let split_id = self.alloc_id();
                 if let Some(root) = &mut self.root {
-                    insert_split_node(
-                        root,
-                        target_pane,
-                        axis,
-                        insert_before,
-                        new_leaf,
-                        split_id,
-                    );
+                    insert_split_node(root, target_pane, axis, insert_before, new_leaf, split_id);
                 }
                 self.prune_empty();
                 self.focused = Some(new_pane_id);
@@ -398,20 +385,22 @@ impl PaneTree {
             return;
         };
         self.root = normalize_node(root);
-        let valid_focus = self
-            .focused
-            .is_some_and(|id| self.find_leaf(id).is_some());
+        let valid_focus = self.focused.is_some_and(|id| self.find_leaf(id).is_some());
         if !valid_focus {
             self.focused = self.pane_ids().into_iter().next();
         }
     }
 
     fn find_pane_with_tab(&self, tab: &PaneTab) -> Option<PaneId> {
-        self.root.as_ref().and_then(|node| find_tab_in_node(node, tab))
+        self.root
+            .as_ref()
+            .and_then(|node| find_tab_in_node(node, tab))
     }
 
     fn find_leaf(&self, pane_id: PaneId) -> Option<&PaneNode> {
-        self.root.as_ref().and_then(|node| find_leaf_ref(node, pane_id))
+        self.root
+            .as_ref()
+            .and_then(|node| find_leaf_ref(node, pane_id))
     }
 
     fn find_leaf_mut(&mut self, pane_id: PaneId) -> Option<&mut PaneNode> {
@@ -435,9 +424,9 @@ fn collect_leaf_ids(node: &PaneNode, out: &mut Vec<PaneId>) {
 fn find_tab_in_node(node: &PaneNode, tab: &PaneTab) -> Option<PaneId> {
     match node {
         PaneNode::Leaf { id, tabs, .. } => tabs.contains(tab).then_some(*id),
-        PaneNode::Split { children, .. } => {
-            children.iter().find_map(|child| find_tab_in_node(child, tab))
-        }
+        PaneNode::Split { children, .. } => children
+            .iter()
+            .find_map(|child| find_tab_in_node(child, tab)),
     }
 }
 
@@ -445,9 +434,9 @@ fn find_leaf_ref(node: &PaneNode, target: PaneId) -> Option<&PaneNode> {
     match node {
         PaneNode::Leaf { id, .. } if *id == target => Some(node),
         PaneNode::Leaf { .. } => None,
-        PaneNode::Split { children, .. } => {
-            children.iter().find_map(|child| find_leaf_ref(child, target))
-        }
+        PaneNode::Split { children, .. } => children
+            .iter()
+            .find_map(|child| find_leaf_ref(child, target)),
     }
 }
 
@@ -610,17 +599,17 @@ mod tests {
     fn split_active_duplicates_when_single_tab_and_moves_when_multiple() {
         let mut tree = PaneTree::new();
         let p1 = tree.open_tab(doc("a.md"));
-        let p2 = tree
-            .split_active(p1, SplitAxis::Horizontal)
-            .expect("single tab should clone into split");
+        let Some(p2) = tree.split_active(p1, SplitAxis::Horizontal) else {
+            panic!("single tab should clone into split");
+        };
         assert_eq!(tree.pane_ids(), vec![p1, p2]);
         assert_eq!(tree.active_tab_of(p1), Some(&doc("a.md")));
         assert_eq!(tree.active_tab_of(p2), Some(&doc("a.md")));
 
         tree.open_tab_in_pane(p2, doc("b.typ"));
-        let p3 = tree
-            .split_active(p2, SplitAxis::Vertical)
-            .expect("multi-tab should move active tab");
+        let Some(p3) = tree.split_active(p2, SplitAxis::Vertical) else {
+            panic!("multi-tab should move active tab");
+        };
         assert_eq!(tree.pane_ids().len(), 3);
         assert_eq!(tree.active_tab_of(p2), Some(&doc("a.md")));
         assert_eq!(tree.active_tab_of(p3), Some(&doc("b.typ")));

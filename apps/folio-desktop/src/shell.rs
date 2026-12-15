@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use folio_analyzer::default_analyzer;
-use folio_config::{DiffModePreference, FolioConfig, LocalePreference, ThemePreference};
+use folio_config::{
+    DiffModePreference, FolioConfig, LocalePreference, PreviewModePreference, ThemePreference,
+};
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
     WorkspaceFileResolver,
@@ -49,6 +51,7 @@ use crate::git_panel::{
 use crate::new_project_modal::{
     NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
 };
+use crate::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
 use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
@@ -96,6 +99,49 @@ impl UiLocale {
             Self::English => locales::english(),
             Self::Spanish => locales::spanish(),
         }
+    }
+}
+
+struct PaneEditor {
+    doc_id: Option<DocumentId>,
+    editor: Entity<EditorState>,
+    _sub: Subscription,
+}
+
+#[derive(Clone)]
+struct DraggedTab {
+    source_pane: PaneId,
+    tab: PaneTab,
+    label: SharedString,
+}
+
+struct DragTabPreview {
+    label: SharedString,
+    is_preview: bool,
+}
+
+impl Render for DragTabPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon = if self.is_preview {
+            LucideIcon::Eye
+        } else {
+            LucideIcon::FileText
+        };
+        div()
+            .px_3()
+            .py_1()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().drag_border)
+            .bg(cx.theme().popover)
+            .text_xs()
+            .text_color(cx.theme().popover_foreground)
+            .shadow_md()
+            .child(Icon::new(icon).size_3())
+            .child(self.label.clone())
     }
 }
 
@@ -159,9 +205,10 @@ pub struct FolioShell {
     search_input: Entity<InputState>,
     search_query: String,
     search_results: Vec<SearchMatch>,
-    open_tabs: Vec<DocumentId>,
-    active_doc: Option<DocumentId>,
-    editor: Entity<EditorState>,
+    pane_tree: PaneTree,
+    pane_editors: HashMap<PaneId, PaneEditor>,
+    pane_preview_scrolls: HashMap<PaneId, ScrollHandle>,
+    doc_previews: HashMap<DocumentId, PreviewContent>,
     syncing_editor: bool,
     preview: PreviewContent,
     preview_scroll: ScrollHandle,
@@ -173,7 +220,6 @@ pub struct FolioShell {
     status_error: Option<String>,
     _tokio_runtime: Arc<tokio::runtime::Runtime>,
     runtime_handle: FolioRuntimeHandle,
-    _editor_sub: Subscription,
     _palette_sub: Subscription,
     _branch_sub: Subscription,
     _search_sub: Subscription,
@@ -196,12 +242,6 @@ impl FolioShell {
         };
         Theme::change(theme_mode, Some(window), cx);
         apply_folio_highlight_theme(cx, theme_mode == ThemeMode::Dark);
-        let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(config.editor.soft_wrap));
-        let editor_sub = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) && !this.syncing_editor {
-                this.on_editor_changed(editor.read(cx).value().as_ref(), cx);
-            }
-        });
         let palette_input = cx.new(|cx| InputState::new(window, cx));
         let palette_sub = cx.subscribe(&palette_input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -352,9 +392,10 @@ impl FolioShell {
             search_input,
             search_query: String::new(),
             search_results: Vec::new(),
-            open_tabs: Vec::new(),
-            active_doc: None,
-            editor,
+            pane_tree: PaneTree::new(),
+            pane_editors: HashMap::new(),
+            pane_preview_scrolls: HashMap::new(),
+            doc_previews: HashMap::new(),
             syncing_editor: false,
             preview: PreviewContent::Empty,
             preview_scroll,
@@ -366,7 +407,6 @@ impl FolioShell {
             status_error: None,
             _tokio_runtime: tokio_runtime,
             runtime_handle,
-            _editor_sub: editor_sub,
             _palette_sub: palette_sub,
             _branch_sub: branch_sub,
             _search_sub: search_sub,
@@ -396,7 +436,25 @@ impl FolioShell {
             .into()
     }
 
+    fn active_doc(&self) -> Option<DocumentId> {
+        self.pane_tree.active_document()
+    }
+
+    fn focused_editor(&self) -> Option<&Entity<EditorState>> {
+        let focused = self.pane_tree.focused()?;
+        let active_is_doc = self
+            .pane_tree
+            .active_tab_of(focused)
+            .is_some_and(|tab| !tab.is_preview());
+        if active_is_doc {
+            self.pane_editors.get(&focused).map(|pe| &pe.editor)
+        } else {
+            None
+        }
+    }
+
     fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
+        let active = self.active_doc();
         match event {
             RuntimeEvent::DocumentCompiled {
                 document_id,
@@ -404,28 +462,36 @@ impl FolioShell {
                 diagnostics,
                 ..
             } => {
-                if self.active_doc.as_ref() == Some(&document_id) {
-                    self.preview = PreviewContent::from_pages(compiled.pages());
+                let content = PreviewContent::from_pages(compiled.pages());
+                self.doc_previews
+                    .insert(document_id.clone(), content.clone());
+                if active.as_ref() == Some(&document_id) {
+                    self.preview = content;
                     self.diagnostics = diagnostics;
+                    cx.notify();
+                } else {
                     cx.notify();
                 }
             }
             RuntimeEvent::UnsupportedFormat { document_id, .. } => {
-                if self.active_doc.as_ref() == Some(&document_id) {
+                self.doc_previews
+                    .insert(document_id.clone(), PreviewContent::Unsupported);
+                if active.as_ref() == Some(&document_id) {
                     self.preview = PreviewContent::Unsupported;
-                    cx.notify();
                 }
+                cx.notify();
             }
             RuntimeEvent::CompileFailed {
                 document_id, error, ..
             } => {
-                if self.active_doc.as_ref() == Some(&document_id) {
+                if active.as_ref() == Some(&document_id) {
                     self.status_error = Some(error);
                     cx.notify();
                 }
             }
             RuntimeEvent::DocumentClosed { document_id } => {
-                if self.active_doc.as_ref() == Some(&document_id) {
+                self.doc_previews.remove(&document_id);
+                if active.as_ref() == Some(&document_id) {
                     self.diagnostics.clear();
                     self.preview = PreviewContent::Empty;
                     cx.notify();
@@ -435,13 +501,27 @@ impl FolioShell {
     }
 
     fn refresh_preview_for_active(&mut self, cx: &mut Context<Self>) {
-        let (Some(workspace), Some(doc_id)) = (&self.workspace, &self.active_doc) else {
+        let Some(doc_id) = self.active_doc() else {
             self.preview = PreviewContent::Empty;
             self.diagnostics.clear();
             return;
         };
+        self.refresh_preview_for_doc(&doc_id, cx);
+    }
+
+    fn refresh_preview_for_doc(&mut self, doc_id: &DocumentId, cx: &mut Context<Self>) {
+        let is_active = self.active_doc().as_ref() == Some(doc_id);
+        let Some(workspace) = &self.workspace else {
+            if is_active {
+                self.preview = PreviewContent::Empty;
+                self.diagnostics.clear();
+            }
+            return;
+        };
         let Some(snapshot) = workspace.snapshot(doc_id) else {
-            self.preview = PreviewContent::Empty;
+            if is_active {
+                self.preview = PreviewContent::Empty;
+            }
             return;
         };
 
@@ -467,11 +547,15 @@ impl FolioShell {
             } else {
                 Vec::new()
             };
-            self.preview = PreviewContent::Markdown(segments);
+            let content = PreviewContent::Markdown(segments);
+            self.doc_previews.insert(doc_id.clone(), content.clone());
+            if is_active {
+                self.preview = content;
+            }
             let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
             let resolver = build_typst_resolver(workspace, doc_dir);
             let analyzer_cfg = self.config.analyzer.clone();
-            self.diagnostics = default_analyzer()
+            let diags = default_analyzer()
                 .analyze(&snapshot, &resolver, &[])
                 .into_iter()
                 .filter(|d| match d.code().as_str() {
@@ -483,6 +567,9 @@ impl FolioShell {
                     _ => true,
                 })
                 .collect();
+            if is_active {
+                self.diagnostics = diags;
+            }
             if preview_enabled {
                 for url in urls {
                     self.ensure_markdown_image_loaded(&url, cx);
@@ -495,8 +582,16 @@ impl FolioShell {
         }
 
         if snapshot.format() == &DocumentFormat::TYPST {
-            if !matches!(self.preview, PreviewContent::Pages(_)) {
-                self.preview = PreviewContent::Compiling;
+            let existing_pages = self
+                .doc_previews
+                .get(doc_id)
+                .is_some_and(|p| matches!(p, PreviewContent::Pages(_)));
+            if !existing_pages {
+                self.doc_previews
+                    .insert(doc_id.clone(), PreviewContent::Compiling);
+                if is_active {
+                    self.preview = PreviewContent::Compiling;
+                }
             }
             let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
             let resolver: Arc<dyn WorkspaceFileResolver> =
@@ -508,23 +603,51 @@ impl FolioShell {
             return;
         }
 
-        self.preview = PreviewContent::Unsupported;
+        self.doc_previews
+            .insert(doc_id.clone(), PreviewContent::Unsupported);
+        if is_active {
+            self.preview = PreviewContent::Unsupported;
+        }
     }
 
-    fn on_editor_changed(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let (Some(workspace), Some(active_id)) = (&mut self.workspace, &self.active_doc)
-            && let Some(buffer) = workspace.buffer_mut(active_id)
+    fn on_editor_changed(
+        &mut self,
+        pane_id: PaneId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc_id) = self
+            .pane_tree
+            .active_tab_of(pane_id)
+            .filter(|tab| !tab.is_preview())
+            .map(|tab| tab.document_id().clone())
+        else {
+            return;
+        };
+        if let Some(workspace) = &mut self.workspace
+            && let Some(buffer) = workspace.buffer_mut(&doc_id)
         {
             buffer.set_text(text);
             self.status_error = None;
+            self.syncing_editor = true;
+            for (other_pane, pe) in &self.pane_editors {
+                if *other_pane != pane_id && pe.doc_id.as_ref() == Some(&doc_id) {
+                    pe.editor.update(cx, |state, cx| {
+                        state.set_value(text, window, cx);
+                    });
+                }
+            }
+            self.syncing_editor = false;
             if self.config.preview.auto_compile {
                 let delay_ms = u64::from(self.config.preview.debounce_ms.clamp(20, 2000));
+                let target_doc = doc_id.clone();
                 self.preview_debounce_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(delay_ms))
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        shell.refresh_preview_for_active(cx);
+                        shell.refresh_preview_for_doc(&target_doc, cx);
                         cx.notify();
                     });
                 }));
@@ -538,9 +661,13 @@ impl FolioShell {
         cx.notify();
     }
 
-    fn toggle_preview(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.preview_open = !self.preview_open;
-        cx.notify();
+    fn toggle_preview(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.preview.mode == PreviewModePreference::IndependentTabs {
+            self.open_preview_tab_for_focused(window, cx);
+        } else {
+            self.preview_open = !self.preview_open;
+            cx.notify();
+        }
     }
 
     fn toggle_app_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -595,9 +722,10 @@ impl FolioShell {
         if needle.is_empty() {
             return 0;
         }
+        let active = self.active_doc();
         self.workspace
             .as_ref()
-            .zip(self.active_doc.as_ref())
+            .zip(active.as_ref())
             .and_then(|(ws, id)| ws.buffer(id))
             .map_or(0, |buf| buf.text().to_lowercase().matches(&needle).count())
     }
@@ -607,14 +735,18 @@ impl FolioShell {
         const ECHO_GUARD: std::time::Duration = std::time::Duration::from_millis(160);
 
         if !self.config.preview.sync_scroll
+            || self.config.preview.mode != PreviewModePreference::FollowFocus
             || !self.preview_open
-            || self.active_doc.is_none()
+            || self.active_doc().is_none()
             || self.settings_open
         {
             return;
         }
+        let Some(focused_editor) = self.focused_editor().cloned() else {
+            return;
+        };
         let (editor_y, editor_max) = {
-            let state = self.editor.read(cx);
+            let state = focused_editor.read(cx);
             let viewport_h = state
                 .visible_row_range()
                 .zip(state.line_height())
@@ -661,7 +793,7 @@ impl FolioShell {
 
         if preview_moved && !preview_guarded && editor_max > 1.0 {
             let target_y = -(preview_ratio * editor_max);
-            self.editor.update(cx, |state, cx| {
+            focused_editor.update(cx, |state, cx| {
                 state.set_scroll_y_f64(target_y, cx);
             });
             self.last_preview_scroll_ratio = preview_ratio;
@@ -1157,8 +1289,8 @@ impl FolioShell {
         let wrapped = format!(
             "#set page(width: 720pt, height: auto, margin: (x: 0pt, y: 4pt), fill: none)\n#set text(fill: rgb(\"{fg_hex}\"))\n{source}\n"
         );
-        let doc_dir = self
-            .active_doc
+        let active_doc = self.active_doc();
+        let doc_dir = active_doc
             .as_ref()
             .and_then(|id| workspace.buffer(id))
             .and_then(|buf| buf.path().parent().map(Path::to_path_buf));
@@ -1497,8 +1629,10 @@ impl FolioShell {
         );
         self.selected_commit = None;
         self.active_diff = None;
-        self.open_tabs.clear();
-        self.active_doc = None;
+        self.pane_tree.clear();
+        self.pane_editors.clear();
+        self.pane_preview_scrolls.clear();
+        self.doc_previews.clear();
         self.diagnostics.clear();
         self.preview = PreviewContent::Empty;
         self.status_error = None;
@@ -1538,72 +1672,180 @@ impl FolioShell {
         let Ok(doc_id) = workspace.open_document(relative_path) else {
             return;
         };
-        if !self.open_tabs.contains(&doc_id) {
-            self.open_tabs.push(doc_id.clone());
-        }
-        self.activate_document(doc_id, window, cx);
-    }
-
-    fn activate_document(
-        &mut self,
-        doc_id: DocumentId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let Some(buffer) = workspace.buffer(&doc_id) else {
-            return;
-        };
-        let text = buffer.text();
-        let format = buffer.format().clone();
         self.active_diff = None;
         self.selected_commit = None;
         self.settings_open = false;
-        self.active_doc = Some(doc_id);
         self.status_error = None;
+        let pane_id = self.pane_tree.open_tab(PaneTab::Document(doc_id));
+        self.sync_pane_editors(window, cx);
+        if let Some(tab) = self.pane_tree.active_tab_of(pane_id).cloned() {
+            self.activate_pane_tab(pane_id, &tab, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
 
-        let doc_path = self
-            .workspace
-            .as_ref()
-            .zip(self.active_doc.as_ref())
-            .and_then(|(ws, id)| ws.buffer(id))
-            .map(|buf| buf.path().to_path_buf());
-        self.syncing_editor = true;
-        self.editor.update(cx, |state, cx| {
-            let lang = editor_language_for(&format, doc_path.as_deref());
-            state.set_value(text, window, cx);
-            state.set_highlighter(lang, cx);
-        });
-        self.syncing_editor = false;
-
-        self.refresh_preview_for_active(cx);
+    fn activate_pane_tab(
+        &mut self,
+        pane_id: PaneId,
+        tab: &PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_diff = None;
+        self.selected_commit = None;
+        self.settings_open = false;
+        self.status_error = None;
+        self.pane_tree.activate_tab(pane_id, tab);
+        self.sync_pane_editors(window, cx);
+        self.refresh_preview_for_doc(tab.document_id(), cx);
         cx.notify();
     }
 
-    fn close_tab(&mut self, doc_id: &DocumentId, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tabs.retain(|id| id != doc_id);
-        if self.active_doc.as_ref() == Some(doc_id) {
-            let next = self.open_tabs.last().cloned();
-            if let Some(next_id) = next {
-                self.activate_document(next_id, window, cx);
-            } else {
-                self.active_doc = None;
-                self.preview = PreviewContent::Empty;
-                self.diagnostics.clear();
-                self.syncing_editor = true;
-                self.editor.update(cx, |state, cx| {
-                    state.set_value("", window, cx);
-                });
-                self.syncing_editor = false;
-            }
+    fn close_pane_tab(
+        &mut self,
+        pane_id: PaneId,
+        tab: &PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pane_tree.close_tab(pane_id, tab);
+        self.sync_pane_editors(window, cx);
+        if let Some(active) = self.active_doc() {
+            self.refresh_preview_for_doc(&active, cx);
+        } else {
+            self.preview = PreviewContent::Empty;
+            self.diagnostics.clear();
         }
         cx.notify();
     }
 
+    fn handle_tab_drop(
+        &mut self,
+        drag: DraggedTab,
+        target_pane: PaneId,
+        placement: DropPlacement,
+        insert_index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_pane = self.pane_tree.drop_tab(
+            drag.source_pane,
+            drag.tab,
+            target_pane,
+            placement,
+            insert_index,
+        );
+        self.sync_pane_editors(window, cx);
+        if let Some(tab) = self.pane_tree.active_tab_of(new_pane).cloned() {
+            self.refresh_preview_for_doc(tab.document_id(), cx);
+        }
+        cx.notify();
+    }
+
+    fn split_pane_action(
+        &mut self,
+        pane_id: PaneId,
+        axis: SplitAxis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(new_pane) = self.pane_tree.split_active(pane_id, axis) {
+            self.sync_pane_editors(window, cx);
+            if let Some(tab) = self.pane_tree.active_tab_of(new_pane).cloned() {
+                self.refresh_preview_for_doc(tab.document_id(), cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn open_preview_tab_for_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc_id) = self.active_doc() else {
+            return;
+        };
+        let preview_tab = PaneTab::Preview(doc_id.clone());
+        let focused = self.pane_tree.focused();
+        let opened_pane = self.pane_tree.open_tab(preview_tab.clone());
+        if Some(opened_pane) == focused {
+            // Place the preview side-by-side when opened from the same code pane.
+            let _ = self.pane_tree.drop_tab(
+                opened_pane,
+                preview_tab,
+                opened_pane,
+                DropPlacement::Right,
+                None,
+            );
+        }
+        self.sync_pane_editors(window, cx);
+        self.refresh_preview_for_doc(&doc_id, cx);
+        cx.notify();
+    }
+
+    fn sync_pane_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let valid_ids: BTreeSet<PaneId> = self.pane_tree.pane_ids().into_iter().collect();
+        self.pane_editors.retain(|id, _| valid_ids.contains(id));
+        self.pane_preview_scrolls
+            .retain(|id, _| valid_ids.contains(id));
+
+        for pane_id in valid_ids {
+            let active_doc = self
+                .pane_tree
+                .active_tab_of(pane_id)
+                .filter(|tab| !tab.is_preview())
+                .map(|tab| tab.document_id().clone());
+
+            let Some(doc_id) = active_doc else {
+                continue;
+            };
+
+            let soft_wrap = self.config.editor.soft_wrap;
+            self.pane_editors.entry(pane_id).or_insert_with(|| {
+                let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(soft_wrap));
+                let sub = cx.subscribe_in(
+                    &editor,
+                    window,
+                    move |this, entity, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::Change) && !this.syncing_editor {
+                            let text = entity.read(cx).value().to_string();
+                            this.on_editor_changed(pane_id, &text, window, cx);
+                        }
+                    },
+                );
+                PaneEditor {
+                    doc_id: None,
+                    editor,
+                    _sub: sub,
+                }
+            });
+
+            let needs_load = self
+                .pane_editors
+                .get(&pane_id)
+                .is_some_and(|pe| pe.doc_id.as_ref() != Some(&doc_id));
+            if needs_load
+                && let Some(workspace) = &self.workspace
+                && let Some(buffer) = workspace.buffer(&doc_id)
+            {
+                let text = buffer.text();
+                let format = buffer.format().clone();
+                let doc_path = buffer.path().to_path_buf();
+                if let Some(pe) = self.pane_editors.get_mut(&pane_id) {
+                    self.syncing_editor = true;
+                    pe.editor.update(cx, |state, cx| {
+                        let lang = editor_language_for(&format, Some(&doc_path));
+                        state.set_value(text, window, cx);
+                        state.set_highlighter(lang, cx);
+                    });
+                    self.syncing_editor = false;
+                    pe.doc_id = Some(doc_id);
+                }
+            }
+        }
+    }
+
     fn save_active_document(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let (Some(workspace), Some(doc_id)) = (&mut self.workspace, &self.active_doc) else {
+        let active = self.active_doc();
+        let (Some(workspace), Some(doc_id)) = (&mut self.workspace, &active) else {
             return;
         };
         match workspace.save_document(doc_id) {
@@ -1620,17 +1862,19 @@ impl FolioShell {
     }
 
     fn active_is_dirty(&self) -> bool {
+        let active = self.active_doc();
         self.workspace
             .as_ref()
-            .zip(self.active_doc.as_ref())
+            .zip(active.as_ref())
             .and_then(|(ws, id)| ws.buffer(id))
             .is_some_and(folio_workspace::DocumentBuffer::is_dirty)
     }
 
     fn active_format_label(&self) -> Option<String> {
+        let active = self.active_doc();
         self.workspace
             .as_ref()
-            .zip(self.active_doc.as_ref())
+            .zip(active.as_ref())
             .and_then(|(ws, id)| ws.buffer(id))
             .map(|buf| buf.format().as_str().to_owned())
     }
@@ -2422,7 +2666,7 @@ impl FolioShell {
         depth: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_active = self.active_doc.as_ref() == Some(id);
+        let is_active = self.active_doc().as_ref() == Some(id);
         let background_color = if is_active {
             cx.theme().secondary
         } else {
@@ -2718,52 +2962,120 @@ impl FolioShell {
             )
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tab_bar = TabBar::new("editor-tabs");
-        for doc_id in &self.open_tabs {
-            let label = Path::new(doc_id.as_str()).file_name().map_or_else(
+    #[expect(clippy::too_many_lines)]
+    fn render_pane_tab_bar(
+        &self,
+        pane_id: PaneId,
+        tabs: &[PaneTab],
+        active: Option<&PaneTab>,
+        is_focused: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut tab_bar = TabBar::new(ElementId::Name(format!("pane-tabs-{}", pane_id.0).into()));
+        let total_tabs = tabs.len();
+        for (idx, tab) in tabs.iter().enumerate() {
+            let doc_id = tab.document_id();
+            let file_name = Path::new(doc_id.as_str()).file_name().map_or_else(
                 || doc_id.as_str().to_owned(),
                 |n| n.to_string_lossy().into_owned(),
             );
-            let is_dirty = self
-                .workspace
-                .as_ref()
-                .and_then(|ws| ws.buffer(doc_id))
-                .is_some_and(folio_workspace::DocumentBuffer::is_dirty);
-            let display: SharedString = if is_dirty {
-                format!("{label} •").into()
-            } else {
-                label.into()
-            };
-            let is_active = self.active_doc.as_ref() == Some(doc_id);
-            let select_id = doc_id.clone();
-            let close_id = doc_id.clone();
-            let tab_elem_id = ElementId::Name(format!("tab-close:{doc_id}").into());
+            let is_preview = tab.is_preview();
+            let is_dirty = !is_preview
+                && self
+                    .workspace
+                    .as_ref()
+                    .and_then(|ws| ws.buffer(doc_id))
+                    .is_some_and(folio_workspace::DocumentBuffer::is_dirty);
 
-            tab_bar = tab_bar.child(
-                Tab::new()
-                    .label(display)
-                    .selected(is_active)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_document(select_id.clone(), window, cx);
-                    }))
-                    .suffix(
-                        Button::new(tab_elem_id)
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_tab(&close_id, window, cx);
-                            })),
-                    ),
+            let display: SharedString = if is_preview {
+                self.t(&LocalizedMessage::new(keys::PREVIEW_TAB_TITLE).with_arg("name", file_name))
+            } else if is_dirty {
+                format!("{file_name} •").into()
+            } else {
+                file_name.into()
+            };
+
+            let is_active = active == Some(tab);
+            let select_tab = tab.clone();
+            let close_tab = tab.clone();
+            let drag_payload = DraggedTab {
+                source_pane: pane_id,
+                tab: tab.clone(),
+                label: display.clone(),
+            };
+            let close_elem_id = ElementId::Name(
+                format!("tab-close:{}:{}:{}", pane_id.0, is_preview, doc_id).into(),
             );
+
+            let tab_item = Tab::new()
+                .label(display)
+                .selected(is_active)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate_pane_tab(pane_id, &select_tab, window, cx);
+                }))
+                .on_drag(drag_payload, move |drag, _, _, cx| {
+                    let label = drag.label.clone();
+                    let is_preview = drag.tab.is_preview();
+                    cx.new(move |_| DragTabPreview { label, is_preview })
+                })
+                .drag_over::<DraggedTab>(|this, _, _, cx| {
+                    this.border_l_2().border_color(cx.theme().drag_border)
+                })
+                .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                    this.handle_tab_drop(
+                        drag.clone(),
+                        pane_id,
+                        DropPlacement::Center,
+                        Some(idx),
+                        window,
+                        cx,
+                    );
+                }))
+                .suffix(
+                    Button::new(close_elem_id)
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_pane_tab(pane_id, &close_tab, window, cx);
+                        })),
+                );
+
+            tab_bar = tab_bar.child(tab_item);
         }
+
+        let empty_drop_id = ElementId::Name(format!("pane-tab-tail-{}", pane_id.0).into());
+        tab_bar = tab_bar.last_empty_space(
+            div()
+                .id(empty_drop_id)
+                .self_stretch()
+                .flex_grow(1.0)
+                .min_w_12()
+                .drag_over::<DraggedTab>(|this, _, _, cx| this.bg(cx.theme().tokens.drop_target))
+                .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                    this.handle_tab_drop(
+                        drag.clone(),
+                        pane_id,
+                        DropPlacement::Center,
+                        Some(total_tabs),
+                        window,
+                        cx,
+                    );
+                })),
+        );
 
         let save_label = self.t(&LocalizedMessage::new(keys::EDITOR_ACTION_SAVE));
         let find_tooltip = self.t(&LocalizedMessage::new(keys::EDITOR_FIND_TOOLTIP));
+        let split_right_tooltip = self.t(&LocalizedMessage::new(keys::EDITOR_ACTION_SPLIT_RIGHT));
+        let split_down_tooltip = self.t(&LocalizedMessage::new(keys::EDITOR_ACTION_SPLIT_DOWN));
+        let open_preview_tooltip =
+            self.t(&LocalizedMessage::new(keys::EDITOR_ACTION_OPEN_PREVIEW_TAB));
         let is_dirty = self.active_is_dirty();
+        let can_open_preview_tab = self.config.preview.mode
+            == PreviewModePreference::IndependentTabs
+            && active.is_some_and(|tab| !tab.is_preview());
 
-        div()
+        let mut bar = div()
             .w_full()
             .h_flex()
             .items_center()
@@ -2772,23 +3084,279 @@ impl FolioShell {
             .border_color(cx.theme().border)
             .pr_2()
             .gap_1()
-            .child(div().flex_1().min_w_0().child(tab_bar))
+            .child(div().flex_1().min_w_0().child(tab_bar));
+
+        if can_open_preview_tab {
+            bar = bar.child(
+                Button::new(ElementId::Name(
+                    format!("pane-open-preview-{}", pane_id.0).into(),
+                ))
+                .ghost()
+                .xsmall()
+                .icon(LucideIcon::Eye)
+                .tooltip(open_preview_tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pane_tree.focus(pane_id);
+                    this.open_preview_tab_for_focused(window, cx);
+                })),
+            );
+        }
+
+        bar = bar
             .child(
-                Button::new("editor-find-button")
-                    .ghost()
-                    .xsmall()
-                    .icon(LucideIcon::Search)
-                    .tooltip(find_tooltip)
-                    .on_click(cx.listener(Self::toggle_file_find)),
+                Button::new(ElementId::Name(
+                    format!("pane-split-right-{}", pane_id.0).into(),
+                ))
+                .ghost()
+                .xsmall()
+                .icon(LucideIcon::Columns2)
+                .tooltip(split_right_tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.split_pane_action(pane_id, SplitAxis::Horizontal, window, cx);
+                })),
             )
             .child(
-                Button::new("editor-save-button")
-                    .ghost()
-                    .xsmall()
-                    .disabled(!is_dirty)
-                    .label(save_label)
-                    .on_click(cx.listener(Self::save_active_document)),
-            )
+                Button::new(ElementId::Name(
+                    format!("pane-split-down-{}", pane_id.0).into(),
+                ))
+                .ghost()
+                .xsmall()
+                .icon(LucideIcon::Rows2)
+                .tooltip(split_down_tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.split_pane_action(pane_id, SplitAxis::Vertical, window, cx);
+                })),
+            );
+
+        if is_focused {
+            bar = bar
+                .child(
+                    Button::new("editor-find-button")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::Search)
+                        .tooltip(find_tooltip)
+                        .on_click(cx.listener(Self::toggle_file_find)),
+                )
+                .child(
+                    Button::new("editor-save-button")
+                        .ghost()
+                        .xsmall()
+                        .disabled(!is_dirty)
+                        .label(save_label)
+                        .on_click(cx.listener(Self::save_active_document)),
+                );
+        }
+
+        bar
+    }
+
+    fn render_pane_drop_zones(pane_id: PaneId, cx: &mut Context<Self>) -> impl IntoElement {
+        let zone = |placement: DropPlacement,
+                    top: Option<f32>,
+                    bottom: Option<f32>,
+                    left: Option<f32>,
+                    right: Option<f32>,
+                    w_frac: Option<f32>,
+                    h_frac: Option<f32>| {
+            let mut el = div()
+                .id(ElementId::Name(
+                    format!("pane-drop-{}-{placement:?}", pane_id.0).into(),
+                ))
+                .absolute();
+            if let Some(t) = top {
+                el = el.top(relative(t));
+            }
+            if let Some(b) = bottom {
+                el = el.bottom(relative(b));
+            }
+            if let Some(l) = left {
+                el = el.left(relative(l));
+            }
+            if let Some(r) = right {
+                el = el.right(relative(r));
+            }
+            if let Some(w) = w_frac {
+                el = el.w(relative(w));
+            }
+            if let Some(h) = h_frac {
+                el = el.h(relative(h));
+            }
+            el.drag_over::<DraggedTab>(|this, _, _, cx| {
+                this.bg(cx.theme().tokens.drop_target)
+                    .border_2()
+                    .border_color(cx.theme().drag_border)
+            })
+            .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                this.handle_tab_drop(drag.clone(), pane_id, placement, None, window, cx);
+            }))
+        };
+
+        div()
+            .size_full()
+            .absolute()
+            .top_0()
+            .left_0()
+            .child(zone(
+                DropPlacement::Top,
+                Some(0.0),
+                None,
+                Some(0.0),
+                None,
+                Some(1.0),
+                Some(0.25),
+            ))
+            .child(zone(
+                DropPlacement::Bottom,
+                None,
+                Some(0.0),
+                Some(0.0),
+                None,
+                Some(1.0),
+                Some(0.25),
+            ))
+            .child(zone(
+                DropPlacement::Left,
+                Some(0.25),
+                None,
+                Some(0.0),
+                None,
+                Some(0.25),
+                Some(0.5),
+            ))
+            .child(zone(
+                DropPlacement::Right,
+                Some(0.25),
+                None,
+                None,
+                Some(0.0),
+                Some(0.25),
+                Some(0.5),
+            ))
+            .child(zone(
+                DropPlacement::Center,
+                Some(0.25),
+                None,
+                Some(0.25),
+                None,
+                Some(0.5),
+                Some(0.5),
+            ))
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_pane_node(&self, node: &PaneNode, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        match node {
+            PaneNode::Split { id, axis, children } => {
+                let split_id = ElementId::Name(format!("pane-split-{}", id.0).into());
+                match axis {
+                    SplitAxis::Horizontal => {
+                        let mut group = h_resizable(split_id);
+                        for child in children {
+                            group = group
+                                .child(resizable_panel().child(self.render_pane_node(child, cx)));
+                        }
+                        group.into_any_element()
+                    }
+                    SplitAxis::Vertical => {
+                        let mut group = v_resizable(split_id);
+                        for child in children {
+                            group = group
+                                .child(resizable_panel().child(self.render_pane_node(child, cx)));
+                        }
+                        group.into_any_element()
+                    }
+                }
+            }
+            PaneNode::Leaf { id, tabs, active } => {
+                let pane_id = *id;
+                let is_focused = self.pane_tree.focused() == Some(pane_id);
+                let has_drag = cx.has_active_drag();
+
+                let body = match active {
+                    Some(PaneTab::Document(_)) => {
+                        if let Some(pe) = self.pane_editors.get(&pane_id) {
+                            Editor::new(&pe.editor)
+                                .bordered(false)
+                                .h(relative(1.0))
+                                .into_any_element()
+                        } else {
+                            div().size_full().into_any_element()
+                        }
+                    }
+                    Some(PaneTab::Preview(doc_id)) => {
+                        let content = self
+                            .doc_previews
+                            .get(doc_id)
+                            .unwrap_or(&PreviewContent::Empty);
+                        let workspace_root =
+                            self.workspace.as_ref().map(|ws| ws.root().to_path_buf());
+                        let doc_dir = self
+                            .workspace
+                            .as_ref()
+                            .and_then(|ws| ws.buffer(doc_id))
+                            .and_then(|buf| buf.path().parent().map(Path::to_path_buf))
+                            .and_then(|rel| workspace_root.as_ref().map(|root| root.join(rel)));
+                        let scroll_handle = self
+                            .pane_preview_scrolls
+                            .get(&pane_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        let image_ctx = PreviewImageContext {
+                            doc_dir,
+                            workspace_root,
+                            remote_images: Arc::clone(&self.markdown_remote_images),
+                            typst_blocks: Arc::clone(&self.typst_block_cache),
+                            scroll_handle,
+                        };
+                        render_preview_pane(
+                            content,
+                            &image_ctx,
+                            self.t(&LocalizedMessage::new(keys::PREVIEW_TITLE)),
+                            self.t(&LocalizedMessage::new(keys::PREVIEW_COMPILING)),
+                            self.t(&LocalizedMessage::new(keys::PREVIEW_EMPTY)),
+                            self.t(&LocalizedMessage::new(keys::PREVIEW_UNSUPPORTED)),
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    None => div().size_full().into_any_element(),
+                };
+
+                div()
+                    .id(ElementId::Name(format!("pane-leaf-{}", pane_id.0).into()))
+                    .size_full()
+                    .relative()
+                    .v_flex()
+                    .overflow_hidden()
+                    .bg(cx.theme().background)
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if this.pane_tree.focused() != Some(pane_id) {
+                                this.pane_tree.focus(pane_id);
+                                this.refresh_preview_for_active(cx);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(self.render_pane_tab_bar(pane_id, tabs, active.as_ref(), is_focused, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .relative()
+                            .overflow_hidden()
+                            .child(body)
+                            .children(has_drag.then(|| Self::render_pane_drop_zones(pane_id, cx))),
+                    )
+                    .children(
+                        (is_focused && self.file_find_open).then(|| self.render_file_find_bar(cx)),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     fn render_file_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2984,9 +3552,11 @@ impl FolioShell {
                     self.config.editor.soft_wrap,
                     cx.listener(|this, checked: &bool, window, cx| {
                         this.config.editor.soft_wrap = *checked;
-                        this.editor.update(cx, |state, cx| {
-                            state.set_soft_wrap(*checked, window, cx);
-                        });
+                        for pe in this.pane_editors.values() {
+                            pe.editor.update(cx, |state, cx| {
+                                state.set_soft_wrap(*checked, window, cx);
+                            });
+                        }
                         this.persist_config();
                         cx.notify();
                     }),
@@ -3006,8 +3576,38 @@ impl FolioShell {
                 .into_any_element(),
             SettingsCategory::Preview => {
                 let debounce_label = format!("{} ms", self.config.preview.debounce_ms);
+                let mode_label = match self.config.preview.mode {
+                    PreviewModePreference::FollowFocus => self.t(&LocalizedMessage::new(
+                        keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
+                    )),
+                    PreviewModePreference::IndependentTabs => self.t(&LocalizedMessage::new(
+                        keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
+                    )),
+                };
                 div()
                     .v_flex()
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_MODE)),
+                        Button::new("settings-preview-mode")
+                            .outline()
+                            .xsmall()
+                            .label(mode_label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.config.preview.mode = match this.config.preview.mode {
+                                    PreviewModePreference::FollowFocus => {
+                                        PreviewModePreference::IndependentTabs
+                                    }
+                                    PreviewModePreference::IndependentTabs => {
+                                        this.pane_tree.remove_preview_tabs();
+                                        this.sync_pane_editors(window, cx);
+                                        PreviewModePreference::FollowFocus
+                                    }
+                                };
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
                     .child(render_toggle_row(
                         "settings-preview-default",
                         self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
@@ -3485,7 +4085,7 @@ impl FolioShell {
             return self.render_empty_canvas(cx).into_any_element();
         }
 
-        if self.active_doc.is_none() {
+        let Some(root) = self.pane_tree.root() else {
             let title = self.t(&LocalizedMessage::new(keys::EDITOR_NO_FILE_OPEN));
             let hint = self.t(&LocalizedMessage::new(keys::EDITOR_SELECT_FILE_HINT));
             return div()
@@ -3509,31 +4109,17 @@ impl FolioShell {
                         .child(hint),
                 )
                 .into_any_element();
-        }
+        };
 
-        let editor_pane = div()
-            .size_full()
-            .relative()
-            .v_flex()
-            .overflow_hidden()
-            .bg(cx.theme().background)
-            .child(self.render_tab_bar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(Editor::new(&self.editor).bordered(false).h(relative(1.0))),
-            )
-            .children(self.file_find_open.then(|| self.render_file_find_bar(cx)));
+        let editor_pane = self.render_pane_node(root, cx);
 
-        if self.preview_open {
+        if self.config.preview.mode == PreviewModePreference::FollowFocus && self.preview_open {
             let workspace_root = self.workspace.as_ref().map(|ws| ws.root().to_path_buf());
+            let active_doc = self.active_doc();
             let doc_dir = self
                 .workspace
                 .as_ref()
-                .zip(self.active_doc.as_ref())
+                .zip(active_doc.as_ref())
                 .and_then(|(ws, id)| ws.buffer(id))
                 .and_then(|buf| buf.path().parent().map(Path::to_path_buf))
                 .and_then(|rel| workspace_root.as_ref().map(|root| root.join(rel)));
@@ -3563,7 +4149,7 @@ impl FolioShell {
                 )
                 .into_any_element()
         } else {
-            editor_pane.into_any_element()
+            editor_pane
         }
     }
 
@@ -3785,12 +4371,14 @@ impl FolioShell {
         self.settings_open = false;
         self.selected_commit = None;
         self.active_diff = None;
-        self.syncing_editor = true;
-        self.editor.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            state.set_highlighter("toml", cx);
-        });
-        self.syncing_editor = false;
+        if let Some(editor) = self.focused_editor().cloned() {
+            self.syncing_editor = true;
+            editor.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.set_highlighter("toml", cx);
+            });
+            self.syncing_editor = false;
+        }
         cx.notify();
     }
 
@@ -4023,7 +4611,7 @@ impl FolioShell {
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state_label = if let Some(err) = &self.status_error {
             SharedString::from(err.clone())
-        } else if self.active_doc.is_some() {
+        } else if self.active_doc().is_some() {
             let key = if self.active_is_dirty() {
                 keys::EDITOR_UNSAVED
             } else {
@@ -4172,10 +4760,11 @@ impl Render for FolioShell {
             .branch_switcher_open
             .then(|| self.render_branch_switcher(cx).into_any_element());
         let diagnostics_panel = self.diagnostics_open.then(|| {
+            let active_doc = self.active_doc();
             let source_text = self
                 .workspace
                 .as_ref()
-                .zip(self.active_doc.as_ref())
+                .zip(active_doc.as_ref())
                 .and_then(|(ws, id)| ws.buffer(id))
                 .map(folio_workspace::DocumentBuffer::text)
                 .unwrap_or_default();
