@@ -117,6 +117,10 @@ pub struct PreviewConfig {
     pub fetch_remote_images: bool,
     /// Strip Pandoc image attribute blocks (`{width=65%}`) in the preview.
     pub strip_pandoc_image_attrs: bool,
+    /// Optional font family used in the live preview renderer (`None` = theme default).
+    pub font_family: Option<String>,
+    /// Base font size in logical pixels for the live Markdown preview.
+    pub font_size_px: u16,
 }
 
 impl Default for PreviewConfig {
@@ -131,6 +135,8 @@ impl Default for PreviewConfig {
             render_html_blocks: true,
             fetch_remote_images: true,
             strip_pandoc_image_attrs: true,
+            font_family: None,
+            font_size_px: 15,
         }
     }
 }
@@ -331,6 +337,10 @@ pub struct PdfProjectConfig {
     pub show_page_numbers: bool,
     /// Insert automatic table of contents.
     pub include_toc: bool,
+    /// Optional Typst font family override (`None` = Typst default).
+    pub font_family: Option<String>,
+    /// Base font size in tenths of a point (e.g., `105` = `10.5pt`).
+    pub font_size_tenths: u16,
 }
 
 impl Default for PdfProjectConfig {
@@ -343,6 +353,8 @@ impl Default for PdfProjectConfig {
             page_break_between_files: true,
             show_page_numbers: true,
             include_toc: false,
+            font_family: None,
+            font_size_tenths: 105,
         }
     }
 }

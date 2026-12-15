@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 folio-core.workspace = true
 folio-i18n.workspace = true
+fontdb = "0.23"
 typst.workspace = true
 typst-assets.workspace = true
 typst-layout.workspace = true

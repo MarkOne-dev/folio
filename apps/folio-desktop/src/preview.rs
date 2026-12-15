@@ -444,6 +444,10 @@ pub struct PreviewImageContext {
     pub typst_blocks: Arc<HashMap<String, TypstBlockRender>>,
     /// Shared scroll handle used for bidirectional scroll sync with the editor.
     pub scroll_handle: ScrollHandle,
+    /// Optional font family override for live Markdown preview.
+    pub font_family: Option<String>,
+    /// Base font size in logical pixels for live Markdown preview.
+    pub font_size_px: u16,
 }
 
 /// Renders the preview pane header and body using semantic theme tokens.
@@ -472,6 +476,12 @@ pub fn render_preview_pane(
                 .overflow_y_scroll()
                 .px_6()
                 .py_5();
+            if let Some(family) = image_ctx.font_family.as_deref().filter(|s| !s.is_empty()) {
+                stack = stack.font_family(SharedString::from(family.to_owned()));
+            }
+            if image_ctx.font_size_px > 0 {
+                stack = stack.text_size(px(f32::from(image_ctx.font_size_px)));
+            }
 
             for (index, segment) in segments.iter().enumerate() {
                 match segment {

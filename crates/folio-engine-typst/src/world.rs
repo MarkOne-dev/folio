@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use folio_core::{CoreError, DocumentSnapshot, WorkspaceFileResolver};
 use typst::diag::{FileError, FileResult};
@@ -13,6 +13,7 @@ use typst::{Library, LibraryExt, World};
 struct SharedFonts {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
+    families: Vec<String>,
 }
 
 fn shared_fonts() -> &'static SharedFonts {
@@ -20,18 +21,61 @@ fn shared_fonts() -> &'static SharedFonts {
     FONTS.get_or_init(|| {
         let mut book = FontBook::new();
         let mut fonts = Vec::new();
+        let mut family_names = BTreeSet::new();
+
         for data in typst_assets::fonts() {
             let bytes = Bytes::new(data);
             for font in Font::iter(bytes) {
-                book.push(font.info().clone());
+                let info = font.info().clone();
+                family_names.insert(info.family.clone());
+                book.push(info);
                 fonts.push(font);
             }
         }
+
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        let mut loaded_files: HashMap<PathBuf, Arc<Vec<u8>>> = HashMap::new();
+        for face in db.faces() {
+            let bytes_opt = match &face.source {
+                fontdb::Source::Binary(shared) => {
+                    Some(Bytes::new(shared.as_ref().as_ref().to_vec()))
+                }
+                fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+                    let data = if let Some(cached) = loaded_files.get(path) {
+                        Arc::clone(cached)
+                    } else if let Ok(raw) = std::fs::read(path) {
+                        let arc = Arc::new(raw);
+                        loaded_files.insert(path.clone(), Arc::clone(&arc));
+                        arc
+                    } else {
+                        continue;
+                    };
+                    Some(Bytes::new(data.as_ref().clone()))
+                }
+            };
+            if let Some(bytes) = bytes_opt
+                && let Some(font) = Font::new(bytes, face.index)
+            {
+                let info = font.info().clone();
+                family_names.insert(info.family.clone());
+                book.push(info);
+                fonts.push(font);
+            }
+        }
+
         SharedFonts {
             book: LazyHash::new(book),
             fonts,
+            families: family_names.into_iter().collect(),
         }
     })
+}
+
+/// Returns all unique font family names available to Typst (embedded + system fonts).
+#[must_use]
+pub fn available_font_families() -> &'static [String] {
+    &shared_fonts().families
 }
 
 fn shared_library() -> &'static LazyHash<Library> {

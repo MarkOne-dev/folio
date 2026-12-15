@@ -74,6 +74,12 @@ pub struct PdfStudioLabels {
     pub orientation_label: SharedString,
     /// Margins label.
     pub margins_label: SharedString,
+    /// Font family label.
+    pub font_family_label: SharedString,
+    /// Font size label.
+    pub font_size_label: SharedString,
+    /// Active font display name.
+    pub font_family_value: SharedString,
     /// Page break between files label.
     pub page_break_label: SharedString,
     /// Page numbers label.
@@ -136,6 +142,8 @@ pub fn render_pdf_studio<V: 'static>(
     on_cycle_paper: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cycle_orientation: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cycle_margin: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_open_font_picker: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_cycle_font_size: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_zoom_out: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_zoom_in: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_toggle_page_break: impl Fn(&bool, &mut Window, &mut App) + 'static,
@@ -254,6 +262,7 @@ pub fn render_pdf_studio<V: 'static>(
         MarginPreset::Narrow => "1.4 cm",
         MarginPreset::Wide => "3.0 cm",
     };
+    let font_size_value = format!("{:.1} pt", f32::from(state.config.font_size_tenths) / 10.0);
 
     let left_panel = div()
         .w(px(310.0))
@@ -332,22 +341,36 @@ pub fn render_pdf_studio<V: 'static>(
                         .child(layout_choice_row(
                             "pdf-paper",
                             labels.paper_label.clone(),
-                            paper_value,
+                            paper_value.into(),
                             on_cycle_paper,
                             cx,
                         ))
                         .child(layout_choice_row(
                             "pdf-orientation",
                             labels.orientation_label.clone(),
-                            orientation_value,
+                            orientation_value.into(),
                             on_cycle_orientation,
                             cx,
                         ))
                         .child(layout_choice_row(
                             "pdf-margin",
                             labels.margins_label.clone(),
-                            margin_value,
+                            margin_value.into(),
                             on_cycle_margin,
+                            cx,
+                        ))
+                        .child(layout_choice_row(
+                            "pdf-font-family",
+                            labels.font_family_label.clone(),
+                            labels.font_family_value.clone(),
+                            on_open_font_picker,
+                            cx,
+                        ))
+                        .child(layout_choice_row(
+                            "pdf-font-size",
+                            labels.font_size_label.clone(),
+                            font_size_value.into(),
+                            on_cycle_font_size,
                             cx,
                         ))
                         .child(layout_toggle_row(
@@ -552,7 +575,7 @@ pub fn render_pdf_studio<V: 'static>(
 fn layout_choice_row<V: 'static>(
     id: &'static str,
     label: SharedString,
-    value: &'static str,
+    value: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &Context<V>,
 ) -> impl IntoElement {
@@ -572,6 +595,7 @@ fn layout_choice_row<V: 'static>(
             Button::new(id)
                 .outline()
                 .xsmall()
+                .max_w(px(150.0))
                 .label(value)
                 .on_click(on_click),
         )

@@ -345,6 +345,19 @@ pub mod keys {
     pub const PDF_PAGE_COUNTER: MessageKey = MessageKey::from_static("pdf.page_counter");
     /// Status message after successful PDF export (`path`).
     pub const PDF_EXPORT_SUCCESS: MessageKey = MessageKey::from_static("pdf.export_success");
+    /// Option label: font family.
+    pub const PDF_OPTION_FONT_FAMILY: MessageKey =
+        MessageKey::from_static("pdf.option.font_family");
+    /// Option label: font size.
+    pub const PDF_OPTION_FONT_SIZE: MessageKey = MessageKey::from_static("pdf.option.font_size");
+    /// Setting label: live preview font family.
+    pub const SETTINGS_PREVIEW_FONT_FAMILY: MessageKey =
+        MessageKey::from_static("settings.preview.font_family");
+    /// Setting label: live preview font size.
+    pub const SETTINGS_PREVIEW_FONT_SIZE: MessageKey =
+        MessageKey::from_static("settings.preview.font_size");
+    /// Font option label for using the default font.
+    pub const FONT_DEFAULT_OPTION: MessageKey = MessageKey::from_static("font.default_option");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -596,6 +609,11 @@ pub fn english() -> InMemoryCatalog {
         )
         .with_message(keys::PDF_PAGE_COUNTER, "Page {current} of {total}")
         .with_message(keys::PDF_EXPORT_SUCCESS, "Exported PDF to {path}")
+        .with_message(keys::PDF_OPTION_FONT_FAMILY, "Font family")
+        .with_message(keys::PDF_OPTION_FONT_SIZE, "Font size")
+        .with_message(keys::SETTINGS_PREVIEW_FONT_FAMILY, "Renderer font family")
+        .with_message(keys::SETTINGS_PREVIEW_FONT_SIZE, "Renderer font size")
+        .with_message(keys::FONT_DEFAULT_OPTION, "Default")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -883,4 +901,12 @@ pub fn spanish() -> InMemoryCatalog {
         )
         .with_message(keys::PDF_PAGE_COUNTER, "Página {current} de {total}")
         .with_message(keys::PDF_EXPORT_SUCCESS, "PDF exportado en {path}")
+        .with_message(keys::PDF_OPTION_FONT_FAMILY, "Fuente")
+        .with_message(keys::PDF_OPTION_FONT_SIZE, "Tamaño de letra")
+        .with_message(
+            keys::SETTINGS_PREVIEW_FONT_FAMILY,
+            "Fuente del renderizador",
+        )
+        .with_message(keys::SETTINGS_PREVIEW_FONT_SIZE, "Tamaño del renderizador")
+        .with_message(keys::FONT_DEFAULT_OPTION, "Por defecto")
 }
