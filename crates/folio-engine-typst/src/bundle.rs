@@ -139,6 +139,14 @@ pub struct CompiledPdfBundle {
 /// Composes an ordered list of Markdown and Typst files into a single Typst document.
 #[must_use]
 pub fn compose_bundle_typst(files: &[BundleInputFile], config: &PdfBundleConfig) -> String {
+    compose_bundle_typst_with_resolver(files, config, None)
+}
+
+fn compose_bundle_typst_with_resolver(
+    files: &[BundleInputFile],
+    config: &PdfBundleConfig,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> String {
     let mut out = String::new();
     let flipped = config.orientation == PageOrientation::Landscape;
     let numbering = if config.show_page_numbers {
@@ -172,7 +180,11 @@ pub fn compose_bundle_typst(files: &[BundleInputFile], config: &PdfBundleConfig)
         }
         let doc_dir = file.relative_path.parent();
         if file.is_markdown {
-            out.push_str(&markdown_to_typst(&file.content, doc_dir));
+            out.push_str(&markdown_to_typst_with_resolver(
+                &file.content,
+                doc_dir,
+                resolver,
+            ));
         } else {
             out.push_str(&file.content);
         }
@@ -195,7 +207,7 @@ pub fn compile_bundle_preview(
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<CompiledPdfBundle, CoreError> {
-    let typst_source = compose_bundle_typst(files, config);
+    let typst_source = compose_bundle_typst_with_resolver(files, config, Some(resolver));
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),
@@ -223,7 +235,7 @@ pub fn export_bundle_pdf(
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<Vec<u8>, CoreError> {
-    let typst_source = compose_bundle_typst(files, config);
+    let typst_source = compose_bundle_typst_with_resolver(files, config, Some(resolver));
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),
@@ -235,13 +247,33 @@ pub fn export_bundle_pdf(
 }
 
 /// Converts a Markdown (or Markdown + ```` ```{=typst} ```` hybrid) document into Typst markup.
-#[expect(clippy::too_many_lines)]
 #[must_use]
 pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
+    markdown_to_typst_with_resolver(markdown, doc_dir, None)
+}
+
+#[expect(clippy::too_many_lines)]
+fn markdown_to_typst_with_resolver(
+    markdown: &str,
+    doc_dir: Option<&Path>,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> String {
     let lines: Vec<&str> = markdown.lines().collect();
     let mut out = String::with_capacity(markdown.len() + 128);
     let mut idx = 0;
     let mut center_depth = 0usize;
+
+    // Strip leading YAML frontmatter block if present.
+    if lines.first().is_some_and(|l| l.trim() == "---") {
+        let mut end = 1;
+        while end < lines.len() {
+            if matches!(lines[end].trim(), "---" | "...") {
+                idx = end + 1;
+                break;
+            }
+            end += 1;
+        }
+    }
 
     while idx < lines.len() {
         let line = lines[idx];
@@ -305,22 +337,25 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
             continue;
         }
 
-        // Standalone <br> or <img ...>.
+        // Pandoc fenced divs (::: ... or :::).
+        if trimmed.starts_with(":::") {
+            idx += 1;
+            continue;
+        }
+
+        // Standalone <br>, <hr>, or <img ...>.
         if trimmed.eq_ignore_ascii_case("<br>") || trimmed.eq_ignore_ascii_case("<br/>") {
             out.push_str("#v(0.6em)\n");
             idx += 1;
             continue;
         }
+        if trimmed.eq_ignore_ascii_case("<hr>") || trimmed.eq_ignore_ascii_case("<hr/>") {
+            out.push_str("#line(length: 100%, stroke: 0.5pt + luma(180))\n");
+            idx += 1;
+            continue;
+        }
         if let Some((src, width)) = parse_html_img_line(trimmed) {
-            let resolved = resolve_asset_rel_path(&src, doc_dir);
-            match width {
-                Some(w) => {
-                    let _ = writeln!(out, "#image(\"{resolved}\", width: {w})");
-                }
-                None => {
-                    let _ = writeln!(out, "#image(\"{resolved}\")");
-                }
-            }
+            emit_typst_image(&mut out, &src, width.as_deref(), doc_dir, resolver);
             idx += 1;
             continue;
         }
@@ -400,15 +435,7 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
 
         // Standalone Markdown image ![alt](src){width=65%}.
         if let Some((src, width)) = parse_markdown_image_line(trimmed) {
-            let resolved = resolve_asset_rel_path(&src, doc_dir);
-            match width {
-                Some(w) => {
-                    let _ = writeln!(out, "#image(\"{resolved}\", width: {w})");
-                }
-                None => {
-                    let _ = writeln!(out, "#image(\"{resolved}\")");
-                }
-            }
+            emit_typst_image(&mut out, &src, width.as_deref(), doc_dir, resolver);
             idx += 1;
             continue;
         }
@@ -568,14 +595,61 @@ fn normalize_typst_length(raw: &str) -> String {
     }
 }
 
-fn resolve_asset_rel_path(src: &str, doc_dir: Option<&Path>) -> String {
+fn emit_typst_image(
+    out: &mut String,
+    src: &str,
+    width: Option<&str>,
+    doc_dir: Option<&Path>,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) {
     if src.starts_with("http://") || src.starts_with("https://") {
-        return src.to_owned();
+        let escaped = format_inline_typst(src);
+        let _ = writeln!(out, "#emph[({escaped})]");
+        return;
     }
-    let base = doc_dir.unwrap_or_else(|| Path::new(""));
-    let joined = base.join(src);
+
+    if let Some(path) = resolve_image_path(src, doc_dir, resolver) {
+        let safe = path.replace('\\', "\\\\").replace('"', "\\\"");
+        match width {
+            Some(w) => {
+                let _ = writeln!(out, "#image(\"{safe}\", width: {w})");
+            }
+            None => {
+                let _ = writeln!(out, "#image(\"{safe}\")");
+            }
+        }
+    } else {
+        let escaped = format_inline_typst(src);
+        let _ = writeln!(out, "#emph[Missing image: {escaped}]");
+    }
+}
+
+fn resolve_image_path(
+    src: &str,
+    doc_dir: Option<&Path>,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = doc_dir {
+        candidates.push(normalize_rel_path(&dir.join(src)));
+    }
+    candidates.push(normalize_rel_path(Path::new(src)));
+    let trimmed = src.trim_start_matches("./").trim_start_matches("../");
+    if trimmed != src {
+        candidates.push(normalize_rel_path(Path::new(trimmed)));
+    }
+
+    match resolver {
+        Some(res) => candidates
+            .into_iter()
+            .find(|cand| !cand.is_empty() && res.exists(Path::new(cand))),
+        None => candidates.into_iter().next(),
+    }
+}
+
+fn normalize_rel_path(path: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
-    for comp in joined.components() {
+    for comp in path.components() {
         match comp {
             Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
             Component::ParentDir => {
@@ -584,11 +658,7 @@ fn resolve_asset_rel_path(src: &str, doc_dir: Option<&Path>) -> String {
             Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
         }
     }
-    if parts.is_empty() {
-        src.to_owned()
-    } else {
-        parts.join("/")
-    }
+    parts.join("/")
 }
 
 fn format_inline_typst(input: &str) -> String {
@@ -614,7 +684,9 @@ fn format_inline_typst(input: &str) -> String {
             && let Some(end) = input[i + 2..].find("**")
         {
             let inner = &input[i + 2..i + 2 + end];
-            let _ = write!(out, "#strong[{}]", format_inline_typst(inner));
+            if !inner.trim().is_empty() {
+                let _ = write!(out, "#strong[{}]", format_inline_typst(inner));
+            }
             i += end + 4;
             continue;
         }
@@ -624,7 +696,9 @@ fn format_inline_typst(input: &str) -> String {
             && let Some(end) = input[i + 1..].find('*')
         {
             let inner = &input[i + 1..i + 1 + end];
-            let _ = write!(out, "#emph[{}]", format_inline_typst(inner));
+            if !inner.trim().is_empty() {
+                let _ = write!(out, "#emph[{}]", format_inline_typst(inner));
+            }
             i += end + 2;
             continue;
         }
@@ -745,5 +819,45 @@ mod tests {
         };
         assert_eq!(bundle.diagnostics, []);
         assert_eq!(bundle.compiled.pages().len(), 1);
+    }
+
+    #[test]
+    fn resolves_workspace_root_assets_and_handles_missing_or_remote_images() {
+        struct MockAssets;
+        impl WorkspaceFileResolver for MockAssets {
+            fn exists(&self, path: &Path) -> bool {
+                path == Path::new("assets/Chapter-2/persona.png")
+            }
+            fn read_bytes(&self, _path: &Path) -> Result<Vec<u8>, CoreError> {
+                Err(CoreError::Io(std::io::Error::from(
+                    std::io::ErrorKind::NotFound,
+                )))
+            }
+        }
+
+        let files = vec![BundleInputFile {
+            relative_path: PathBuf::from("typst/9-target-segments.md"),
+            content: "\
+---
+title: Target Segments
+---
+
+![Persona](assets/Chapter-2/persona.png){width=65%}
+![Badge](https://img.shields.io/badge/test-ok-green)
+![Missing](assets/nope.png)
+"
+            .to_owned(),
+            is_markdown: true,
+        }];
+        let typst = compose_bundle_typst_with_resolver(
+            &files,
+            &PdfBundleConfig::default(),
+            Some(&MockAssets),
+        );
+        assert!(!typst.contains("title: Target Segments"));
+        assert!(typst.contains("#image(\"assets/Chapter-2/persona.png\", width: 65%)"));
+        assert!(!typst.contains("#image(\"typst/assets/"));
+        assert!(!typst.contains("#image(\"https://"));
+        assert!(typst.contains("Missing image:"));
     }
 }
