@@ -3648,24 +3648,42 @@ impl FolioShell {
             )
     }
 
-    fn render_app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let items: &[(PaletteCommand, &str)] = &[
-            (PaletteCommand::OpenFolder, "app-menu:open-folder"),
-            (PaletteCommand::OpenSettings, "app-menu:settings"),
-            (PaletteCommand::ToggleTheme, "app-menu:theme"),
-            (PaletteCommand::SwitchLocale, "app-menu:locale"),
-            (PaletteCommand::ToggleSidebar, "app-menu:explorer"),
-            (PaletteCommand::TogglePreview, "app-menu:preview"),
-            (PaletteCommand::ToggleDiagnostics, "app-menu:diagnostics"),
-            (PaletteCommand::ToggleGitView, "app-menu:git"),
-        ];
+    fn open_global_settings_file(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.app_menu_open = false;
+        let Ok(path) = FolioConfig::default_path() else {
+            return;
+        };
+        if !path.exists() {
+            let _ = self.config.save_global();
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        self.settings_open = false;
+        self.selected_commit = None;
+        self.active_diff = None;
+        self.syncing_editor = true;
+        self.editor.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_highlighter("toml", cx);
+        });
+        self.syncing_editor = false;
+        cx.notify();
+    }
 
+    #[expect(clippy::too_many_lines)]
+    fn render_app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut menu = div()
             .id("app-menu-surface")
             .absolute()
             .top(px(36.0))
             .left(px(8.0))
-            .w(px(240.0))
+            .w(px(268.0))
             .v_flex()
             .gap_0p5()
             .p_1p5()
@@ -3678,14 +3696,21 @@ impl FolioShell {
                 cx.stop_propagation();
             });
 
-        for &(cmd, elem_id) in items {
-            let label = self.t(&LocalizedMessage::new(cmd.label_key()));
-            menu = menu.child(
+        let add_cmd_item = |menu: gpui_kit::Stateful<gpui_kit::Div>,
+                            cmd: PaletteCommand,
+                            elem_id: &'static str,
+                            shortcut: &'static str,
+                            this: &Self,
+                            cx: &mut Context<Self>| {
+            let label = this.t(&LocalizedMessage::new(cmd.label_key()));
+            menu.child(
                 div()
                     .id(ElementId::Name(elem_id.into()))
                     .w_full()
                     .h_flex()
                     .items_center()
+                    .justify_between()
+                    .gap_4()
                     .px_2p5()
                     .py_1p5()
                     .rounded(cx.theme().radius)
@@ -3694,12 +3719,158 @@ impl FolioShell {
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().secondary))
                     .child(label)
+                    .children((!shortcut.is_empty()).then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(shortcut)
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.app_menu_open = false;
                         this.execute_command(cmd, window, cx);
                     })),
-            );
-        }
+            )
+        };
+        let divider = |cx: &App| div().w_full().h(px(1.0)).my_1().bg(cx.theme().border);
+
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::OpenFolder,
+            "app-menu:open-folder",
+            "Ctrl-O",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::OpenSettings,
+            "app-menu:settings",
+            "Ctrl-,",
+            self,
+            cx,
+        );
+        let open_file_label = self.t(&LocalizedMessage::new(keys::MENU_OPEN_SETTINGS_FILE));
+        menu = menu.child(
+            div()
+                .id("app-menu:settings-file")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .child(open_file_label)
+                .on_click(cx.listener(Self::open_global_settings_file)),
+        );
+
+        menu = menu.child(divider(cx));
+
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::ToggleTheme,
+            "app-menu:theme",
+            "",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::SwitchLocale,
+            "app-menu:locale",
+            "",
+            self,
+            cx,
+        );
+
+        menu = menu.child(divider(cx));
+
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::ToggleSidebar,
+            "app-menu:explorer",
+            "Ctrl-B",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::TogglePreview,
+            "app-menu:preview",
+            "",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::ToggleDiagnostics,
+            "app-menu:diagnostics",
+            "",
+            self,
+            cx,
+        );
+        let term_label = self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE));
+        menu = menu.child(
+            div()
+                .id("app-menu:terminal")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .child(term_label)
+                .on_click(cx.listener(|this, ev, window, cx| {
+                    this.app_menu_open = false;
+                    this.toggle_terminal(ev, window, cx);
+                })),
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::ToggleGitView,
+            "app-menu:git",
+            "",
+            self,
+            cx,
+        );
+
+        menu = menu.child(divider(cx));
+
+        let quit_label = self.t(&LocalizedMessage::new(keys::MENU_QUIT));
+        menu = menu.child(
+            div()
+                .id("app-menu:quit")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .child(quit_label)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Ctrl-Q"),
+                )
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.quit();
+                })),
+        );
 
         div()
             .id("app-menu-backdrop")
