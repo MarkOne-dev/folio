@@ -138,14 +138,24 @@ pub struct CompiledPdfBundle {
     pub typst_source: String,
 }
 
+/// Ordered item inside a multi-file PDF bundle.
+#[derive(Debug, Clone)]
+pub enum BundleItem {
+    /// Source Markdown or Typst file.
+    File(BundleInputFile),
+    /// Auto-generated table of contents (`#outline(indent: auto)`).
+    TableOfContents,
+}
+
 /// Composes an ordered list of Markdown and Typst files into a single Typst document.
 #[must_use]
 pub fn compose_bundle_typst(files: &[BundleInputFile], config: &PdfBundleConfig) -> String {
-    compose_bundle_typst_with_resolver(files, config, None)
+    let items: Vec<BundleItem> = files.iter().cloned().map(BundleItem::File).collect();
+    compose_bundle_items_with_resolver(&items, config, None)
 }
 
-fn compose_bundle_typst_with_resolver(
-    files: &[BundleInputFile],
+fn compose_bundle_items_with_resolver(
+    items: &[BundleItem],
     config: &PdfBundleConfig,
     resolver: Option<&dyn WorkspaceFileResolver>,
 ) -> String {
@@ -172,23 +182,33 @@ fn compose_bundle_typst_with_resolver(
     }
     out.push_str("#set heading(numbering: none)\n\n");
 
-    if config.include_toc {
+    let has_explicit_toc = items
+        .iter()
+        .any(|item| matches!(item, BundleItem::TableOfContents));
+    if config.include_toc && !has_explicit_toc {
         out.push_str("#outline(indent: auto)\n#pagebreak(weak: true)\n\n");
     }
 
-    for (idx, file) in files.iter().enumerate() {
+    for (idx, item) in items.iter().enumerate() {
         if idx > 0 && config.page_break_between_files {
             out.push_str("\n#pagebreak(weak: true)\n\n");
         }
-        let doc_dir = file.relative_path.parent();
-        if file.is_markdown {
-            out.push_str(&markdown_to_typst_with_resolver(
-                &file.content,
-                doc_dir,
-                resolver,
-            ));
-        } else {
-            out.push_str(&file.content);
+        match item {
+            BundleItem::TableOfContents => {
+                out.push_str("#outline(indent: auto)\n");
+            }
+            BundleItem::File(file) => {
+                let doc_dir = file.relative_path.parent();
+                if file.is_markdown {
+                    out.push_str(&markdown_to_typst_with_resolver(
+                        &file.content,
+                        doc_dir,
+                        resolver,
+                    ));
+                } else {
+                    out.push_str(&file.content);
+                }
+            }
         }
         if !out.ends_with('\n') {
             out.push('\n');
@@ -239,7 +259,21 @@ pub fn compile_bundle_document(
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<CompiledPdfDocument, CoreError> {
-    let typst_source = compose_bundle_typst_with_resolver(files, config, Some(resolver));
+    let items: Vec<BundleItem> = files.iter().cloned().map(BundleItem::File).collect();
+    compile_bundle_items(&items, config, resolver)
+}
+
+/// Compiles an ordered list of [`BundleItem`]s (files and optional TOC) into a lazy [`CompiledPdfDocument`].
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if Typst world setup fails.
+pub fn compile_bundle_items(
+    items: &[BundleItem],
+    config: &PdfBundleConfig,
+    resolver: &dyn WorkspaceFileResolver,
+) -> Result<CompiledPdfDocument, CoreError> {
+    let typst_source = compose_bundle_items_with_resolver(items, config, Some(resolver));
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),
@@ -283,7 +317,8 @@ pub fn compile_bundle_preview(
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<CompiledPdfBundle, CoreError> {
-    let typst_source = compose_bundle_typst_with_resolver(files, config, Some(resolver));
+    let items: Vec<BundleItem> = files.iter().cloned().map(BundleItem::File).collect();
+    let typst_source = compose_bundle_items_with_resolver(&items, config, Some(resolver));
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),
@@ -311,7 +346,22 @@ pub fn export_bundle_pdf(
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<Vec<u8>, CoreError> {
-    let typst_source = compose_bundle_typst_with_resolver(files, config, Some(resolver));
+    let items: Vec<BundleItem> = files.iter().cloned().map(BundleItem::File).collect();
+    export_bundle_items_pdf(engine, &items, config, resolver)
+}
+
+/// Exports an ordered list of [`BundleItem`]s directly to PDF bytes.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if Typst compilation or PDF generation fails.
+pub fn export_bundle_items_pdf(
+    engine: &TypstEngine,
+    items: &[BundleItem],
+    config: &PdfBundleConfig,
+    resolver: &dyn WorkspaceFileResolver,
+) -> Result<Vec<u8>, CoreError> {
+    let typst_source = compose_bundle_items_with_resolver(items, config, Some(resolver));
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),
@@ -384,6 +434,13 @@ fn markdown_to_typst_with_resolver(
                 }
                 out.push_str("```\n");
             }
+            continue;
+        }
+
+        // Inline Table of Contents marker ([[TOC]] or <!-- toc -->).
+        if trimmed.eq_ignore_ascii_case("[[toc]]") || trimmed.eq_ignore_ascii_case("<!-- toc -->") {
+            out.push_str("#outline(indent: auto)\n");
+            idx += 1;
             continue;
         }
 
@@ -1030,7 +1087,7 @@ mod tests {
             }
         }
 
-        let files = vec![BundleInputFile {
+        let files = [BundleInputFile {
             relative_path: PathBuf::from("cover.md"),
             content: "| Datos del Proyecto | |\n| :--- | :--- |\n| A | B |\n".to_owned(),
             is_markdown: true,
@@ -1061,7 +1118,7 @@ mod tests {
             }
         }
 
-        let files = vec![BundleInputFile {
+        let files = [BundleInputFile {
             relative_path: PathBuf::from("typst/9-target-segments.md"),
             content: "\
 ---
@@ -1075,8 +1132,8 @@ title: Target Segments
             .to_owned(),
             is_markdown: true,
         }];
-        let typst = compose_bundle_typst_with_resolver(
-            &files,
+        let typst = compose_bundle_items_with_resolver(
+            &[BundleItem::File(files[0].clone())],
             &PdfBundleConfig::default(),
             Some(&MockAssets),
         );
@@ -1116,5 +1173,32 @@ title: Target Segments
         assert!(typst.contains(
             "#align(center)[#image(\"assets/Chapter-2/Entrevista_Abigail.png\", width: 250pt)"
         ));
+    }
+
+    #[test]
+    fn places_toc_at_explicit_bundle_position_and_handles_toc_marker() {
+        let items = vec![
+            BundleItem::File(BundleInputFile {
+                relative_path: PathBuf::from("01-cover.md"),
+                content: "# Cover".to_owned(),
+                is_markdown: true,
+            }),
+            BundleItem::TableOfContents,
+            BundleItem::File(BundleInputFile {
+                relative_path: PathBuf::from("02-intro.md"),
+                content: "[[TOC]]\n\n# Intro".to_owned(),
+                is_markdown: true,
+            }),
+        ];
+        let cfg = PdfBundleConfig {
+            include_toc: true,
+            ..PdfBundleConfig::default()
+        };
+        let typst = compose_bundle_items_with_resolver(&items, &cfg, None);
+        let cover_pos = typst.find("= Cover").unwrap_or(usize::MAX);
+        let outline_pos = typst.find("#outline(indent: auto)").unwrap_or(0);
+        let intro_pos = typst.find("= Intro").unwrap_or(0);
+        assert!(cover_pos < outline_pos);
+        assert!(outline_pos < intro_pos);
     }
 }

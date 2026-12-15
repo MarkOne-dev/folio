@@ -31,15 +31,20 @@ pub enum PdfStudioTab {
     Layout,
 }
 
-/// A single workspace file entry in the PDF Studio build order.
+/// Reserved path sentinel representing the draggable Table of Contents entry.
+pub const PDF_TOC_SENTINEL: &str = "__folio_toc__";
+
+/// A single workspace file entry (or virtual Table of Contents) in the PDF Studio build order.
 #[derive(Debug, Clone)]
 pub struct PdfBundleEntry {
-    /// Workspace-relative file path.
+    /// Workspace-relative file path (or [`PDF_TOC_SENTINEL`] when `is_toc` is true).
     pub relative_path: PathBuf,
-    /// Whether this file is included in the compiled PDF.
+    /// Whether this item is included in the compiled PDF.
     pub included: bool,
     /// `true` for Markdown/hybrid documents, `false` for native Typst.
     pub is_markdown: bool,
+    /// `true` when this row represents the auto-generated Table of Contents (`#outline()`).
+    pub is_toc: bool,
 }
 
 /// Retained state for PDF Studio inside `FolioShell`.
@@ -216,17 +221,25 @@ pub fn render_pdf_studio<V: 'static>(
             let mut file_list = div().v_flex().gap_1().w_full();
             for (idx, entry) in state.entries.iter().enumerate() {
                 let (on_toggle, on_drop_row) = make_row_handlers(idx);
-                let rel = entry.relative_path.to_string_lossy().into_owned();
-                let file_name = entry
-                    .relative_path
-                    .file_name()
-                    .map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
-                let sub_dir = entry
-                    .relative_path
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .map(|p| p.to_string_lossy().into_owned());
-                let drag_label: SharedString = file_name.clone().into();
+                let (file_name, sub_dir, drag_label) = if entry.is_toc {
+                    (
+                        labels.toc_label.to_string(),
+                        Some("#outline()".to_owned()),
+                        labels.toc_label.clone(),
+                    )
+                } else {
+                    let rel = entry.relative_path.to_string_lossy().into_owned();
+                    let name = entry
+                        .relative_path
+                        .file_name()
+                        .map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
+                    let dir = entry
+                        .relative_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|p| p.to_string_lossy().into_owned());
+                    (name.clone(), dir, name.into())
+                };
 
                 file_list = file_list.child(
                     div()
@@ -276,6 +289,11 @@ pub fn render_pdf_studio<V: 'static>(
                                 .checked(entry.included)
                                 .on_click(on_toggle),
                         )
+                        .children(entry.is_toc.then(|| {
+                            Icon::new(LucideIcon::ListTree)
+                                .xsmall()
+                                .text_color(cx.theme().primary)
+                        }))
                         .child(
                             div()
                                 .v_flex()
