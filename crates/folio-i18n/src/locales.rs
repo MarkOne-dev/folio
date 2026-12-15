@@ -188,6 +188,18 @@ pub mod keys {
     pub const TERMINAL_EMPTY: MessageKey = MessageKey::from_static("terminal.empty");
     /// Status label while a command is executing.
     pub const TERMINAL_RUNNING: MessageKey = MessageKey::from_static("terminal.running");
+    /// Diagnostic warning when Typst directives appear raw inside a Markdown file.
+    pub const VALIDATOR_TYPST_IN_MARKDOWN: MessageKey =
+        MessageKey::from_static("validator.typst_in_markdown");
+    /// Diagnostic warning when Markdown syntax appears inside a Typst file.
+    pub const VALIDATOR_MARKDOWN_IN_TYPST: MessageKey =
+        MessageKey::from_static("validator.markdown_in_typst");
+    /// Diagnostic warning when a raw fence or centered HTML block is unclosed.
+    pub const VALIDATOR_UNCLOSED_BLOCK: MessageKey =
+        MessageKey::from_static("validator.unclosed_block");
+    /// Diagnostic warning when a path uses non-portable backslashes.
+    pub const VALIDATOR_NON_PORTABLE_PATH: MessageKey =
+        MessageKey::from_static("validator.non_portable_path");
     /// Placeholder inside the branch switcher search input.
     pub const GIT_BRANCH_PLACEHOLDER: MessageKey =
         MessageKey::from_static("git.branch.placeholder");
@@ -347,6 +359,22 @@ pub fn english() -> InMemoryCatalog {
             "Type a shell command below and press Enter.",
         )
         .with_message(keys::TERMINAL_RUNNING, "Running…")
+        .with_message(
+            keys::VALIDATOR_TYPST_IN_MARKDOWN,
+            "Raw Typst directive in Markdown; use .typ or wrap in ```{=typst}",
+        )
+        .with_message(
+            keys::VALIDATOR_MARKDOWN_IN_TYPST,
+            "Markdown syntax in .typ file; use native Typst syntax instead",
+        )
+        .with_message(
+            keys::VALIDATOR_UNCLOSED_BLOCK,
+            "Unclosed block '{block}'",
+        )
+        .with_message(
+            keys::VALIDATOR_NON_PORTABLE_PATH,
+            "Non-portable backslash in path '{path}'; use '/' instead",
+        )
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Switch or create branch…")
         .with_message(keys::GIT_BRANCH_CREATE, "Create branch '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No matching branches")
@@ -513,6 +541,22 @@ pub fn spanish() -> InMemoryCatalog {
             "Escribe un comando abajo y pulsa Enter.",
         )
         .with_message(keys::TERMINAL_RUNNING, "Ejecutando…")
+        .with_message(
+            keys::VALIDATOR_TYPST_IN_MARKDOWN,
+            "Directiva Typst suelta en Markdown; usa .typ o envuélvela en ```{=typst}",
+        )
+        .with_message(
+            keys::VALIDATOR_MARKDOWN_IN_TYPST,
+            "Sintaxis Markdown en archivo .typ; usa sintaxis nativa de Typst",
+        )
+        .with_message(
+            keys::VALIDATOR_UNCLOSED_BLOCK,
+            "Bloque '{block}' sin cerrar",
+        )
+        .with_message(
+            keys::VALIDATOR_NON_PORTABLE_PATH,
+            "Barra invertida no portable en '{path}'; usa '/'",
+        )
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Cambiar o crear rama…")
         .with_message(keys::GIT_BRANCH_CREATE, "Crear rama '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No hay ramas que coincidan")
