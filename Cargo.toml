@@ -19,7 +19,7 @@ folio-engine-typst = { path = "crates/folio-engine-typst" }
 folio-runtime = { path = "crates/folio-runtime" }
 folio-vcs = { path = "crates/folio-vcs" }
 dirs = "7"
-gpui-kit = "1.0.0"
+gpui-kit = { version = "1.0.0", features = ["tree-sitter-languages"] }
 notify = "8"
 ropey = "1"
 serde = { version = "1", features = ["derive"] }
