@@ -155,6 +155,50 @@ pub enum TypstBlockRender {
     Error(SharedString),
 }
 
+/// Strips Pandoc/Quarto attribute blocks (`{width=65%}`, `{#fig-1 .center}`)
+/// immediately following Markdown images (`![alt](path){...}`) for clean preview rendering.
+#[must_use]
+pub fn strip_pandoc_image_attrs(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut in_code_fence = false;
+
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_code_fence = !in_code_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_code_fence || !line.contains("![") {
+            out.push_str(line);
+            continue;
+        }
+
+        let mut rest = line;
+        while let Some(img_start) = rest.find("![") {
+            out.push_str(&rest[..img_start]);
+            rest = &rest[img_start..];
+            if let Some(mid) = rest.find("](")
+                && let Some(rel_close) = rest[mid + 2..].find(')')
+            {
+                let after_paren = mid + 2 + rel_close + 1;
+                out.push_str(&rest[..after_paren]);
+                rest = &rest[after_paren..];
+                if rest.starts_with('{')
+                    && let Some(attr_end) = rest.find('}')
+                {
+                    rest = &rest[attr_end + 1..];
+                }
+            } else {
+                out.push_str("![");
+                rest = &rest[2..];
+            }
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// Splits Markdown text into alternating Markdown and raw `{=typst}` block segments.
 ///
 /// Regular ```` ```typst ```` code blocks remain inside `MarkdownSegment::Markdown`.
@@ -262,9 +306,10 @@ pub fn render_preview_pane(
                         let ws_root = image_ctx.workspace_root.clone();
                         let remote = Arc::clone(&image_ctx.remote_images);
                         let view_id = SharedString::from(format!("preview-markdown-view-{index}"));
+                        let cleaned_md = strip_pandoc_image_attrs(&md);
                         stack = stack.child(
-                            TextView::markdown(view_id, SharedString::from(md)).image_source(
-                                move |uri| {
+                            TextView::markdown(view_id, SharedString::from(cleaned_md))
+                                .image_source(move |uri| {
                                     let raw = uri.as_ref();
                                     if let Some(cached) = remote.get(raw) {
                                         return ImageSource::Image(Arc::clone(cached));
@@ -277,8 +322,7 @@ pub fn render_preview_pane(
                                         return ImageSource::from(local_path);
                                     }
                                     ImageSource::from(uri.clone())
-                                },
-                            ),
+                                }),
                         );
                     }
                     MarkdownSegment::TypstBlock { key, .. } => {
@@ -405,6 +449,16 @@ mod tests {
                 "https://example.com/a.png".to_owned(),
                 "http://example.com/d.jpg".to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn strip_pandoc_image_attrs_should_remove_attrs_outside_code_fences() {
+        let md = "![Logo](a.png){width=65%}\n```md\n![Keep](b.png){width=50%}\n```\n";
+        let cleaned = strip_pandoc_image_attrs(md);
+        assert_eq!(
+            cleaned,
+            "![Logo](a.png)\n```md\n![Keep](b.png){width=50%}\n```\n"
         );
     }
 
