@@ -1798,13 +1798,24 @@ impl FolioShell {
             }
         }
 
+        let is_pandoc_template = |rel: &Path, is_md: bool| {
+            !is_md
+                && (rel
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("template")
+                    || std::fs::read_to_string(ws.root().join(rel))
+                        .is_ok_and(|src| src.contains("$body$") || src.contains("$for(")))
+        };
+
         let mut ordered = Vec::new();
         for saved_rel in &manifest.files {
             let rel = PathBuf::from(saved_rel);
             if let Some(is_md) = by_path.remove(&rel) {
+                let included = !is_pandoc_template(&rel, is_md);
                 ordered.push(PdfBundleEntry {
                     relative_path: rel,
-                    included: true,
+                    included,
                     is_markdown: is_md,
                 });
             }
@@ -1812,16 +1823,10 @@ impl FolioShell {
         let mut remaining: Vec<_> = by_path.into_iter().collect();
         remaining.sort_by(|a, b| a.0.cmp(&b.0));
         for (rel, is_md) in remaining {
-            let is_pandoc_template = !is_md
-                && (rel
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .contains("template")
-                    || std::fs::read_to_string(ws.root().join(&rel))
-                        .is_ok_and(|src| src.contains("$body$") || src.contains("$for(")));
+            let included = !has_saved_order && !is_pandoc_template(&rel, is_md);
             ordered.push(PdfBundleEntry {
                 relative_path: rel,
-                included: !has_saved_order && !is_pandoc_template,
+                included,
                 is_markdown: is_md,
             });
         }
