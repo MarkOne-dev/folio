@@ -7,12 +7,14 @@ use folio_engine_typst::{MarginPreset, PageOrientation, PaperSize, PdfBundleConf
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    App, ClickEvent, Context, ElementId, FontWeight, Image, ImageSource, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, img, px,
+    App, AppContext as _, ClickEvent, Context, ElementId, FontWeight, Image, ImageSource,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 
 /// A single workspace file entry in the PDF Studio build order.
@@ -88,8 +90,41 @@ pub struct PdfStudioLabels {
     pub page_count_label: SharedString,
 }
 
-/// Click handlers wired from `FolioShell` into [`render_pdf_studio`].
-pub type PdfStudioClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// Payload carried while dragging a document row inside PDF Studio.
+#[derive(Clone)]
+pub struct DraggedPdfEntry {
+    /// Original index of the dragged row.
+    pub source_idx: usize,
+    /// Display filename shown in the drag ghost pill.
+    pub label: SharedString,
+}
+
+struct DragPdfEntryPreview {
+    label: SharedString,
+}
+
+impl Render for DragPdfEntryPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2p5()
+            .py_1()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().drag_border)
+            .bg(cx.theme().popover)
+            .text_xs()
+            .text_color(cx.theme().popover_foreground)
+            .shadow_md()
+            .child(Icon::new(LucideIcon::GripVertical).size_3())
+            .child(self.label.clone())
+    }
+}
+
+/// Drop handler wired from `FolioShell` into [`render_pdf_studio`].
+pub type PdfStudioDrop = Box<dyn Fn(&DraggedPdfEntry, &mut Window, &mut App) + 'static>;
 
 /// Renders the 2-column PDF Studio view (left order/layout panel + right paginated sheet canvas).
 #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -111,16 +146,14 @@ pub fn render_pdf_studio<V: 'static>(
         usize,
     ) -> (
         Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>,
-        PdfStudioClick,
-        PdfStudioClick,
+        PdfStudioDrop,
     ),
 ) -> impl IntoElement {
     let any_included = state.entries.iter().any(|e| e.included);
-    let total_entries = state.entries.len();
 
     let mut file_list = div().v_flex().gap_1().w_full();
     for (idx, entry) in state.entries.iter().enumerate() {
-        let (on_toggle, on_up, on_down) = make_row_handlers(idx);
+        let (on_toggle, on_drop_row) = make_row_handlers(idx);
         let rel = entry.relative_path.to_string_lossy().into_owned();
         let file_name = entry
             .relative_path
@@ -131,6 +164,7 @@ pub fn render_pdf_studio<V: 'static>(
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| p.to_string_lossy().into_owned());
+        let drag_label: SharedString = file_name.clone().into();
 
         file_list = file_list.child(
             div()
@@ -138,7 +172,6 @@ pub fn render_pdf_studio<V: 'static>(
                 .w_full()
                 .h_flex()
                 .items_center()
-                .justify_between()
                 .gap_2()
                 .px_2()
                 .py_1p5()
@@ -154,66 +187,55 @@ pub fn render_pdf_studio<V: 'static>(
                 } else {
                     cx.theme().background
                 })
+                .cursor_grab()
+                .on_drag(
+                    DraggedPdfEntry {
+                        source_idx: idx,
+                        label: drag_label,
+                    },
+                    move |drag, _, _, cx| {
+                        let label = drag.label.clone();
+                        cx.new(move |_| DragPdfEntryPreview { label })
+                    },
+                )
+                .drag_over::<DraggedPdfEntry>(|this, _, _, cx| {
+                    this.border_t_2().border_color(cx.theme().drag_border)
+                })
+                .on_drop(move |drag: &DraggedPdfEntry, win, app| on_drop_row(drag, win, app))
                 .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            Switch::new(ElementId::Name(format!("pdf-inc-{idx}").into()))
-                                .checked(entry.included)
-                                .xsmall()
-                                .on_click(on_toggle),
-                        )
-                        .child(
-                            div()
-                                .v_flex()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if entry.included {
-                                            cx.theme().foreground
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        })
-                                        .truncate()
-                                        .child(file_name),
-                                )
-                                .children(sub_dir.map(|dir| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(dir)
-                                })),
-                        ),
+                    Icon::new(LucideIcon::GripVertical)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    Checkbox::new(ElementId::Name(format!("pdf-inc-{idx}").into()))
+                        .checked(entry.included)
+                        .on_click(on_toggle),
                 )
                 .child(
                     div()
-                        .h_flex()
-                        .items_center()
-                        .gap_0p5()
+                        .v_flex()
+                        .min_w_0()
+                        .flex_1()
                         .child(
-                            Button::new(ElementId::Name(format!("pdf-up-{idx}").into()))
-                                .ghost()
-                                .xsmall()
-                                .disabled(idx == 0)
-                                .icon(LucideIcon::ChevronUp)
-                                .on_click(move |ev, win, app| on_up(ev, win, app)),
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if entry.included {
+                                    cx.theme().foreground
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .truncate()
+                                .child(file_name),
                         )
-                        .child(
-                            Button::new(ElementId::Name(format!("pdf-down-{idx}").into()))
-                                .ghost()
-                                .xsmall()
-                                .disabled(idx + 1 >= total_entries)
-                                .icon(LucideIcon::ChevronDown)
-                                .on_click(move |ev, win, app| on_down(ev, win, app)),
-                        ),
+                        .children(sub_dir.map(|dir| {
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(dir)
+                        })),
                 ),
         );
     }
