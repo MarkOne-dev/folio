@@ -120,6 +120,7 @@ pub struct FolioShell {
     commit_graph: Vec<GraphRow>,
     selected_commit: Option<CommitDetail>,
     selected_commit_file: Option<String>,
+    commit_files_collapsed: bool,
     commit_diff_status: CommitDiffStatus,
     commit_load_generation: u64,
     pending_large_patch: Option<String>,
@@ -272,6 +273,7 @@ impl FolioShell {
             commit_graph: Vec::new(),
             selected_commit: None,
             selected_commit_file: None,
+            commit_files_collapsed: false,
             commit_diff_status: CommitDiffStatus::Ready,
             commit_load_generation: 0,
             pending_large_patch: None,
@@ -737,6 +739,16 @@ impl FolioShell {
             });
         })
         .detach();
+    }
+
+    fn toggle_commit_files_collapsed(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_files_collapsed = !self.commit_files_collapsed;
+        cx.notify();
     }
 
     fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -2619,6 +2631,7 @@ impl FolioShell {
                         this.set_diff_mode(mode, cx);
                     });
                 },
+                toggle_collapse: cx.listener(Self::toggle_commit_files_collapsed),
                 load_large: cx.listener(Self::load_large_commit_diff),
                 close: cx.listener(Self::close_commit_detail),
             };
@@ -2633,6 +2646,7 @@ impl FolioShell {
                 &detail,
                 author_avatar,
                 selected_file,
+                self.commit_files_collapsed,
                 &self.commit_diff_status,
                 &self.diff_state,
                 &labels,
