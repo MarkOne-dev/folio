@@ -36,7 +36,7 @@ use gpui_kit::{
     Subscription, Window, div, img, px, relative,
 };
 
-use crate::avatars::{AvatarEntry, fetch_avatar_image, normalize_email};
+use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
@@ -44,7 +44,9 @@ use crate::git_panel::{
     ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
     lane_color, render_commit_detail, render_graph_lanes, status_letter,
 };
-use crate::preview::{PreviewContent, render_preview_pane};
+use crate::preview::{
+    PreviewContent, PreviewImageContext, extract_remote_image_urls, render_preview_pane,
+};
 use crate::project_search::{SearchMatch, search_workspace};
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
 use crate::terminal_panel::{
@@ -133,6 +135,7 @@ pub struct FolioShell {
     commit_load_generation: u64,
     pending_large_patch: Option<String>,
     avatar_cache: HashMap<String, AvatarEntry>,
+    markdown_image_cache: HashMap<String, AvatarEntry>,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -304,6 +307,7 @@ impl FolioShell {
             commit_load_generation: 0,
             pending_large_patch: None,
             avatar_cache: HashMap::new(),
+            markdown_image_cache: HashMap::new(),
             active_diff: None,
             diff_state,
             commit_input,
@@ -372,7 +376,7 @@ impl FolioShell {
         }
     }
 
-    fn refresh_preview_for_active(&mut self) {
+    fn refresh_preview_for_active(&mut self, cx: &mut Context<Self>) {
         let (Some(workspace), Some(doc_id)) = (&self.workspace, &self.active_doc) else {
             self.preview = PreviewContent::Empty;
             self.diagnostics.clear();
@@ -384,8 +388,13 @@ impl FolioShell {
         };
 
         if snapshot.format() == &DocumentFormat::MARKDOWN {
-            self.preview = PreviewContent::Markdown(snapshot.text().to_owned().into());
+            let text = snapshot.text().to_owned();
+            let urls = extract_remote_image_urls(&text);
+            self.preview = PreviewContent::Markdown(text.into());
             self.diagnostics.clear();
+            for url in urls {
+                self.ensure_markdown_image_loaded(&url, cx);
+            }
             return;
         }
 
@@ -415,7 +424,7 @@ impl FolioShell {
             buffer.set_text(text);
             self.status_error = None;
             if self.config.preview.auto_compile {
-                self.refresh_preview_for_active();
+                self.refresh_preview_for_active(cx);
             }
             cx.notify();
         }
@@ -860,6 +869,28 @@ impl FolioShell {
         .detach();
     }
 
+    fn ensure_markdown_image_loaded(&mut self, url: &str, cx: &mut Context<Self>) {
+        if self.markdown_image_cache.contains_key(url) {
+            return;
+        }
+        let key = url.to_owned();
+        self.markdown_image_cache
+            .insert(key.clone(), AvatarEntry::Loading);
+        let fetch_url = key.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { fetch_remote_image_cached(&fetch_url) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                let entry = result.map_or(AvatarEntry::Missing, AvatarEntry::Loaded);
+                shell.markdown_image_cache.insert(key, entry);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn ensure_avatar_loaded(&mut self, author_name: &str, email: &str, cx: &mut Context<Self>) {
         let key = normalize_email(email);
         if key.is_empty() || self.avatar_cache.contains_key(&key) {
@@ -1188,7 +1219,7 @@ impl FolioShell {
         });
         self.syncing_editor = false;
 
-        self.refresh_preview_for_active();
+        self.refresh_preview_for_active(cx);
         cx.notify();
     }
 
@@ -2894,8 +2925,31 @@ impl FolioShell {
             .children(self.file_find_open.then(|| self.render_file_find_bar(cx)));
 
         if self.preview_open {
+            let workspace_root = self.workspace.as_ref().map(|ws| ws.root().to_path_buf());
+            let doc_dir = self
+                .workspace
+                .as_ref()
+                .zip(self.active_doc.as_ref())
+                .and_then(|(ws, id)| ws.buffer(id))
+                .and_then(|buf| buf.path().parent().map(Path::to_path_buf))
+                .and_then(|rel| workspace_root.as_ref().map(|root| root.join(rel)));
+            let remote_images = Arc::new(
+                self.markdown_image_cache
+                    .iter()
+                    .filter_map(|(url, entry)| match entry {
+                        AvatarEntry::Loaded(img) => Some((url.clone(), Arc::clone(img))),
+                        AvatarEntry::Loading | AvatarEntry::Missing => None,
+                    })
+                    .collect(),
+            );
+            let image_ctx = PreviewImageContext {
+                doc_dir,
+                workspace_root,
+                remote_images,
+            };
             let preview_pane = render_preview_pane(
                 &self.preview,
+                &image_ctx,
                 self.t(&LocalizedMessage::new(keys::PREVIEW_TITLE)),
                 self.t(&LocalizedMessage::new(keys::PREVIEW_COMPILING)),
                 self.t(&LocalizedMessage::new(keys::PREVIEW_EMPTY)),

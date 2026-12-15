@@ -125,6 +125,48 @@ fn cache_path_for_email(email: &str) -> Option<PathBuf> {
     )
 }
 
+/// Fetches a remote image URL with disk caching under `~/.cache/folio/images/`.
+///
+/// Intended to run on a background thread; supports PNG, JPEG, WebP, and GIF.
+#[must_use]
+pub fn fetch_remote_image_cached(url: &str) -> Option<Arc<Image>> {
+    let digest = Sha256::digest(url.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    let cache_path =
+        dirs::cache_dir().map(|base| base.join("folio").join("images").join(format!("{hex}.img")));
+    if let Some(ref path) = cache_path
+        && let Ok(bytes) = fs::read(path)
+        && let Some(format) = detect_image_format(&bytes)
+    {
+        return Some(Arc::new(Image::from_bytes(format, bytes)));
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(AVATAR_HTTP_TIMEOUT)
+        .user_agent("Folio/0.1")
+        .build()
+        .ok()?;
+    let response = client.get(url).send().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+        return None;
+    }
+    let format = detect_image_format(&bytes)?;
+    if let Some(path) = cache_path {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, &bytes);
+    }
+    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
+}
+
 /// Loads an author avatar from disk cache or tries candidate HTTPS URLs in order.
 ///
 /// Intended to run on a background thread; returns `None` when offline,
