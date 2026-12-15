@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,17 @@ use crate::{DocumentBuffer, WorkspaceError};
 
 /// Directories skipped during recursive workspace discovery.
 const IGNORED_DIRS: &[&str] = &[".git", "target", "node_modules"];
+
+/// Supported image asset extensions shown in the project explorer and image viewer.
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "svg"];
+
+/// Returns `true` when `path` has a supported image asset extension.
+#[must_use]
+pub fn is_image_asset_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
 
 /// Metadata for a discovered file inside a [`Workspace`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +53,7 @@ impl DocumentEntry {
 pub struct Workspace {
     root: PathBuf,
     entries: BTreeMap<DocumentId, DocumentEntry>,
+    assets: BTreeSet<PathBuf>,
     buffers: BTreeMap<DocumentId, DocumentBuffer>,
 }
 
@@ -61,6 +73,7 @@ impl Workspace {
         let mut workspace = Self {
             root: canonical_root,
             entries: BTreeMap::new(),
+            assets: BTreeSet::new(),
             buffers: BTreeMap::new(),
         };
         workspace.refresh_index()?;
@@ -80,8 +93,10 @@ impl Workspace {
     /// Returns [`WorkspaceError::Io`] if directory traversal fails.
     pub fn refresh_index(&mut self) -> Result<(), WorkspaceError> {
         let mut discovered = BTreeMap::new();
-        self.walk_dir(&self.root.clone(), &mut discovered)?;
+        let mut assets = BTreeSet::new();
+        self.walk_dir(&self.root.clone(), &mut discovered, &mut assets)?;
         self.entries = discovered;
+        self.assets = assets;
         Ok(())
     }
 
@@ -89,6 +104,7 @@ impl Workspace {
         &self,
         dir: &Path,
         discovered: &mut BTreeMap<DocumentId, DocumentEntry>,
+        assets: &mut BTreeSet<PathBuf>,
     ) -> Result<(), WorkspaceError> {
         for item in fs::read_dir(dir)? {
             let item = item?;
@@ -101,22 +117,25 @@ impl Workspace {
                 {
                     continue;
                 }
-                self.walk_dir(&path, discovered)?;
+                self.walk_dir(&path, discovered, assets)?;
             } else if file_type.is_file() {
                 let format = DocumentFormat::from_path(&path);
-                if format.is_unknown() {
-                    continue;
-                }
-                if let Ok(relative) = path.strip_prefix(&self.root) {
-                    let id = DocumentId::from_path(relative);
-                    discovered.insert(
-                        id.clone(),
-                        DocumentEntry {
-                            id,
-                            relative_path: relative.to_path_buf(),
-                            format,
-                        },
-                    );
+                if !format.is_unknown() {
+                    if let Ok(relative) = path.strip_prefix(&self.root) {
+                        let id = DocumentId::from_path(relative);
+                        discovered.insert(
+                            id.clone(),
+                            DocumentEntry {
+                                id,
+                                relative_path: relative.to_path_buf(),
+                                format,
+                            },
+                        );
+                    }
+                } else if is_image_asset_path(&path)
+                    && let Ok(relative) = path.strip_prefix(&self.root)
+                {
+                    assets.insert(relative.to_path_buf());
                 }
             }
         }
@@ -126,6 +145,11 @@ impl Workspace {
     /// Returns all discovered documentation entries in deterministic path order.
     pub fn entries(&self) -> impl Iterator<Item = &DocumentEntry> {
         self.entries.values()
+    }
+
+    /// Returns all discovered image asset relative paths in deterministic order.
+    pub fn asset_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.assets.iter()
     }
 
     /// Opens a document from disk into an in-memory [`DocumentBuffer`], returning its id.
