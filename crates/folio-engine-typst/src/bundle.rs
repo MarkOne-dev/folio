@@ -629,7 +629,7 @@ fn format_inline_typst(input: &str) -> String {
             break;
         };
         match ch {
-            '#' | '$' | '@' | '<' | '>' | '\\' | '*' | '_' | '[' | ']' => {
+            '#' | '$' | '@' | '<' | '>' | '\\' | '*' | '_' | '[' | ']' | '`' => {
                 out.push('\\');
                 out.push(ch);
             }

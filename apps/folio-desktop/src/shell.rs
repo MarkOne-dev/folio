@@ -1967,7 +1967,24 @@ impl FolioShell {
                                 .diagnostics
                                 .iter()
                                 .take(5)
-                                .map(|d| shell.t(d.message()).to_string())
+                                .map(|d| {
+                                    let base = shell.t(d.message()).to_string();
+                                    let offset = d.span().start();
+                                    if offset > 0 && offset <= bundle.typst_source.len() {
+                                        let prefix = &bundle.typst_source[..offset];
+                                        let line_no =
+                                            prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+                                        let snippet = bundle
+                                            .typst_source
+                                            .lines()
+                                            .nth(line_no.saturating_sub(1))
+                                            .unwrap_or("")
+                                            .trim();
+                                        format!("L{line_no}: {base} — {snippet}")
+                                    } else {
+                                        base
+                                    }
+                                })
                                 .collect();
                             shell.pdf_studio.error = Some(msgs.join("\n"));
                         } else {
