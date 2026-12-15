@@ -399,7 +399,7 @@ impl FolioShell {
                 .into_iter()
                 .filter_map(|seg| match seg {
                     MarkdownSegment::TypstBlock { key, source } => Some((key, source)),
-                    MarkdownSegment::Markdown(_) => None,
+                    MarkdownSegment::Markdown(_) | MarkdownSegment::HtmlBlock(_) => None,
                 })
                 .collect();
             self.preview = PreviewContent::Markdown(text.into());
