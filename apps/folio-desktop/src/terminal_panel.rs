@@ -15,9 +15,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 /// Maximum number of lines retained per terminal entry before truncating oldest lines.
@@ -145,10 +144,8 @@ impl TerminalState {
         let trimmed = command.trim();
         let target_arg = if trimmed == "cd" {
             ""
-        } else if let Some(rest) = trimmed.strip_prefix("cd ") {
-            rest.trim()
         } else {
-            return None;
+            trimmed.strip_prefix("cd ")?.trim()
         };
 
         let resolved = resolve_cd_target(target_arg, &self.cwd, self.previous_cwd.as_deref());
@@ -479,7 +476,7 @@ where
                             Button::new("terminal-clear")
                                 .ghost()
                                 .xsmall()
-                                .icon(LucideIcon::Trash2)
+                                .icon(LucideIcon::Trash)
                                 .tooltip(labels.clear_tooltip.clone())
                                 .on_click(actions.clear),
                         )

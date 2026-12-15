@@ -47,6 +47,10 @@ use crate::git_panel::{
 use crate::preview::{PreviewContent, render_preview_pane};
 use crate::project_search::{SearchMatch, search_workspace};
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
+use crate::terminal_panel::{
+    TerminalActions, TerminalEntry, TerminalEvent, TerminalLabels, TerminalState,
+    render_terminal_panel, spawn_shell_command,
+};
 
 /// Active view shown inside the left sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +98,10 @@ pub struct FolioShell {
     sidebar_mode: SidebarMode,
     preview_open: bool,
     diagnostics_open: bool,
+    terminal_open: bool,
+    terminal_state: TerminalState,
+    terminal_input: Entity<InputState>,
+    _terminal_sub: Subscription,
     palette_open: bool,
     app_menu_open: bool,
     file_find_open: bool,
@@ -200,6 +208,20 @@ impl FolioShell {
                     cx.notify();
                 }
             });
+        let terminal_input = cx.new(|cx| InputState::new(window, cx));
+        let terminal_sub = cx.subscribe_in(
+            &terminal_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let cmd = input.read(cx).value().to_string();
+                    input.update(cx, |state, cx| {
+                        state.set_value("", window, cx);
+                    });
+                    this.run_terminal_command(&cmd, cx);
+                }
+            },
+        );
 
         let tokio_runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -247,6 +269,10 @@ impl FolioShell {
             sidebar_mode: SidebarMode::Explorer,
             preview_open: config.preview.open_by_default,
             diagnostics_open: false,
+            terminal_open: false,
+            terminal_state: TerminalState::default(),
+            terminal_input,
+            _terminal_sub: terminal_sub,
             palette_open: false,
             app_menu_open: false,
             file_find_open: false,
@@ -462,6 +488,107 @@ impl FolioShell {
             .zip(self.active_doc.as_ref())
             .and_then(|(ws, id)| ws.buffer(id))
             .map_or(0, |buf| buf.text().to_lowercase().matches(&needle).count())
+    }
+
+    fn toggle_terminal(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_open = !self.terminal_open;
+        if self.terminal_open {
+            let placeholder = self.t(&LocalizedMessage::new(keys::TERMINAL_PLACEHOLDER));
+            self.terminal_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn clear_terminal(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_state.clear();
+        cx.notify();
+    }
+
+    fn stop_terminal_command(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_state.stop_running();
+        cx.notify();
+    }
+
+    fn run_terminal_command(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let command = raw.trim().to_owned();
+        if command.is_empty() || self.terminal_state.running {
+            return;
+        }
+        if command == "clear" || command == "cls" {
+            self.terminal_state.clear();
+            cx.notify();
+            return;
+        }
+        self.terminal_state.history.push(command.clone());
+
+        if let Some(cd_result) = self.terminal_state.try_builtin_cd(&command) {
+            let (output, exit_code) = match cd_result {
+                Ok(_) => (String::new(), 0),
+                Err(err) => (err, 1),
+            };
+            let cwd = self.terminal_state.cwd.display().to_string();
+            self.terminal_state.push_entry(TerminalEntry {
+                cwd,
+                command,
+                output,
+                exit_code: Some(exit_code),
+            });
+            cx.notify();
+            return;
+        }
+
+        let cwd = self.terminal_state.cwd.clone();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.terminal_state.cancel_flag = Some(Arc::clone(&cancel));
+        self.terminal_state.running = true;
+        self.terminal_state.push_entry(TerminalEntry {
+            cwd: cwd.display().to_string(),
+            command: command.clone(),
+            output: String::new(),
+            exit_code: None,
+        });
+        cx.notify();
+
+        let rx = spawn_shell_command(command, cwd, cancel);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let mut done = false;
+                let mut lines = Vec::new();
+                let mut exit_code = None;
+                while let Ok(ev) = rx.try_recv() {
+                    match ev {
+                        TerminalEvent::Line(line) => lines.push(line),
+                        TerminalEvent::Finished(code) => {
+                            exit_code = Some(code);
+                            done = true;
+                        }
+                    }
+                }
+                if !lines.is_empty() || done {
+                    let updated = this.update(cx, |shell, cx| {
+                        for line in &lines {
+                            shell.terminal_state.append_line(line);
+                        }
+                        if let Some(code) = exit_code {
+                            shell.terminal_state.finish_active(code);
+                        }
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+                if done {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(30))
+                    .await;
+            }
+        })
+        .detach();
     }
 
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -989,6 +1116,7 @@ impl FolioShell {
         self.diagnostics.clear();
         self.preview = PreviewContent::Empty;
         self.status_error = None;
+        self.terminal_state.set_cwd(workspace.root().to_path_buf());
         self.workspace = Some(workspace);
         if let Some(ws) = &self.workspace {
             let tree = FileTree::from_entries(
@@ -3106,6 +3234,15 @@ impl FolioShell {
                             .on_click(cx.listener(Self::show_explorer)),
                     )
                     .child(
+                        Button::new("status-dock-terminal")
+                            .ghost()
+                            .xsmall()
+                            .selected(self.terminal_open)
+                            .icon(LucideIcon::Terminal)
+                            .tooltip(self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE)))
+                            .on_click(cx.listener(Self::toggle_terminal)),
+                    )
+                    .child(
                         div()
                             .relative()
                             .h_flex()
@@ -3217,6 +3354,29 @@ impl Render for FolioShell {
             .into_any_element()
         });
 
+        let terminal_panel = self.terminal_open.then(|| {
+            let labels = TerminalLabels {
+                title: self.t(&LocalizedMessage::new(keys::TERMINAL_TITLE)),
+                empty: self.t(&LocalizedMessage::new(keys::TERMINAL_EMPTY)),
+                running: self.t(&LocalizedMessage::new(keys::TERMINAL_RUNNING)),
+                clear_tooltip: self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_CLEAR)),
+                stop_tooltip: self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_STOP)),
+            };
+            let actions = TerminalActions {
+                stop: cx.listener(Self::stop_terminal_command),
+                clear: cx.listener(Self::clear_terminal),
+                close: cx.listener(Self::toggle_terminal),
+            };
+            render_terminal_panel(
+                &self.terminal_state,
+                &self.terminal_input,
+                &labels,
+                actions,
+                cx,
+            )
+            .into_any_element()
+        });
+
         div()
             .size_full()
             .relative()
@@ -3226,6 +3386,7 @@ impl Render for FolioShell {
             .child(title_bar)
             .child(div().flex_1().min_h_0().overflow_hidden().child(workspace))
             .children(diagnostics_panel)
+            .children(terminal_panel)
             .child(status_bar)
             .children(app_menu)
             .children(palette)
