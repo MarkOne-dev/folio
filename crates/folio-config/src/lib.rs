@@ -312,3 +312,75 @@ impl FolioConfig {
         Self::load_from(&override_path)
     }
 }
+
+/// Persisted per-project PDF bundle manifest stored in `.folio/pdf.toml`.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PdfProjectConfig {
+    /// Ordered workspace-relative file paths included in the PDF build.
+    pub files: Vec<String>,
+    /// Paper size (`a4`, `letter`, `legal`).
+    pub paper: String,
+    /// Orientation (`portrait`, `landscape`).
+    pub orientation: String,
+    /// Margin preset (`normal`, `narrow`, `wide`).
+    pub margin: String,
+    /// Insert page breaks between consecutive files.
+    pub page_break_between_files: bool,
+    /// Render footer page numbers.
+    pub show_page_numbers: bool,
+    /// Insert automatic table of contents.
+    pub include_toc: bool,
+}
+
+impl Default for PdfProjectConfig {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            paper: "a4".to_owned(),
+            orientation: "portrait".to_owned(),
+            margin: "normal".to_owned(),
+            page_break_between_files: true,
+            show_page_numbers: true,
+            include_toc: false,
+        }
+    }
+}
+
+impl PdfProjectConfig {
+    /// Returns the workspace-local `.folio/pdf.toml` path.
+    #[must_use]
+    pub fn project_path(workspace_root: &Path) -> PathBuf {
+        workspace_root.join(".folio").join("pdf.toml")
+    }
+
+    /// Loads `.folio/pdf.toml` if present, returning defaults otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if the file exists and cannot be read or parsed.
+    pub fn load_for_workspace(workspace_root: &Path) -> Result<Self, ConfigError> {
+        let path = Self::project_path(workspace_root);
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)?;
+        Ok(toml::from_str(&raw)?)
+    }
+
+    /// Saves `.folio/pdf.toml` inside `workspace_root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if serialization or writing fails.
+    pub fn save_for_workspace(&self, workspace_root: &Path) -> Result<(), ConfigError> {
+        let path = Self::project_path(workspace_root);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let encoded = toml::to_string_pretty(self)?;
+        fs::write(path, encoded)?;
+        Ok(())
+    }
+}
