@@ -7,8 +7,10 @@ use folio_core::{
     CompiledDocument, CoreError, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId,
     DocumentSnapshot, ExportFormat, WorkspaceFileResolver,
 };
+use typst_layout::PagedDocument;
 
-use crate::TypstEngine;
+use crate::engine::map_diagnostic;
+use crate::{FolioTypstWorld, TypstEngine};
 
 /// Standard paper dimensions supported by Folio PDF Studio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -194,6 +196,80 @@ fn compose_bundle_typst_with_resolver(
     }
 
     out
+}
+
+/// Compiled Typst [`PagedDocument`] retained for lazy on-demand page rasterization.
+#[derive(Debug)]
+pub struct CompiledPdfDocument {
+    paged: Option<PagedDocument>,
+    /// Diagnostics emitted during compilation.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Combined Typst source used for line-level error reporting.
+    pub typst_source: String,
+}
+
+impl CompiledPdfDocument {
+    /// Returns the total number of compiled pages.
+    #[must_use]
+    pub fn page_count(&self) -> usize {
+        self.paged.as_ref().map_or(0, |doc| doc.pages().len())
+    }
+
+    /// Rasterizes a single page (`0`-indexed) to PNG bytes via `typst-render`.
+    #[must_use]
+    pub fn render_page_png(&self, page_index: usize, pixel_per_pt: f32) -> Option<Vec<u8>> {
+        let doc = self.paged.as_ref()?;
+        let page = doc.pages().get(page_index)?;
+        let opts = typst_render::RenderOptions {
+            pixel_per_pt: typst::utils::Scalar::new(f64::from(pixel_per_pt.clamp(0.5, 3.0))),
+            ..Default::default()
+        };
+        let pixmap = typst_render::render(page, &opts);
+        pixmap.encode_png().ok()
+    }
+}
+
+/// Compiles a multi-file PDF bundle into a lazy [`CompiledPdfDocument`] for virtualized previews.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if Typst world setup fails.
+pub fn compile_bundle_document(
+    files: &[BundleInputFile],
+    config: &PdfBundleConfig,
+    resolver: &dyn WorkspaceFileResolver,
+) -> Result<CompiledPdfDocument, CoreError> {
+    let typst_source = compose_bundle_typst_with_resolver(files, config, Some(resolver));
+    let snapshot = DocumentSnapshot::new(
+        DocumentId::new("__folio_pdf_bundle__"),
+        PathBuf::from("__folio_pdf_bundle__.typ"),
+        DocumentFormat::TYPST,
+        0,
+        typst_source.clone(),
+    );
+    let world = FolioTypstWorld::new(&snapshot, resolver)?;
+    let warned = typst::compile::<PagedDocument>(&world);
+    let mut diagnostics: Vec<Diagnostic> = warned
+        .warnings
+        .iter()
+        .map(|diag| map_diagnostic(&world, snapshot.id(), diag))
+        .collect();
+    let paged = match warned.output {
+        Ok(doc) => Some(doc),
+        Err(errors) => {
+            diagnostics.extend(
+                errors
+                    .iter()
+                    .map(|diag| map_diagnostic(&world, snapshot.id(), diag)),
+            );
+            None
+        }
+    };
+    Ok(CompiledPdfDocument {
+        paged,
+        diagnostics,
+        typst_source,
+    })
 }
 
 /// Compiles a multi-file PDF bundle into paginated SVG preview pages.

@@ -156,7 +156,7 @@ impl DocumentEngine for TypstEngine {
     }
 }
 
-fn map_diagnostic(
+pub(crate) fn map_diagnostic(
     world: &FolioTypstWorld<'_>,
     fallback_doc_id: &DocumentId,
     diag: &SourceDiagnostic,
