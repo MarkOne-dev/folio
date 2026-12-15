@@ -197,6 +197,27 @@ pub mod keys {
         MessageKey::from_static("menu.open_settings_file");
     /// App menu item: quit the application.
     pub const MENU_QUIT: MessageKey = MessageKey::from_static("menu.quit");
+    /// Action / modal title: create a new Docs-as-Code project.
+    pub const PROJECT_NEW_TITLE: MessageKey = MessageKey::from_static("project.new.title");
+    /// Field label: project folder name.
+    pub const PROJECT_NEW_NAME: MessageKey = MessageKey::from_static("project.new.name");
+    /// Placeholder inside the project name input.
+    pub const PROJECT_NEW_NAME_PLACEHOLDER: MessageKey =
+        MessageKey::from_static("project.new.name_placeholder");
+    /// Field label: destination parent directory.
+    pub const PROJECT_NEW_LOCATION: MessageKey = MessageKey::from_static("project.new.location");
+    /// Button label: browse for destination directory.
+    pub const PROJECT_NEW_BROWSE: MessageKey = MessageKey::from_static("project.new.browse");
+    /// Section label: template cards grid.
+    pub const PROJECT_NEW_TEMPLATE: MessageKey = MessageKey::from_static("project.new.template");
+    /// Section label: live preview tree box.
+    pub const PROJECT_NEW_PREVIEW: MessageKey = MessageKey::from_static("project.new.preview");
+    /// Switch label: run `git init` in the new project.
+    pub const PROJECT_NEW_INIT_GIT: MessageKey = MessageKey::from_static("project.new.init_git");
+    /// Primary submit button: create the project.
+    pub const PROJECT_NEW_CREATE: MessageKey = MessageKey::from_static("project.new.create");
+    /// Cancel button inside the New Project modal.
+    pub const PROJECT_NEW_CANCEL: MessageKey = MessageKey::from_static("project.new.cancel");
     /// Source control tab label: Changes.
     pub const GIT_TAB_CHANGES: MessageKey = MessageKey::from_static("git.tab.changes");
     /// Source control tab label: Commit History (commits only).
@@ -436,6 +457,16 @@ pub fn english() -> InMemoryCatalog {
         )
         .with_message(keys::MENU_OPEN_SETTINGS_FILE, "Open Settings File")
         .with_message(keys::MENU_QUIT, "Quit Folio")
+        .with_message(keys::PROJECT_NEW_TITLE, "New Project")
+        .with_message(keys::PROJECT_NEW_NAME, "Project name")
+        .with_message(keys::PROJECT_NEW_NAME_PLACEHOLDER, "my-docs-project")
+        .with_message(keys::PROJECT_NEW_LOCATION, "Location")
+        .with_message(keys::PROJECT_NEW_BROWSE, "Browse…")
+        .with_message(keys::PROJECT_NEW_TEMPLATE, "Template")
+        .with_message(keys::PROJECT_NEW_PREVIEW, "Structure preview")
+        .with_message(keys::PROJECT_NEW_INIT_GIT, "Initialize Git repository")
+        .with_message(keys::PROJECT_NEW_CREATE, "Create Project")
+        .with_message(keys::PROJECT_NEW_CANCEL, "Cancel")
         .with_message(keys::GIT_TAB_CHANGES, "Changes")
         .with_message(keys::GIT_TAB_HISTORY, "History")
         .with_message(keys::GIT_TAB_GRAPH, "Graph")
@@ -671,6 +702,16 @@ pub fn spanish() -> InMemoryCatalog {
         )
         .with_message(keys::MENU_OPEN_SETTINGS_FILE, "Abrir settings.toml")
         .with_message(keys::MENU_QUIT, "Salir de Folio")
+        .with_message(keys::PROJECT_NEW_TITLE, "Nuevo proyecto")
+        .with_message(keys::PROJECT_NEW_NAME, "Nombre del proyecto")
+        .with_message(keys::PROJECT_NEW_NAME_PLACEHOLDER, "mi-proyecto-docs")
+        .with_message(keys::PROJECT_NEW_LOCATION, "Ubicación")
+        .with_message(keys::PROJECT_NEW_BROWSE, "Examinar…")
+        .with_message(keys::PROJECT_NEW_TEMPLATE, "Plantilla")
+        .with_message(keys::PROJECT_NEW_PREVIEW, "Vista previa de estructura")
+        .with_message(keys::PROJECT_NEW_INIT_GIT, "Inicializar repositorio Git")
+        .with_message(keys::PROJECT_NEW_CREATE, "Crear proyecto")
+        .with_message(keys::PROJECT_NEW_CANCEL, "Cancelar")
         .with_message(keys::GIT_TAB_CHANGES, "Cambios")
         .with_message(keys::GIT_TAB_HISTORY, "Historial")
         .with_message(keys::GIT_TAB_GRAPH, "Árbol")
