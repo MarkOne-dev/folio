@@ -315,6 +315,36 @@ pub mod keys {
     pub const GIT_DIFF_WORKING_TREE: MessageKey = MessageKey::from_static("git.diff.working_tree");
     /// Label describing staged index diff header.
     pub const GIT_DIFF_STAGED: MessageKey = MessageKey::from_static("git.diff.staged");
+    /// Title for the PDF Studio / multi-file PDF export view.
+    pub const PDF_STUDIO_TITLE: MessageKey = MessageKey::from_static("pdf.studio.title");
+    /// Action label to open PDF Studio from menus or command palette.
+    pub const PDF_ACTION_OPEN: MessageKey = MessageKey::from_static("pdf.action.open");
+    /// Button label to export the compiled PDF file.
+    pub const PDF_ACTION_EXPORT: MessageKey = MessageKey::from_static("pdf.action.export");
+    /// Section heading for ordered input files.
+    pub const PDF_FILES_HEADING: MessageKey = MessageKey::from_static("pdf.files.heading");
+    /// Section heading for paper and layout options.
+    pub const PDF_LAYOUT_HEADING: MessageKey = MessageKey::from_static("pdf.layout.heading");
+    /// Option label: paper size.
+    pub const PDF_OPTION_PAPER: MessageKey = MessageKey::from_static("pdf.option.paper");
+    /// Option label: page orientation.
+    pub const PDF_OPTION_ORIENTATION: MessageKey =
+        MessageKey::from_static("pdf.option.orientation");
+    /// Option label: page margins.
+    pub const PDF_OPTION_MARGINS: MessageKey = MessageKey::from_static("pdf.option.margins");
+    /// Option label: page break between files.
+    pub const PDF_OPTION_PAGE_BREAK: MessageKey = MessageKey::from_static("pdf.option.page_break");
+    /// Option label: footer page numbers.
+    pub const PDF_OPTION_PAGE_NUMBERS: MessageKey =
+        MessageKey::from_static("pdf.option.page_numbers");
+    /// Option label: automatic table of contents.
+    pub const PDF_OPTION_TOC: MessageKey = MessageKey::from_static("pdf.option.toc");
+    /// Empty state when no files are selected for PDF export.
+    pub const PDF_EMPTY_SELECTION: MessageKey = MessageKey::from_static("pdf.empty_selection");
+    /// Page counter label (`current` / `total`).
+    pub const PDF_PAGE_COUNTER: MessageKey = MessageKey::from_static("pdf.page_counter");
+    /// Status message after successful PDF export (`path`).
+    pub const PDF_EXPORT_SUCCESS: MessageKey = MessageKey::from_static("pdf.export_success");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -549,6 +579,23 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::EDITOR_FIND_TOOLTIP, "Find in file")
         .with_message(keys::GIT_DIFF_WORKING_TREE, "Working tree changes")
         .with_message(keys::GIT_DIFF_STAGED, "Staged changes")
+        .with_message(keys::PDF_STUDIO_TITLE, "PDF Studio")
+        .with_message(keys::PDF_ACTION_OPEN, "Export PDF…")
+        .with_message(keys::PDF_ACTION_EXPORT, "Export PDF…")
+        .with_message(keys::PDF_FILES_HEADING, "Document order")
+        .with_message(keys::PDF_LAYOUT_HEADING, "Page layout")
+        .with_message(keys::PDF_OPTION_PAPER, "Paper size")
+        .with_message(keys::PDF_OPTION_ORIENTATION, "Orientation")
+        .with_message(keys::PDF_OPTION_MARGINS, "Margins")
+        .with_message(keys::PDF_OPTION_PAGE_BREAK, "Page break between files")
+        .with_message(keys::PDF_OPTION_PAGE_NUMBERS, "Page numbers")
+        .with_message(keys::PDF_OPTION_TOC, "Table of contents")
+        .with_message(
+            keys::PDF_EMPTY_SELECTION,
+            "Select at least one document on the left to preview PDF pages.",
+        )
+        .with_message(keys::PDF_PAGE_COUNTER, "Page {current} of {total}")
+        .with_message(keys::PDF_EXPORT_SUCCESS, "Exported PDF to {path}")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -816,4 +863,24 @@ pub fn spanish() -> InMemoryCatalog {
             "Cambios en el árbol de trabajo",
         )
         .with_message(keys::GIT_DIFF_STAGED, "Cambios preparados")
+        .with_message(keys::PDF_STUDIO_TITLE, "Estudio PDF")
+        .with_message(keys::PDF_ACTION_OPEN, "Exportar PDF…")
+        .with_message(keys::PDF_ACTION_EXPORT, "Exportar PDF…")
+        .with_message(keys::PDF_FILES_HEADING, "Orden de documentos")
+        .with_message(keys::PDF_LAYOUT_HEADING, "Diseño de página")
+        .with_message(keys::PDF_OPTION_PAPER, "Tamaño de hoja")
+        .with_message(keys::PDF_OPTION_ORIENTATION, "Orientación")
+        .with_message(keys::PDF_OPTION_MARGINS, "Márgenes")
+        .with_message(
+            keys::PDF_OPTION_PAGE_BREAK,
+            "Salto de página entre archivos",
+        )
+        .with_message(keys::PDF_OPTION_PAGE_NUMBERS, "Numeración de páginas")
+        .with_message(keys::PDF_OPTION_TOC, "Tabla de contenido")
+        .with_message(
+            keys::PDF_EMPTY_SELECTION,
+            "Selecciona al menos un documento a la izquierda para previsualizar las hojas.",
+        )
+        .with_message(keys::PDF_PAGE_COUNTER, "Página {current} de {total}")
+        .with_message(keys::PDF_EXPORT_SUCCESS, "PDF exportado en {path}")
 }

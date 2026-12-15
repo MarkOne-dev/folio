@@ -56,7 +56,7 @@ fn engine_should_compile_typst_document_to_svg_preview_page() {
         return;
     };
 
-    assert!(compiled.diagnostics().is_empty());
+    assert_eq!(compiled.diagnostics(), []);
     assert_eq!(compiled.pages().len(), 1);
     assert!(matches!(
         compiled.pages()[0].content(),
@@ -82,7 +82,7 @@ fn engine_should_resolve_included_typst_file_from_resolver() {
         return;
     };
 
-    assert!(compiled.diagnostics().is_empty());
+    assert_eq!(compiled.diagnostics(), []);
     assert_eq!(compiled.pages().len(), 1);
 }
 
@@ -104,7 +104,7 @@ fn engine_should_map_typst_syntax_error_to_localized_diagnostic() {
         return;
     };
 
-    assert!(!compiled.diagnostics().is_empty());
+    assert_ne!(compiled.diagnostics(), []);
     let diag = &compiled.diagnostics()[0];
     assert_eq!(diag.severity(), Severity::Error);
     assert_eq!(diag.source(), DiagnosticSource::Engine);

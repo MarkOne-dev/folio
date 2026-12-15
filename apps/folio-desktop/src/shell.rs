@@ -6,13 +6,17 @@ use std::sync::Arc;
 
 use folio_analyzer::default_analyzer;
 use folio_config::{
-    DiffModePreference, FolioConfig, LocalePreference, PreviewModePreference, ThemePreference,
+    DiffModePreference, FolioConfig, LocalePreference, PdfProjectConfig, PreviewModePreference,
+    ThemePreference,
 };
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
-    WorkspaceFileResolver,
+    RenderedContent, WorkspaceFileResolver,
 };
-use folio_engine_typst::TypstEngine;
+use folio_engine_typst::{
+    BundleInputFile, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig, TypstEngine,
+    compile_bundle_preview, export_bundle_pdf,
+};
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
 use folio_runtime::{
@@ -35,10 +39,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
-    Focusable as _, FontWeight, Image, ImageSource, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Task, Window, div, img, point, px, relative,
+    Focusable as _, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, Window, div, img, point, px, relative,
 };
 
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
@@ -53,6 +57,7 @@ use crate::new_project_modal::{
     NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
 };
 use crate::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
+use crate::pdf_studio::{PdfBundleEntry, PdfStudioLabels, PdfStudioState, render_pdf_studio};
 use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
@@ -168,6 +173,7 @@ pub struct FolioShell {
     terminal_state: TerminalState,
     terminal_input: Entity<InputState>,
     _terminal_sub: Subscription,
+    pdf_studio: PdfStudioState,
     palette_open: bool,
     app_menu_open: bool,
     file_find_open: bool,
@@ -356,6 +362,7 @@ impl FolioShell {
             terminal_state: TerminalState::default(),
             terminal_input,
             _terminal_sub: terminal_sub,
+            pdf_studio: PdfStudioState::new(),
             palette_open: false,
             app_menu_open: false,
             file_find_open: false,
@@ -1543,6 +1550,7 @@ impl FolioShell {
             PaletteCommand::ToggleDiagnostics => self.toggle_diagnostics(&dummy, window, cx),
             PaletteCommand::ToggleGitView => self.toggle_git_view(&dummy, window, cx),
             PaletteCommand::SwitchBranch => self.open_branch_switcher(&dummy, window, cx),
+            PaletteCommand::ExportPdf => self.open_pdf_studio(&dummy, window, cx),
             PaletteCommand::OpenSettings => self.toggle_settings(&dummy, window, cx),
             PaletteCommand::ToggleTheme => self.toggle_theme(&dummy, window, cx),
             PaletteCommand::SwitchLocale => self.toggle_locale(&dummy, window, cx),
@@ -1564,6 +1572,248 @@ impl FolioShell {
     fn close_settings(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
         cx.notify();
+    }
+
+    fn open_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let manifest = PdfProjectConfig::load_for_workspace(ws.root()).unwrap_or_default();
+        let has_saved_order = !manifest.files.is_empty();
+        let mut by_path: HashMap<PathBuf, bool> = HashMap::new();
+        for entry in ws.entries() {
+            let is_md = entry.format() == &DocumentFormat::MARKDOWN;
+            if is_md || entry.format() == &DocumentFormat::TYPST {
+                by_path.insert(entry.relative_path().to_path_buf(), is_md);
+            }
+        }
+
+        let mut ordered = Vec::new();
+        for saved_rel in &manifest.files {
+            let rel = PathBuf::from(saved_rel);
+            if let Some(is_md) = by_path.remove(&rel) {
+                ordered.push(PdfBundleEntry {
+                    relative_path: rel,
+                    included: true,
+                    is_markdown: is_md,
+                });
+            }
+        }
+        let mut remaining: Vec<_> = by_path.into_iter().collect();
+        remaining.sort_by(|a, b| a.0.cmp(&b.0));
+        for (rel, is_md) in remaining {
+            ordered.push(PdfBundleEntry {
+                relative_path: rel,
+                included: !has_saved_order,
+                is_markdown: is_md,
+            });
+        }
+
+        self.pdf_studio.entries = ordered;
+        self.pdf_studio.config = PdfBundleConfig {
+            paper: match manifest.paper.as_str() {
+                "letter" => PaperSize::Letter,
+                "legal" => PaperSize::Legal,
+                _ => PaperSize::A4,
+            },
+            orientation: match manifest.orientation.as_str() {
+                "landscape" => PageOrientation::Landscape,
+                _ => PageOrientation::Portrait,
+            },
+            margin: match manifest.margin.as_str() {
+                "narrow" => MarginPreset::Narrow,
+                "wide" => MarginPreset::Wide,
+                _ => MarginPreset::Normal,
+            },
+            page_break_between_files: manifest.page_break_between_files,
+            show_page_numbers: manifest.show_page_numbers,
+            include_toc: manifest.include_toc,
+        };
+        self.pdf_studio.open = true;
+        self.pdf_studio.status_note = None;
+        self.settings_open = false;
+        self.app_menu_open = false;
+        self.active_diff = None;
+        self.selected_commit = None;
+        self.recompile_pdf_studio(cx);
+        cx.notify();
+    }
+
+    fn close_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pdf_studio.open = false;
+        cx.notify();
+    }
+
+    fn persist_pdf_studio(&self) {
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let cfg = PdfProjectConfig {
+            files: self
+                .pdf_studio
+                .entries
+                .iter()
+                .filter(|e| e.included)
+                .map(|e| e.relative_path.to_string_lossy().into_owned())
+                .collect(),
+            paper: match self.pdf_studio.config.paper {
+                PaperSize::A4 => "a4",
+                PaperSize::Letter => "letter",
+                PaperSize::Legal => "legal",
+            }
+            .to_owned(),
+            orientation: match self.pdf_studio.config.orientation {
+                PageOrientation::Portrait => "portrait",
+                PageOrientation::Landscape => "landscape",
+            }
+            .to_owned(),
+            margin: match self.pdf_studio.config.margin {
+                MarginPreset::Normal => "normal",
+                MarginPreset::Narrow => "narrow",
+                MarginPreset::Wide => "wide",
+            }
+            .to_owned(),
+            page_break_between_files: self.pdf_studio.config.page_break_between_files,
+            show_page_numbers: self.pdf_studio.config.show_page_numbers,
+            include_toc: self.pdf_studio.config.include_toc,
+        };
+        let _ = cfg.save_for_workspace(ws.root());
+    }
+
+    fn collect_pdf_bundle_inputs(&self) -> Vec<BundleInputFile> {
+        let Some(ws) = &self.workspace else {
+            return Vec::new();
+        };
+        self.pdf_studio
+            .entries
+            .iter()
+            .filter(|entry| entry.included)
+            .filter_map(|entry| {
+                let doc_id = DocumentId::from_path(&entry.relative_path);
+                let content = ws
+                    .buffer(&doc_id)
+                    .map(folio_workspace::DocumentBuffer::text)
+                    .or_else(|| {
+                        std::fs::read_to_string(ws.root().join(&entry.relative_path)).ok()
+                    })?;
+                Some(BundleInputFile {
+                    relative_path: entry.relative_path.clone(),
+                    content,
+                    is_markdown: entry.is_markdown,
+                })
+            })
+            .collect()
+    }
+
+    fn recompile_pdf_studio(&mut self, cx: &mut Context<Self>) {
+        self.persist_pdf_studio();
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let inputs = self.collect_pdf_bundle_inputs();
+        if inputs.is_empty() {
+            self.pdf_studio.pages.clear();
+            self.pdf_studio.error = None;
+            self.pdf_studio.compiling = false;
+            cx.notify();
+            return;
+        }
+        let resolver = build_typst_resolver(ws, None);
+        let config = self.pdf_studio.config.clone();
+        self.pdf_studio.compiling = true;
+        self.pdf_studio.error = None;
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let engine = TypstEngine::new();
+                    compile_bundle_preview(&engine, &inputs, &config, &resolver)
+                })
+                .await;
+
+            let _ = this.update(cx, |shell, cx| {
+                shell.pdf_studio.compiling = false;
+                match result {
+                    Ok(bundle) => {
+                        shell.pdf_studio.pages = bundle
+                            .compiled
+                            .pages()
+                            .iter()
+                            .filter_map(|page| match page.content() {
+                                RenderedContent::Svg(svg) => Some(Arc::new(Image::from_bytes(
+                                    ImageFormat::Svg,
+                                    svg.as_bytes().to_vec(),
+                                ))),
+                                RenderedContent::Rgba { .. } => None,
+                            })
+                            .collect();
+                        shell.pdf_studio.error = None;
+                    }
+                    Err(err) => {
+                        shell.pdf_studio.error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let inputs = self.collect_pdf_bundle_inputs();
+        if inputs.is_empty() {
+            return;
+        }
+        let outputs_dir = ws.root().join("outputs");
+        let default_dir = if outputs_dir.is_dir() {
+            outputs_dir
+        } else {
+            ws.root().to_path_buf()
+        };
+        let default_name = ws.root().file_name().map_or_else(
+            || "document.pdf".to_owned(),
+            |n| format!("{}.pdf", n.to_string_lossy()),
+        );
+        let resolver = build_typst_resolver(ws, None);
+        let config = self.pdf_studio.config.clone();
+        let receiver = cx.prompt_for_new_path(&default_dir, Some(&default_name));
+
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = receiver.await else {
+                return;
+            };
+            let dest_for_msg = dest.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let engine = TypstEngine::new();
+                    let bytes = export_bundle_pdf(&engine, &inputs, &config, &resolver)
+                        .map_err(|err| err.to_string())?;
+                    std::fs::write(&dest, bytes).map_err(|err| err.to_string())?;
+                    Ok::<(), String>(())
+                })
+                .await;
+
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(()) => {
+                        shell.pdf_studio.error = None;
+                        let msg = shell.t(&LocalizedMessage::new(keys::PDF_EXPORT_SUCCESS)
+                            .with_arg("path", dest_for_msg.to_string_lossy().into_owned()));
+                        shell.pdf_studio.status_note = Some(msg.to_string());
+                    }
+                    Err(err) => {
+                        shell.pdf_studio.error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_locale(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1961,6 +2211,14 @@ impl FolioShell {
                     .tooltip(preview_tooltip)
                     .on_click(cx.listener(Self::toggle_preview)),
             )
+            .children(self.workspace.is_some().then(|| {
+                Button::new("shell-open-pdf-studio")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::FileDown)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::PDF_ACTION_OPEN)))
+                    .on_click(cx.listener(Self::open_pdf_studio))
+            }))
             .child(
                 Button::new("shell-toggle-locale")
                     .ghost()
@@ -4133,6 +4391,115 @@ impl FolioShell {
         if self.settings_open {
             return self.render_settings_view(cx).into_any_element();
         }
+        if self.pdf_studio.open {
+            let total = self.pdf_studio.pages.len().max(1);
+            let page_count_label = if self.pdf_studio.pages.is_empty() {
+                SharedString::default()
+            } else {
+                self.t(&LocalizedMessage::new(keys::PDF_PAGE_COUNTER)
+                    .with_arg("current", "1")
+                    .with_arg("total", total.to_string()))
+            };
+            let labels = PdfStudioLabels {
+                title: self.t(&LocalizedMessage::new(keys::PDF_STUDIO_TITLE)),
+                files_heading: self.t(&LocalizedMessage::new(keys::PDF_FILES_HEADING)),
+                layout_heading: self.t(&LocalizedMessage::new(keys::PDF_LAYOUT_HEADING)),
+                paper_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_PAPER)),
+                orientation_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_ORIENTATION)),
+                margins_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_MARGINS)),
+                page_break_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_PAGE_BREAK)),
+                page_numbers_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_PAGE_NUMBERS)),
+                toc_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_TOC)),
+                empty_selection: self.t(&LocalizedMessage::new(keys::PDF_EMPTY_SELECTION)),
+                compiling_label: self.t(&LocalizedMessage::new(keys::PREVIEW_COMPILING)),
+                export_label: self.t(&LocalizedMessage::new(keys::PDF_ACTION_EXPORT)),
+                page_count_label,
+            };
+            let entity = cx.entity();
+            return render_pdf_studio(
+                &self.pdf_studio,
+                &labels,
+                cx.listener(Self::close_pdf_studio),
+                cx.listener(Self::export_pdf_studio),
+                cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.config.paper = match this.pdf_studio.config.paper {
+                        PaperSize::A4 => PaperSize::Letter,
+                        PaperSize::Letter => PaperSize::Legal,
+                        PaperSize::Legal => PaperSize::A4,
+                    };
+                    this.recompile_pdf_studio(cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.config.orientation = match this.pdf_studio.config.orientation {
+                        PageOrientation::Portrait => PageOrientation::Landscape,
+                        PageOrientation::Landscape => PageOrientation::Portrait,
+                    };
+                    this.recompile_pdf_studio(cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.config.margin = match this.pdf_studio.config.margin {
+                        MarginPreset::Normal => MarginPreset::Narrow,
+                        MarginPreset::Narrow => MarginPreset::Wide,
+                        MarginPreset::Wide => MarginPreset::Normal,
+                    };
+                    this.recompile_pdf_studio(cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.zoom_pct = this.pdf_studio.zoom_pct.saturating_sub(25).max(75);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.zoom_pct = (this.pdf_studio.zoom_pct + 25).min(150);
+                    cx.notify();
+                }),
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.pdf_studio.config.page_break_between_files = *checked;
+                    this.recompile_pdf_studio(cx);
+                }),
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.pdf_studio.config.show_page_numbers = *checked;
+                    this.recompile_pdf_studio(cx);
+                }),
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.pdf_studio.config.include_toc = *checked;
+                    this.recompile_pdf_studio(cx);
+                }),
+                cx,
+                move |idx| {
+                    let ent_toggle = entity.clone();
+                    let ent_up = entity.clone();
+                    let ent_down = entity.clone();
+                    (
+                        Box::new(move |checked: &bool, _, app| {
+                            let val = *checked;
+                            ent_toggle.update(app, |this, cx| {
+                                if let Some(entry) = this.pdf_studio.entries.get_mut(idx) {
+                                    entry.included = val;
+                                    this.recompile_pdf_studio(cx);
+                                }
+                            });
+                        }),
+                        Box::new(move |_, _, app| {
+                            ent_up.update(app, |this, cx| {
+                                if idx > 0 && idx < this.pdf_studio.entries.len() {
+                                    this.pdf_studio.entries.swap(idx, idx - 1);
+                                    this.recompile_pdf_studio(cx);
+                                }
+                            });
+                        }),
+                        Box::new(move |_, _, app| {
+                            ent_down.update(app, |this, cx| {
+                                if idx + 1 < this.pdf_studio.entries.len() {
+                                    this.pdf_studio.entries.swap(idx, idx + 1);
+                                    this.recompile_pdf_studio(cx);
+                                }
+                            });
+                        }),
+                    )
+                },
+            )
+            .into_any_element();
+        }
         if let Some(detail) = self.selected_commit.clone() {
             let large_diff_warning = match &self.commit_diff_status {
                 CommitDiffStatus::LargeSkipped { size_label } => self
@@ -4581,6 +4948,14 @@ impl FolioShell {
             PaletteCommand::OpenFolder,
             "app-menu:open-folder",
             "Ctrl-O",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::ExportPdf,
+            "app-menu:export-pdf",
+            "",
             self,
             cx,
         );

@@ -1,0 +1,671 @@
+//! Multi-file Typst & Markdown bundle composition for paginated PDF preview and export.
+
+use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
+
+use folio_core::{
+    CompiledDocument, CoreError, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId,
+    DocumentSnapshot, ExportFormat, WorkspaceFileResolver,
+};
+
+use crate::TypstEngine;
+
+/// Standard paper dimensions supported by Folio PDF Studio.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PaperSize {
+    /// ISO A4 (`210mm × 297mm`).
+    #[default]
+    A4,
+    /// US Letter (`8.5in × 11in`).
+    Letter,
+    /// US Legal (`8.5in × 14in`).
+    Legal,
+}
+
+impl PaperSize {
+    /// Typst `paper` identifier.
+    #[must_use]
+    pub const fn typst_name(self) -> &'static str {
+        match self {
+            Self::A4 => "a4",
+            Self::Letter => "us-letter",
+            Self::Legal => "us-legal",
+        }
+    }
+
+    /// Aspect ratio (`width / height`) in portrait orientation.
+    #[must_use]
+    pub const fn portrait_aspect(self) -> f32 {
+        match self {
+            Self::A4 => 210.0 / 297.0,
+            Self::Letter => 8.5 / 11.0,
+            Self::Legal => 8.5 / 14.0,
+        }
+    }
+}
+
+/// Page orientation for PDF layout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageOrientation {
+    /// Taller than wide.
+    #[default]
+    Portrait,
+    /// Wider than tall.
+    Landscape,
+}
+
+/// Page margin preset for PDF layout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MarginPreset {
+    /// Balanced margins (`2.2cm`).
+    #[default]
+    Normal,
+    /// Compact margins (`1.4cm`).
+    Narrow,
+    /// Generous margins (`3.0cm`).
+    Wide,
+}
+
+impl MarginPreset {
+    /// Typst margin value.
+    #[must_use]
+    pub const fn typst_margin(self) -> &'static str {
+        match self {
+            Self::Normal => "2.2cm",
+            Self::Narrow => "1.4cm",
+            Self::Wide => "3.0cm",
+        }
+    }
+}
+
+/// Layout and assembly configuration for a multi-file PDF build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfBundleConfig {
+    /// Target paper size.
+    pub paper: PaperSize,
+    /// Page orientation.
+    pub orientation: PageOrientation,
+    /// Page margin preset.
+    pub margin: MarginPreset,
+    /// Insert a page break between consecutive input files.
+    pub page_break_between_files: bool,
+    /// Render page numbers in the footer (`1 / N`).
+    pub show_page_numbers: bool,
+    /// Insert an automatic table of contents (`#outline()`) at the beginning.
+    pub include_toc: bool,
+}
+
+impl Default for PdfBundleConfig {
+    fn default() -> Self {
+        Self {
+            paper: PaperSize::A4,
+            orientation: PageOrientation::Portrait,
+            margin: MarginPreset::Normal,
+            page_break_between_files: true,
+            show_page_numbers: true,
+            include_toc: false,
+        }
+    }
+}
+
+/// A single ordered source file included in a PDF bundle build.
+#[derive(Debug, Clone)]
+pub struct BundleInputFile {
+    /// Workspace-relative file path.
+    pub relative_path: PathBuf,
+    /// Current document text (including unsaved editor edits).
+    pub content: String,
+    /// `true` for Markdown/hybrid files, `false` for native Typst files.
+    pub is_markdown: bool,
+}
+
+/// Output of a PDF bundle compilation (paginated SVG preview + diagnostics).
+#[derive(Debug)]
+pub struct CompiledPdfBundle {
+    /// Compiled pages ready for paginated SVG display.
+    pub compiled: CompiledDocument,
+    /// Diagnostics emitted during Typst compilation.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Combined Typst source used to build the bundle.
+    pub typst_source: String,
+}
+
+/// Composes an ordered list of Markdown and Typst files into a single Typst document.
+#[must_use]
+pub fn compose_bundle_typst(files: &[BundleInputFile], config: &PdfBundleConfig) -> String {
+    let mut out = String::new();
+    let flipped = config.orientation == PageOrientation::Landscape;
+    let numbering = if config.show_page_numbers {
+        "\"1 / 1\""
+    } else {
+        "none"
+    };
+
+    let _ = writeln!(
+        out,
+        "#set page(paper: \"{}\", flipped: {flipped}, margin: {}, numbering: {numbering})",
+        config.paper.typst_name(),
+        config.margin.typst_margin(),
+    );
+    out.push_str("#set text(size: 10.5pt)\n");
+    out.push_str("#set heading(numbering: none)\n\n");
+
+    if config.include_toc {
+        out.push_str("#outline(indent: auto)\n#pagebreak(weak: true)\n\n");
+    }
+
+    for (idx, file) in files.iter().enumerate() {
+        if idx > 0 && config.page_break_between_files {
+            out.push_str("\n#pagebreak(weak: true)\n\n");
+        }
+        let doc_dir = file.relative_path.parent();
+        if file.is_markdown {
+            out.push_str(&markdown_to_typst(&file.content, doc_dir));
+        } else {
+            out.push_str(&file.content);
+        }
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
+/// Compiles a multi-file PDF bundle into paginated SVG preview pages.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if Typst fails to compile the composed bundle.
+pub fn compile_bundle_preview(
+    engine: &TypstEngine,
+    files: &[BundleInputFile],
+    config: &PdfBundleConfig,
+    resolver: &dyn WorkspaceFileResolver,
+) -> Result<CompiledPdfBundle, CoreError> {
+    let typst_source = compose_bundle_typst(files, config);
+    let snapshot = DocumentSnapshot::new(
+        DocumentId::new("__folio_pdf_bundle__"),
+        PathBuf::from("__folio_pdf_bundle__.typ"),
+        DocumentFormat::TYPST,
+        0,
+        typst_source.clone(),
+    );
+    let compiled = engine.compile(&snapshot, resolver)?;
+    let diagnostics = compiled.diagnostics().to_vec();
+    Ok(CompiledPdfBundle {
+        compiled,
+        diagnostics,
+        typst_source,
+    })
+}
+
+/// Exports a multi-file PDF bundle directly to PDF bytes.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if Typst compilation or PDF generation fails.
+pub fn export_bundle_pdf(
+    engine: &TypstEngine,
+    files: &[BundleInputFile],
+    config: &PdfBundleConfig,
+    resolver: &dyn WorkspaceFileResolver,
+) -> Result<Vec<u8>, CoreError> {
+    let typst_source = compose_bundle_typst(files, config);
+    let snapshot = DocumentSnapshot::new(
+        DocumentId::new("__folio_pdf_bundle__"),
+        PathBuf::from("__folio_pdf_bundle__.typ"),
+        DocumentFormat::TYPST,
+        0,
+        typst_source,
+    );
+    engine.export(&snapshot, resolver, ExportFormat::Pdf)
+}
+
+/// Converts a Markdown (or Markdown + ```` ```{=typst} ```` hybrid) document into Typst markup.
+#[expect(clippy::too_many_lines)]
+#[must_use]
+pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut out = String::with_capacity(markdown.len() + 128);
+    let mut idx = 0;
+    let mut center_depth = 0usize;
+
+    while idx < lines.len() {
+        let line = lines[idx];
+        let trimmed = line.trim();
+
+        // Raw fenced blocks: ```{=typst}, ```{=html}, or regular ```lang code blocks.
+        if let Some((fence_char, fence_len, info)) = parse_fence_open(trimmed) {
+            let mut body = Vec::new();
+            idx += 1;
+            while idx < lines.len() {
+                let candidate = lines[idx].trim();
+                if is_fence_close(candidate, fence_char, fence_len) {
+                    idx += 1;
+                    break;
+                }
+                body.push(lines[idx]);
+                idx += 1;
+            }
+            if info == "{=typst}" {
+                for b in body {
+                    out.push_str(b);
+                    out.push('\n');
+                }
+            } else if info == "{=html}" {
+                // Skip raw HTML blocks in PDF output.
+            } else {
+                let lang = info.split_whitespace().next().unwrap_or("");
+                let _ = writeln!(out, "```{lang}");
+                for b in body {
+                    out.push_str(b);
+                    out.push('\n');
+                }
+                out.push_str("```\n");
+            }
+            continue;
+        }
+
+        // Center container tags (<div align="center">, <p align="center">, <center>).
+        if is_center_open_tag(trimmed) {
+            center_depth += 1;
+            out.push_str("#align(center)[\n");
+            idx += 1;
+            continue;
+        }
+        if is_center_close_tag(trimmed) && center_depth > 0 {
+            center_depth -= 1;
+            out.push_str("]\n");
+            idx += 1;
+            continue;
+        }
+
+        // Standalone <br> or <img ...>.
+        if trimmed.eq_ignore_ascii_case("<br>") || trimmed.eq_ignore_ascii_case("<br/>") {
+            out.push_str("#v(0.6em)\n");
+            idx += 1;
+            continue;
+        }
+        if let Some((src, width)) = parse_html_img_line(trimmed) {
+            let resolved = resolve_asset_rel_path(&src, doc_dir);
+            match width {
+                Some(w) => {
+                    let _ = writeln!(out, "#image(\"{resolved}\", width: {w})");
+                }
+                None => {
+                    let _ = writeln!(out, "#image(\"{resolved}\")");
+                }
+            }
+            idx += 1;
+            continue;
+        }
+
+        // Horizontal rule.
+        if is_horizontal_rule(trimmed) {
+            out.push_str("#line(length: 100%, stroke: 0.5pt + luma(180))\n");
+            idx += 1;
+            continue;
+        }
+
+        // Headings (# .. ######).
+        if let Some((level, rest)) = parse_heading(trimmed) {
+            let eqs = "=".repeat(level);
+            let _ = writeln!(out, "{eqs} {}", format_inline_typst(rest));
+            idx += 1;
+            continue;
+        }
+
+        // GFM pipe table.
+        if trimmed.starts_with('|')
+            && idx + 1 < lines.len()
+            && is_table_separator(lines[idx + 1].trim())
+        {
+            let headers = split_table_row(trimmed);
+            let cols = headers.len().max(1);
+            idx += 2;
+            let mut rows = Vec::new();
+            while idx < lines.len() && lines[idx].trim().starts_with('|') {
+                rows.push(split_table_row(lines[idx].trim()));
+                idx += 1;
+            }
+            let _ = writeln!(
+                out,
+                "#table(columns: {cols}, stroke: 0.5pt + luma(200), inset: 6pt,"
+            );
+            for cell in headers {
+                let _ = writeln!(out, "  [*{}*],", format_inline_typst(&cell));
+            }
+            for row in rows {
+                for col_idx in 0..cols {
+                    let cell = row.get(col_idx).map_or("", String::as_str);
+                    let _ = writeln!(out, "  [{}],", format_inline_typst(cell));
+                }
+            }
+            out.push_str(")\n");
+            continue;
+        }
+
+        // Blockquote.
+        if let Some(quoted) = trimmed.strip_prefix("> ") {
+            let _ = writeln!(out, "#quote[{}]", format_inline_typst(quoted));
+            idx += 1;
+            continue;
+        }
+
+        // Bullet list (- item or * item).
+        if let Some(item) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            let _ = writeln!(out, "- {}", format_inline_typst(item));
+            idx += 1;
+            continue;
+        }
+
+        // Ordered list (1. item).
+        if let Some(item) = strip_ordered_list_prefix(trimmed) {
+            let _ = writeln!(out, "+ {}", format_inline_typst(item));
+            idx += 1;
+            continue;
+        }
+
+        // Standalone Markdown image ![alt](src){width=65%}.
+        if let Some((src, width)) = parse_markdown_image_line(trimmed) {
+            let resolved = resolve_asset_rel_path(&src, doc_dir);
+            match width {
+                Some(w) => {
+                    let _ = writeln!(out, "#image(\"{resolved}\", width: {w})");
+                }
+                None => {
+                    let _ = writeln!(out, "#image(\"{resolved}\")");
+                }
+            }
+            idx += 1;
+            continue;
+        }
+
+        if trimmed.is_empty() {
+            out.push('\n');
+        } else {
+            let _ = writeln!(out, "{}", format_inline_typst(line));
+        }
+        idx += 1;
+    }
+
+    while center_depth > 0 {
+        out.push_str("]\n");
+        center_depth -= 1;
+    }
+
+    out
+}
+
+fn parse_fence_open(trimmed: &str) -> Option<(char, usize, &str)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let len = trimmed.chars().take_while(|&c| c == first).count();
+    if len < 3 {
+        return None;
+    }
+    Some((first, len, trimmed[len..].trim()))
+}
+
+fn is_fence_close(trimmed: &str, fence_char: char, min_len: usize) -> bool {
+    let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+    count >= min_len && trimmed[count..].trim().is_empty()
+}
+
+fn is_center_open_tag(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "<center>"
+        || (lower.starts_with("<div") && lower.contains("align=\"center\""))
+        || (lower.starts_with("<p") && lower.contains("align=\"center\""))
+}
+
+fn is_center_close_tag(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "</center>" || lower == "</div>" || lower == "</p>"
+}
+
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    (trimmed.len() >= 3 && trimmed.chars().all(|c| c == '-'))
+        || (trimmed.len() >= 3 && trimmed.chars().all(|c| c == '*'))
+}
+
+fn parse_heading(trimmed: &str) -> Option<(usize, &str)> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = trimmed[hashes..].strip_prefix(' ')?;
+    Some((hashes, rest.trim()))
+}
+
+fn is_table_separator(trimmed: &str) -> bool {
+    trimmed.starts_with('|')
+        && trimmed.contains('-')
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+fn split_table_row(trimmed: &str) -> Vec<String> {
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    inner
+        .split('|')
+        .map(|cell| cell.trim().to_owned())
+        .collect()
+}
+
+fn strip_ordered_list_prefix(trimmed: &str) -> Option<&str> {
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    trimmed[digits..].strip_prefix(". ")
+}
+
+fn parse_html_img_line(trimmed: &str) -> Option<(String, Option<String>)> {
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("<img ") {
+        return None;
+    }
+    let src = extract_attr(trimmed, "src")?;
+    let width = extract_attr(trimmed, "width").map(|w| normalize_typst_length(&w));
+    Some((src, width))
+}
+
+fn parse_markdown_image_line(trimmed: &str) -> Option<(String, Option<String>)> {
+    if !trimmed.starts_with("![") {
+        return None;
+    }
+    let close_alt = trimmed.find("](")?;
+    let rest = &trimmed[close_alt + 2..];
+    let close_url = rest.find(')')?;
+    let src = rest[..close_url].trim().to_owned();
+    let after = rest[close_url + 1..].trim();
+    if !(after.is_empty() || after.starts_with('{') && after.ends_with('}')) {
+        return None;
+    }
+    let width = after
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .and_then(|attrs| {
+            attrs.split_whitespace().find_map(|tok| {
+                tok.strip_prefix("width=")
+                    .map(|val| normalize_typst_length(val.trim_matches('"')))
+            })
+        });
+    Some((src, width))
+}
+
+fn extract_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{name}=\"");
+    let start = lower.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')?;
+    Some(tag[start..start + end].to_owned())
+}
+
+fn normalize_typst_length(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(px_val) = trimmed.strip_suffix("px") {
+        format!("{px_val}pt")
+    } else if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        format!("{trimmed}pt")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn resolve_asset_rel_path(src: &str, doc_dir: Option<&Path>) -> String {
+    if src.starts_with("http://") || src.starts_with("https://") {
+        return src.to_owned();
+    }
+    let base = doc_dir.unwrap_or_else(|| Path::new(""));
+    let joined = base.join(src);
+    let mut parts: Vec<String> = Vec::new();
+    for comp in joined.components() {
+        match comp {
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    if parts.is_empty() {
+        src.to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn format_inline_typst(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    let bytes = input.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // Inline code `...`.
+        if bytes[i] == b'`'
+            && let Some(end) = input[i + 1..].find('`')
+        {
+            let code = &input[i + 1..i + 1 + end];
+            out.push('`');
+            out.push_str(code);
+            out.push('`');
+            i += end + 2;
+            continue;
+        }
+
+        // Bold **...**.
+        if input[i..].starts_with("**")
+            && let Some(end) = input[i + 2..].find("**")
+        {
+            let inner = &input[i + 2..i + 2 + end];
+            out.push('*');
+            out.push_str(&format_inline_typst(inner));
+            out.push('*');
+            i += end + 4;
+            continue;
+        }
+
+        // Italic *...*.
+        if bytes[i] == b'*'
+            && let Some(end) = input[i + 1..].find('*')
+        {
+            let inner = &input[i + 1..i + 1 + end];
+            out.push('_');
+            out.push_str(&format_inline_typst(inner));
+            out.push('_');
+            i += end + 2;
+            continue;
+        }
+
+        // Inline link [label](url).
+        if bytes[i] == b'['
+            && let Some(close_bracket) = input[i + 1..].find("](")
+            && let Some(close_paren) = input[i + 1 + close_bracket + 2..].find(')')
+        {
+            let label = &input[i + 1..i + 1 + close_bracket];
+            let url_start = i + 1 + close_bracket + 2;
+            let url = &input[url_start..url_start + close_paren];
+            let _ = write!(out, "#link(\"{url}\")[{}]", format_inline_typst(label));
+            i = url_start + close_paren + 1;
+            continue;
+        }
+
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        match ch {
+            '#' | '$' | '@' | '<' | '>' | '\\' | '*' | '_' | '[' | ']' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_markdown_headings_tables_and_typst_blocks() {
+        let md = "\
+<div align=\"center\">
+<img src=\"../assets/logo.png\" width=\"150px\">
+
+# Title
+</div>
+
+**Bold** and *italic* with `code` and $100.
+
+| Col A | Col B |
+| :--- | :--- |
+| 1 | 2 |
+
+```{=typst}
+#v(0.5em)
+```
+";
+        let typst = markdown_to_typst(md, Some(Path::new("chapters")));
+        assert!(typst.contains("#align(center)["));
+        assert!(typst.contains("#image(\"assets/logo.png\", width: 150pt)"));
+        assert!(typst.contains("= Title"));
+        assert!(typst.contains("*Bold* and _italic_ with `code` and \\$100."));
+        assert!(typst.contains("#table(columns: 2"));
+        assert!(typst.contains("#v(0.5em)"));
+    }
+
+    #[test]
+    fn composes_ordered_bundle_with_page_breaks() {
+        let files = vec![
+            BundleInputFile {
+                relative_path: PathBuf::from("01.md"),
+                content: "# First".to_owned(),
+                is_markdown: true,
+            },
+            BundleInputFile {
+                relative_path: PathBuf::from("02.typ"),
+                content: "= Second".to_owned(),
+                is_markdown: false,
+            },
+        ];
+        let typst = compose_bundle_typst(&files, &PdfBundleConfig::default());
+        assert!(typst.contains("paper: \"a4\""));
+        assert!(typst.contains("= First"));
+        assert!(typst.contains("#pagebreak(weak: true)"));
+        assert!(typst.contains("= Second"));
+    }
+}

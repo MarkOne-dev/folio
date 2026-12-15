@@ -7,6 +7,7 @@ mod file_tree;
 mod git_panel;
 mod new_project_modal;
 mod pane_tree;
+mod pdf_studio;
 mod preview;
 mod project_search;
 mod settings_view;
