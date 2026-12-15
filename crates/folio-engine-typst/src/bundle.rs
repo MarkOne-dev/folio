@@ -267,6 +267,18 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
             continue;
         }
 
+        // Skip single-line or multi-line HTML comments <!-- ... -->.
+        if trimmed.starts_with("<!--") {
+            if !trimmed.contains("-->") {
+                idx += 1;
+                while idx < lines.len() && !lines[idx].contains("-->") {
+                    idx += 1;
+                }
+            }
+            idx += 1;
+            continue;
+        }
+
         // Center container tags (<div align="center">, <p align="center">, <center>).
         if is_center_open_tag(trimmed) {
             center_depth += 1;
@@ -568,9 +580,7 @@ fn format_inline_typst(input: &str) -> String {
             && let Some(end) = input[i + 2..].find("**")
         {
             let inner = &input[i + 2..i + 2 + end];
-            out.push('*');
-            out.push_str(&format_inline_typst(inner));
-            out.push('*');
+            let _ = write!(out, "#strong[{}]", format_inline_typst(inner));
             i += end + 4;
             continue;
         }
@@ -580,9 +590,7 @@ fn format_inline_typst(input: &str) -> String {
             && let Some(end) = input[i + 1..].find('*')
         {
             let inner = &input[i + 1..i + 1 + end];
-            out.push('_');
-            out.push_str(&format_inline_typst(inner));
-            out.push('_');
+            let _ = write!(out, "#emph[{}]", format_inline_typst(inner));
             i += end + 2;
             continue;
         }
@@ -595,7 +603,8 @@ fn format_inline_typst(input: &str) -> String {
             let label = &input[i + 1..i + 1 + close_bracket];
             let url_start = i + 1 + close_bracket + 2;
             let url = &input[url_start..url_start + close_paren];
-            let _ = write!(out, "#link(\"{url}\")[{}]", format_inline_typst(label));
+            let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
+            let _ = write!(out, "#link(\"{safe_url}\")[{}]", format_inline_typst(label));
             i = url_start + close_paren + 1;
             continue;
         }
@@ -643,7 +652,7 @@ mod tests {
         assert!(typst.contains("#align(center)["));
         assert!(typst.contains("#image(\"assets/logo.png\", width: 150pt)"));
         assert!(typst.contains("= Title"));
-        assert!(typst.contains("*Bold* and _italic_ with `code` and \\$100."));
+        assert!(typst.contains("#strong[Bold] and #emph[italic] with `code` and \\$100."));
         assert!(typst.contains("#table(columns: 2"));
         assert!(typst.contains("#v(0.5em)"));
     }

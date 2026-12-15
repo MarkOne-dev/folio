@@ -57,7 +57,9 @@ use crate::new_project_modal::{
     NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
 };
 use crate::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
-use crate::pdf_studio::{PdfBundleEntry, PdfStudioLabels, PdfStudioState, render_pdf_studio};
+use crate::pdf_studio::{
+    DraggedPdfEntry, PdfBundleEntry, PdfStudioLabels, PdfStudioState, render_pdf_studio,
+};
 use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
@@ -1736,7 +1738,7 @@ impl FolioShell {
                 shell.pdf_studio.compiling = false;
                 match result {
                     Ok(bundle) => {
-                        shell.pdf_studio.pages = bundle
+                        let pages: Vec<Arc<Image>> = bundle
                             .compiled
                             .pages()
                             .iter()
@@ -1748,7 +1750,18 @@ impl FolioShell {
                                 RenderedContent::Rgba { .. } => None,
                             })
                             .collect();
-                        shell.pdf_studio.error = None;
+                        if pages.is_empty() && !bundle.diagnostics.is_empty() {
+                            let msgs: Vec<String> = bundle
+                                .diagnostics
+                                .iter()
+                                .take(5)
+                                .map(|d| shell.t(d.message()).to_string())
+                                .collect();
+                            shell.pdf_studio.error = Some(msgs.join("\n"));
+                        } else {
+                            shell.pdf_studio.error = None;
+                        }
+                        shell.pdf_studio.pages = pages;
                     }
                     Err(err) => {
                         shell.pdf_studio.error = Some(err.to_string());
@@ -4467,8 +4480,7 @@ impl FolioShell {
                 cx,
                 move |idx| {
                     let ent_toggle = entity.clone();
-                    let ent_up = entity.clone();
-                    let ent_down = entity.clone();
+                    let ent_drop = entity.clone();
                     (
                         Box::new(move |checked: &bool, _, app| {
                             let val = *checked;
@@ -4479,18 +4491,13 @@ impl FolioShell {
                                 }
                             });
                         }),
-                        Box::new(move |_, _, app| {
-                            ent_up.update(app, |this, cx| {
-                                if idx > 0 && idx < this.pdf_studio.entries.len() {
-                                    this.pdf_studio.entries.swap(idx, idx - 1);
-                                    this.recompile_pdf_studio(cx);
-                                }
-                            });
-                        }),
-                        Box::new(move |_, _, app| {
-                            ent_down.update(app, |this, cx| {
-                                if idx + 1 < this.pdf_studio.entries.len() {
-                                    this.pdf_studio.entries.swap(idx, idx + 1);
+                        Box::new(move |drag: &DraggedPdfEntry, _, app| {
+                            let from = drag.source_idx;
+                            ent_drop.update(app, |this, cx| {
+                                let len = this.pdf_studio.entries.len();
+                                if from < len && idx < len && from != idx {
+                                    let item = this.pdf_studio.entries.remove(from);
+                                    this.pdf_studio.entries.insert(idx, item);
                                     this.recompile_pdf_studio(cx);
                                 }
                             });
