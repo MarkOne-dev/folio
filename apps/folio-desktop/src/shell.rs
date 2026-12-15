@@ -34,10 +34,11 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
 };
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
-    Image, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, img, point, px, relative,
+    App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
+    Focusable as _, FontWeight, Image, ImageSource, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, PathPromptOptions, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    img, point, px, relative,
 };
 
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
@@ -209,6 +210,7 @@ pub struct FolioShell {
     pane_editors: HashMap<PaneId, PaneEditor>,
     pane_preview_scrolls: HashMap<PaneId, ScrollHandle>,
     doc_previews: HashMap<DocumentId, PreviewContent>,
+    drag_split_target: Option<(PaneId, DropPlacement)>,
     syncing_editor: bool,
     preview: PreviewContent,
     preview_scroll: ScrollHandle,
@@ -396,6 +398,7 @@ impl FolioShell {
             pane_editors: HashMap::new(),
             pane_preview_scrolls: HashMap::new(),
             doc_previews: HashMap::new(),
+            drag_split_target: None,
             syncing_editor: false,
             preview: PreviewContent::Empty,
             preview_scroll,
@@ -1729,6 +1732,7 @@ impl FolioShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.drag_split_target = None;
         let new_pane = self.pane_tree.drop_tab(
             drag.source_pane,
             drag.tab,
@@ -3151,104 +3155,63 @@ impl FolioShell {
         bar
     }
 
-    fn render_pane_drop_zones(pane_id: PaneId, cx: &mut Context<Self>) -> impl IntoElement {
-        let zone = |placement: DropPlacement,
-                    top: Option<f32>,
-                    bottom: Option<f32>,
-                    left: Option<f32>,
-                    right: Option<f32>,
-                    w_frac: Option<f32>,
-                    h_frac: Option<f32>| {
-            let mut el = div()
-                .id(ElementId::Name(
-                    format!("pane-drop-{}-{placement:?}", pane_id.0).into(),
-                ))
-                .absolute();
-            if let Some(t) = top {
-                el = el.top(relative(t));
-            }
-            if let Some(b) = bottom {
-                el = el.bottom(relative(b));
-            }
-            if let Some(l) = left {
-                el = el.left(relative(l));
-            }
-            if let Some(r) = right {
-                el = el.right(relative(r));
-            }
-            if let Some(w) = w_frac {
-                el = el.w(relative(w));
-            }
-            if let Some(h) = h_frac {
-                el = el.h(relative(h));
-            }
-            el.drag_over::<DraggedTab>(|this, _, _, cx| {
-                this.bg(cx.theme().tokens.drop_target)
-                    .border_2()
-                    .border_color(cx.theme().drag_border)
-            })
-            .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
-                this.handle_tab_drop(drag.clone(), pane_id, placement, None, window, cx);
-            }))
-        };
+    fn compute_drop_placement(bounds: Bounds<Pixels>, position: Point<Pixels>) -> DropPlacement {
+        const DROP_TARGET_SIZE: f32 = 0.2;
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        if width <= 0.0 || height <= 0.0 {
+            return DropPlacement::Center;
+        }
+        let edge_size = width.min(height) * DROP_TARGET_SIZE;
+        let rel_x = f32::from(position.x - bounds.left());
+        let rel_y = f32::from(position.y - bounds.top());
 
-        div()
-            .size_full()
+        if rel_x < edge_size
+            || rel_x > width - edge_size
+            || rel_y < edge_size
+            || rel_y > height - edge_size
+        {
+            let candidates = [
+                (DropPlacement::Left, rel_x),
+                (DropPlacement::Right, width - rel_x),
+                (DropPlacement::Top, rel_y),
+                (DropPlacement::Bottom, height - rel_y),
+            ];
+            candidates
+                .into_iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(DropPlacement::Center, |(placement, _)| placement)
+        } else {
+            DropPlacement::Center
+        }
+    }
+
+    fn render_drop_target_overlay(
+        placement: DropPlacement,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let base = div()
             .absolute()
-            .top_0()
-            .left_0()
-            .child(zone(
-                DropPlacement::Top,
-                Some(0.0),
-                None,
-                Some(0.0),
-                None,
-                Some(1.0),
-                Some(0.25),
-            ))
-            .child(zone(
-                DropPlacement::Bottom,
-                None,
-                Some(0.0),
-                Some(0.0),
-                None,
-                Some(1.0),
-                Some(0.25),
-            ))
-            .child(zone(
-                DropPlacement::Left,
-                Some(0.25),
-                None,
-                Some(0.0),
-                None,
-                Some(0.25),
-                Some(0.5),
-            ))
-            .child(zone(
-                DropPlacement::Right,
-                Some(0.25),
-                None,
-                None,
-                Some(0.0),
-                Some(0.25),
-                Some(0.5),
-            ))
-            .child(zone(
-                DropPlacement::Center,
-                Some(0.25),
-                None,
-                Some(0.25),
-                None,
-                Some(0.5),
-                Some(0.5),
-            ))
+            .bg(cx.theme().tokens.drop_target)
+            .border_2()
+            .border_color(cx.theme().drag_border)
+            .rounded(cx.theme().radius);
+
+        match placement {
+            DropPlacement::Left => base.top_0().left_0().w(relative(0.5)).h_full(),
+            DropPlacement::Right => base.top_0().right_0().w(relative(0.5)).h_full(),
+            DropPlacement::Top => base.top_0().left_0().w_full().h(relative(0.5)),
+            DropPlacement::Bottom => base.bottom_0().left_0().w_full().h(relative(0.5)),
+            DropPlacement::Center => base.top_0().left_0().size_full(),
+        }
     }
 
     #[expect(clippy::too_many_lines)]
     fn render_pane_node(&self, node: &PaneNode, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         match node {
             PaneNode::Split { id, axis, children } => {
-                let split_id = ElementId::Name(format!("pane-split-{}", id.0).into());
+                let split_id =
+                    ElementId::Name(format!("pane-split-{}-{}", id.0, children.len()).into());
                 match axis {
                     SplitAxis::Horizontal => {
                         let mut group = h_resizable(split_id);
@@ -3343,13 +3306,52 @@ impl FolioShell {
                     .child(self.render_pane_tab_bar(pane_id, tabs, active.as_ref(), is_focused, cx))
                     .child(
                         div()
+                            .id(ElementId::Name(format!("pane-body-{}", pane_id.0).into()))
                             .flex_1()
                             .min_h_0()
                             .w_full()
                             .relative()
                             .overflow_hidden()
+                            .on_drag_move(cx.listener(
+                                move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                                    if event.bounds.contains(&event.event.position) {
+                                        let placement = Self::compute_drop_placement(
+                                            event.bounds,
+                                            event.event.position,
+                                        );
+                                        let next = Some((pane_id, placement));
+                                        if this.drag_split_target != next {
+                                            this.drag_split_target = next;
+                                            cx.notify();
+                                        }
+                                    }
+                                },
+                            ))
+                            .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                                let placement = this
+                                    .drag_split_target
+                                    .and_then(|(id, dir)| (id == pane_id).then_some(dir))
+                                    .unwrap_or(DropPlacement::Center);
+                                this.handle_tab_drop(
+                                    drag.clone(),
+                                    pane_id,
+                                    placement,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }))
                             .child(body)
-                            .children(has_drag.then(|| Self::render_pane_drop_zones(pane_id, cx))),
+                            .children(
+                                has_drag
+                                    .then_some(self.drag_split_target)
+                                    .flatten()
+                                    .and_then(|(target_id, placement)| {
+                                        (target_id == pane_id).then(|| {
+                                            Self::render_drop_target_overlay(placement, cx)
+                                        })
+                                    }),
+                            ),
                     )
                     .children(
                         (is_focused && self.file_find_open).then(|| self.render_file_find_bar(cx)),
