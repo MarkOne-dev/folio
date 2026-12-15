@@ -352,138 +352,148 @@ where
         .child(
             div()
                 .w_full()
-                .h(px(36.0))
                 .flex_shrink_0()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_3()
+                .v_flex()
+                .gap_2p5()
+                .px_4()
+                .py_3()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(
                     div()
+                        .w_full()
                         .h_flex()
                         .items_center()
-                        .gap_2()
-                        .min_w_0()
+                        .justify_between()
+                        .gap_3()
                         .child(
-                            Button::new("commit-copy-hash")
-                                .ghost()
-                                .xsmall()
-                                .label(SharedString::from(summary.short_hash.clone()))
-                                .tooltip(labels.copy_hash_tooltip.clone())
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        full_hash.clone(),
-                                    ));
-                                }),
-                        )
-                        .child(if let Some(avatar) = author_avatar {
-                            img(ImageSource::Image(avatar))
-                                .w(px(22.0))
-                                .h(px(22.0))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .into_any_element()
-                        } else {
                             div()
-                                .w(px(22.0))
-                                .h(px(22.0))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .flex()
+                                .h_flex()
                                 .items_center()
-                                .justify_center()
-                                .bg(avatar_bg.opacity(0.2))
-                                .border_1()
-                                .border_color(avatar_bg)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().foreground)
-                                .child(initials)
-                                .into_any_element()
-                        })
+                                .gap_3()
+                                .min_w_0()
+                                .child(if let Some(avatar) = author_avatar {
+                                    img(ImageSource::Image(avatar))
+                                        .w(px(36.0))
+                                        .h(px(36.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .w(px(36.0))
+                                        .h(px(36.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(avatar_bg.opacity(0.2))
+                                        .border_1()
+                                        .border_color(avatar_bg)
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().foreground)
+                                        .child(initials)
+                                        .into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .v_flex()
+                                        .gap_0p5()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().foreground)
+                                                .truncate()
+                                                .child(SharedString::from(
+                                                    summary.author_name.clone(),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .truncate()
+                                                .child(SharedString::from(format!(
+                                                    "{} · {}",
+                                                    summary.relative_date, summary.author_email
+                                                ))),
+                                        ),
+                                ),
+                        )
                         .child(
                             div()
-                                .text_xs()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .child(
+                                    Button::new("commit-copy-hash")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Copy)
+                                        .label(SharedString::from(summary.short_hash.clone()))
+                                        .tooltip(labels.copy_hash_tooltip.clone())
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                full_hash.clone(),
+                                            ));
+                                        }),
+                                )
+                                .child(
+                                    Button::new("commit-mode-unified")
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(current_mode == DiffMode::Unified)
+                                        .label(labels.mode_unified.clone())
+                                        .on_click(move |_, window, cx| {
+                                            on_set_unified(DiffMode::Unified, window, cx);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("commit-mode-split")
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(current_mode == DiffMode::Split)
+                                        .label(labels.mode_split.clone())
+                                        .on_click(move |_, window, cx| {
+                                            on_set_split(DiffMode::Split, window, cx);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("commit-detail-close")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .on_click(on_close),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .pl(px(48.0))
+                        .child(
+                            div()
+                                .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(cx.theme().foreground)
-                                .truncate()
-                                .child(SharedString::from(summary.author_name.clone())),
+                                .child(SharedString::from(summary.subject.clone())),
                         )
-                        .child(
+                        .children((!detail.body.is_empty()).then(|| {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .truncate()
-                                .child(SharedString::from(format!(
-                                    "{} · {}",
-                                    summary.author_email, summary.relative_date
-                                ))),
-                        ),
-                )
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_1()
-                        .flex_shrink_0()
-                        .child(
-                            Button::new("commit-mode-unified")
-                                .ghost()
-                                .xsmall()
-                                .selected(current_mode == DiffMode::Unified)
-                                .label(labels.mode_unified.clone())
-                                .on_click(move |_, window, cx| {
-                                    on_set_unified(DiffMode::Unified, window, cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("commit-mode-split")
-                                .ghost()
-                                .xsmall()
-                                .selected(current_mode == DiffMode::Split)
-                                .label(labels.mode_split.clone())
-                                .on_click(move |_, window, cx| {
-                                    on_set_split(DiffMode::Split, window, cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("commit-detail-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .on_click(on_close),
-                        ),
+                                .child(SharedString::from(detail.body.clone()))
+                        }))
+                        .children((!summary.refs.is_empty()).then_some(refs_row)),
                 ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex_shrink_0()
-                .v_flex()
-                .gap_1()
-                .px_4()
-                .py_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().foreground)
-                        .child(SharedString::from(summary.subject.clone())),
-                )
-                .children((!detail.body.is_empty()).then(|| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(SharedString::from(detail.body.clone()))
-                }))
-                .children((!summary.refs.is_empty()).then_some(refs_row)),
         )
         .child(
             div()
