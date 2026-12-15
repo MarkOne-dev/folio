@@ -194,7 +194,7 @@ impl ProjectTemplate for TypstTemplate {
         ".typ · PDF & reports"
     }
     fn preview_tree(&self) -> &'static str {
-        ".folio/config.toml\nassets/images/\nchapters/01-intro.typ\ntemplates/style.typ\noutputs/\nmain.typ"
+        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── chapters/\n│   └── 01-intro.typ\n├── templates/\n│   └── style.typ\n├── outputs/\n├── main.typ\n└── README.md"
     }
     fn entry_file(&self) -> &'static str {
         "main.typ"
@@ -253,7 +253,7 @@ impl ProjectTemplate for MarkdownTemplate {
         ".md · Web & GitHub"
     }
     fn preview_tree(&self) -> &'static str {
-        ".folio/config.toml\nassets/images/\ncontent/index.md\ncontent/01-intro.md\noutputs/\nREADME.md"
+        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── content/\n│   ├── index.md\n│   └── 01-intro.md\n├── outputs/\n└── README.md"
     }
     fn entry_file(&self) -> &'static str {
         "content/index.md"
@@ -309,7 +309,7 @@ impl ProjectTemplate for DualTemplate {
         "markdown/ + typst/"
     }
     fn preview_tree(&self) -> &'static str {
-        ".folio/config.toml\nassets/images/\nmarkdown/index.md\nmarkdown/01-intro.md\ntypst/main.typ\ntypst/chapters/01-intro.typ\ntypst/templates/style.typ\noutputs/"
+        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── markdown/\n│   ├── index.md\n│   └── 01-intro.md\n├── typst/\n│   ├── chapters/\n│   │   └── 01-intro.typ\n│   ├── templates/\n│   │   └── style.typ\n│   └── main.typ\n├── outputs/\n└── README.md"
     }
     fn entry_file(&self) -> &'static str {
         "markdown/index.md"
@@ -376,7 +376,7 @@ impl ProjectTemplate for HybridTemplate {
         ".md with {=typst}"
     }
     fn preview_tree(&self) -> &'static str {
-        ".folio/config.toml\nassets/images/\ncontent/index.md\ncontent/01-intro.md\ntemplates/style.typ\noutputs/"
+        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── content/\n│   ├── index.md\n│   └── 01-intro.md\n├── templates/\n│   └── style.typ\n├── outputs/\n└── README.md"
     }
     fn entry_file(&self) -> &'static str {
         "content/index.md"
