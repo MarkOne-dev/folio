@@ -173,6 +173,20 @@ pub mod keys {
         MessageKey::from_static("git.diff.large_warning");
     /// Button label allowing the user to load a skipped large diff.
     pub const GIT_DIFF_LOAD_ANYWAY: MessageKey = MessageKey::from_static("git.diff.load_anyway");
+    /// Integrated terminal panel title.
+    pub const TERMINAL_TITLE: MessageKey = MessageKey::from_static("terminal.title");
+    /// Placeholder inside the terminal command input.
+    pub const TERMINAL_PLACEHOLDER: MessageKey = MessageKey::from_static("terminal.placeholder");
+    /// Action tooltip to toggle the integrated terminal panel.
+    pub const TERMINAL_ACTION_TOGGLE: MessageKey = MessageKey::from_static("terminal.action.toggle");
+    /// Action tooltip to clear terminal output.
+    pub const TERMINAL_ACTION_CLEAR: MessageKey = MessageKey::from_static("terminal.action.clear");
+    /// Action tooltip to stop a running command.
+    pub const TERMINAL_ACTION_STOP: MessageKey = MessageKey::from_static("terminal.action.stop");
+    /// Empty state hint when no commands have been run yet.
+    pub const TERMINAL_EMPTY: MessageKey = MessageKey::from_static("terminal.empty");
+    /// Status label while a command is executing.
+    pub const TERMINAL_RUNNING: MessageKey = MessageKey::from_static("terminal.running");
     /// Placeholder inside the branch switcher search input.
     pub const GIT_BRANCH_PLACEHOLDER: MessageKey =
         MessageKey::from_static("git.branch.placeholder");
@@ -322,6 +336,16 @@ pub fn english() -> InMemoryCatalog {
             "Large diff ({size}) — skipped for performance",
         )
         .with_message(keys::GIT_DIFF_LOAD_ANYWAY, "Load diff")
+        .with_message(keys::TERMINAL_TITLE, "Terminal")
+        .with_message(keys::TERMINAL_PLACEHOLDER, "Run a command…")
+        .with_message(keys::TERMINAL_ACTION_TOGGLE, "Toggle Terminal")
+        .with_message(keys::TERMINAL_ACTION_CLEAR, "Clear Terminal")
+        .with_message(keys::TERMINAL_ACTION_STOP, "Stop Command")
+        .with_message(
+            keys::TERMINAL_EMPTY,
+            "Type a shell command below and press Enter.",
+        )
+        .with_message(keys::TERMINAL_RUNNING, "Running…")
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Switch or create branch…")
         .with_message(keys::GIT_BRANCH_CREATE, "Create branch '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No matching branches")
@@ -478,6 +502,16 @@ pub fn spanish() -> InMemoryCatalog {
             "Diff grande ({size}) — omitido por rendimiento",
         )
         .with_message(keys::GIT_DIFF_LOAD_ANYWAY, "Cargar diff")
+        .with_message(keys::TERMINAL_TITLE, "Terminal")
+        .with_message(keys::TERMINAL_PLACEHOLDER, "Ejecuta un comando…")
+        .with_message(keys::TERMINAL_ACTION_TOGGLE, "Mostrar/ocultar terminal")
+        .with_message(keys::TERMINAL_ACTION_CLEAR, "Limpiar terminal")
+        .with_message(keys::TERMINAL_ACTION_STOP, "Detener comando")
+        .with_message(
+            keys::TERMINAL_EMPTY,
+            "Escribe un comando abajo y pulsa Enter.",
+        )
+        .with_message(keys::TERMINAL_RUNNING, "Ejecutando…")
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Cambiar o crear rama…")
         .with_message(keys::GIT_BRANCH_CREATE, "Crear rama '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No hay ramas que coincidan")
