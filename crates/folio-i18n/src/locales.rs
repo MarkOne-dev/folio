@@ -367,10 +367,7 @@ pub fn english() -> InMemoryCatalog {
             keys::VALIDATOR_MARKDOWN_IN_TYPST,
             "Markdown syntax in .typ file; use native Typst syntax instead",
         )
-        .with_message(
-            keys::VALIDATOR_UNCLOSED_BLOCK,
-            "Unclosed block '{block}'",
-        )
+        .with_message(keys::VALIDATOR_UNCLOSED_BLOCK, "Unclosed block '{block}'")
         .with_message(
             keys::VALIDATOR_NON_PORTABLE_PATH,
             "Non-portable backslash in path '{path}'; use '/' instead",
