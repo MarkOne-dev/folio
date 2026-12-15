@@ -192,6 +192,11 @@ pub mod keys {
     /// Setting label: terminal max history entries.
     pub const SETTINGS_TERMINAL_MAX_ENTRIES: MessageKey =
         MessageKey::from_static("settings.terminal.max_entries");
+    /// App menu item: open global TOML settings file.
+    pub const MENU_OPEN_SETTINGS_FILE: MessageKey =
+        MessageKey::from_static("menu.open_settings_file");
+    /// App menu item: quit the application.
+    pub const MENU_QUIT: MessageKey = MessageKey::from_static("menu.quit");
     /// Source control tab label: Changes.
     pub const GIT_TAB_CHANGES: MessageKey = MessageKey::from_static("git.tab.changes");
     /// Source control tab label: Commit History (commits only).
@@ -429,6 +434,8 @@ pub fn english() -> InMemoryCatalog {
             keys::SETTINGS_TERMINAL_MAX_ENTRIES,
             "Max scrollback entries",
         )
+        .with_message(keys::MENU_OPEN_SETTINGS_FILE, "Open Settings File")
+        .with_message(keys::MENU_QUIT, "Quit Folio")
         .with_message(keys::GIT_TAB_CHANGES, "Changes")
         .with_message(keys::GIT_TAB_HISTORY, "History")
         .with_message(keys::GIT_TAB_GRAPH, "Graph")
@@ -662,6 +669,8 @@ pub fn spanish() -> InMemoryCatalog {
             keys::SETTINGS_TERMINAL_MAX_ENTRIES,
             "Máx. entradas en historial",
         )
+        .with_message(keys::MENU_OPEN_SETTINGS_FILE, "Abrir settings.toml")
+        .with_message(keys::MENU_QUIT, "Salir de Folio")
         .with_message(keys::GIT_TAB_CHANGES, "Cambios")
         .with_message(keys::GIT_TAB_HISTORY, "Historial")
         .with_message(keys::GIT_TAB_GRAPH, "Árbol")
