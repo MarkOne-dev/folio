@@ -410,9 +410,8 @@ where
     }
 
     div()
-        .w_full()
-        .h(px(230.0))
-        .flex_shrink_0()
+        .size_full()
+        .min_h_0()
         .v_flex()
         .bg(cx.theme().background)
         .border_t_1()
