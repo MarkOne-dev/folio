@@ -149,6 +149,12 @@ pub struct PdfStudioLabels {
     pub export_label: SharedString,
     /// Formatted page count.
     pub page_count_label: SharedString,
+    /// Engine row label.
+    pub engine_label: SharedString,
+    /// Guidance shown when no `.typ` files exist in the workspace.
+    pub no_typst_files_hint: SharedString,
+    /// Button label to scaffold a starter `main.typ`.
+    pub create_main_typ_label: SharedString,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.
@@ -206,6 +212,7 @@ pub fn render_pdf_studio<V: 'static>(
     on_toggle_page_numbers: impl Fn(&bool, &mut Window, &mut App) + 'static,
     on_toggle_toc: impl Fn(&bool, &mut Window, &mut App) + 'static,
     on_request_visible_pages: impl Fn(std::ops::Range<usize>, &mut App) + 'static,
+    on_create_main_typ: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &mut Context<V>,
     make_row_handlers: impl Fn(
         usize,
@@ -214,7 +221,8 @@ pub fn render_pdf_studio<V: 'static>(
         PdfStudioDrop,
     ),
 ) -> impl IntoElement {
-    let any_included = state.entries.iter().any(|e| e.included);
+    let has_typst_files = state.entries.iter().any(|e| !e.is_toc);
+    let any_included = state.entries.iter().any(|e| !e.is_toc && e.included);
 
     let left_body = match state.active_tab {
         PdfStudioTab::Files => {
@@ -343,6 +351,13 @@ pub fn render_pdf_studio<V: 'static>(
             div()
                 .v_flex()
                 .gap_3()
+                .child(layout_choice_row(
+                    "pdf-engine",
+                    labels.engine_label.clone(),
+                    "Typst (.typ)".into(),
+                    |_, _, _| {},
+                    cx,
+                ))
                 .child(layout_choice_row(
                     "pdf-font-family",
                     labels.font_family_label.clone(),
@@ -540,19 +555,57 @@ pub fn render_pdf_studio<V: 'static>(
             )
             .into_any_element()
     } else if total_pages == 0 {
-        div()
-            .size_full()
-            .v_flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(if state.compiling {
-                labels.compiling_label.clone()
-            } else {
-                labels.empty_selection.clone()
-            })
-            .into_any_element()
+        if state.compiling {
+            div()
+                .size_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(labels.compiling_label.clone())
+                .into_any_element()
+        } else if !has_typst_files {
+            div()
+                .size_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_8()
+                .child(
+                    Icon::new(LucideIcon::FileCode)
+                        .size_8()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.0))
+                        .text_sm()
+                        .text_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(labels.no_typst_files_hint.clone()),
+                )
+                .child(
+                    Button::new("pdf-create-main-typ")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(labels.create_main_typ_label.clone())
+                        .on_click(on_create_main_typ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(labels.empty_selection.clone())
+                .into_any_element()
+        }
     } else {
         let cached_pages = state.page_cache.clone();
         let request_pages = Arc::new(on_request_visible_pages);
