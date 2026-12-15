@@ -11,11 +11,11 @@ use folio_config::{
 };
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
-    RenderedContent, Severity, WorkspaceFileResolver,
+    Severity, WorkspaceFileResolver,
 };
 use folio_engine_typst::{
     BundleInputFile, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig, TypstEngine,
-    available_font_families, compile_bundle_preview, export_bundle_pdf,
+    available_font_families, compile_bundle_document, export_bundle_pdf,
 };
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
@@ -59,7 +59,8 @@ use crate::new_project_modal::{
 };
 use crate::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
 use crate::pdf_studio::{
-    DraggedPdfEntry, PdfBundleEntry, PdfStudioLabels, PdfStudioState, render_pdf_studio,
+    DraggedPdfEntry, PdfBundleEntry, PdfStudioLabels, PdfStudioState, PdfStudioTab,
+    render_pdf_studio,
 };
 use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
@@ -1933,12 +1934,18 @@ impl FolioShell {
 
     fn recompile_pdf_studio(&mut self, cx: &mut Context<Self>) {
         self.persist_pdf_studio();
+        self.pdf_studio.generation += 1;
+        let generation = self.pdf_studio.generation;
+
         let Some(ws) = &self.workspace else {
             return;
         };
         let inputs = self.collect_pdf_bundle_inputs();
         if inputs.is_empty() {
-            self.pdf_studio.pages.clear();
+            self.pdf_studio.debounce_task = None;
+            self.pdf_studio.document = None;
+            self.pdf_studio.page_count = 0;
+            self.pdf_studio.clear_page_cache();
             self.pdf_studio.error = None;
             self.pdf_studio.compiling = false;
             cx.notify();
@@ -1949,39 +1956,33 @@ impl FolioShell {
         self.pdf_studio.compiling = true;
         self.pdf_studio.error = None;
 
-        cx.spawn(async move |this, cx| {
+        self.pdf_studio.debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let engine = TypstEngine::new();
-                    compile_bundle_preview(&engine, &inputs, &config, &resolver)
-                })
+                .spawn(async move { compile_bundle_document(&inputs, &config, &resolver) })
                 .await;
 
             let _ = this.update(cx, |shell, cx| {
+                if shell.pdf_studio.generation != generation {
+                    return;
+                }
                 shell.pdf_studio.compiling = false;
+                shell.pdf_studio.clear_page_cache();
                 match result {
-                    Ok(bundle) => {
-                        let pages: Vec<Arc<Image>> = bundle
-                            .compiled
-                            .pages()
-                            .iter()
-                            .filter_map(|page| match page.content() {
-                                RenderedContent::Svg(svg) => Some(Arc::new(Image::from_bytes(
-                                    ImageFormat::Svg,
-                                    svg.as_bytes().to_vec(),
-                                ))),
-                                RenderedContent::Rgba { .. } => None,
-                            })
-                            .collect();
-                        if pages.is_empty() && !bundle.diagnostics.is_empty() {
-                            let error_diags: Vec<_> = bundle
+                    Ok(doc) => {
+                        let count = doc.page_count();
+                        if count == 0 && !doc.diagnostics.is_empty() {
+                            let error_diags: Vec<_> = doc
                                 .diagnostics
                                 .iter()
                                 .filter(|d| d.severity() == Severity::Error)
                                 .collect();
                             let source_diags: Vec<_> = if error_diags.is_empty() {
-                                bundle.diagnostics.iter().collect()
+                                doc.diagnostics.iter().collect()
                             } else {
                                 error_diags
                             };
@@ -1991,11 +1992,11 @@ impl FolioShell {
                                 .map(|d| {
                                     let base = shell.t(d.message()).to_string();
                                     let offset = d.span().start();
-                                    if offset > 0 && offset <= bundle.typst_source.len() {
-                                        let prefix = &bundle.typst_source[..offset];
+                                    if offset > 0 && offset <= doc.typst_source.len() {
+                                        let prefix = &doc.typst_source[..offset];
                                         let line_no =
                                             prefix.bytes().filter(|&b| b == b'\n').count() + 1;
-                                        let snippet = bundle
+                                        let snippet = doc
                                             .typst_source
                                             .lines()
                                             .nth(line_no.saturating_sub(1))
@@ -2008,19 +2009,65 @@ impl FolioShell {
                                 })
                                 .collect();
                             shell.pdf_studio.error = Some(msgs.join("\n"));
+                            shell.pdf_studio.document = None;
+                            shell.pdf_studio.page_count = 0;
                         } else {
                             shell.pdf_studio.error = None;
+                            shell.pdf_studio.page_count = count;
+                            shell.pdf_studio.document = Some(Arc::new(doc));
                         }
-                        shell.pdf_studio.pages = pages;
                     }
                     Err(err) => {
                         shell.pdf_studio.error = Some(err.to_string());
+                        shell.pdf_studio.document = None;
+                        shell.pdf_studio.page_count = 0;
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
+    }
+
+    fn request_pdf_pages(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        let Some(doc) = self.pdf_studio.document.clone() else {
+            return;
+        };
+        let total = self.pdf_studio.page_count;
+        if total == 0 {
+            return;
+        }
+        let generation = self.pdf_studio.generation;
+        let pixel_per_pt = 1.5 * (f32::from(self.pdf_studio.zoom_pct) / 100.0);
+        let start = range.start.saturating_sub(1);
+        let end = (range.end + 1).min(total);
+
+        for idx in start..end {
+            if self.pdf_studio.page_cache.contains_key(&idx)
+                || self.pdf_studio.in_flight_pages.contains(&idx)
+            {
+                continue;
+            }
+            self.pdf_studio.in_flight_pages.insert(idx);
+            let doc_ref = Arc::clone(&doc);
+            cx.spawn(async move |this, cx| {
+                let png_opt = cx
+                    .background_executor()
+                    .spawn(async move { doc_ref.render_page_png(idx, pixel_per_pt) })
+                    .await;
+                let _ = this.update(cx, |shell, cx| {
+                    if shell.pdf_studio.generation != generation {
+                        return;
+                    }
+                    shell.pdf_studio.in_flight_pages.remove(&idx);
+                    if let Some(png) = png_opt {
+                        let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+                        shell.pdf_studio.cache_page(idx, image);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn export_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -4704,8 +4751,8 @@ impl FolioShell {
             return self.render_settings_view(cx).into_any_element();
         }
         if self.pdf_studio.open {
-            let total = self.pdf_studio.pages.len().max(1);
-            let page_count_label = if self.pdf_studio.pages.is_empty() {
+            let total = self.pdf_studio.page_count;
+            let page_count_label = if total == 0 {
                 SharedString::default()
             } else {
                 self.t(&LocalizedMessage::new(keys::PDF_PAGE_COUNTER)
@@ -4740,11 +4787,19 @@ impl FolioShell {
                 page_count_label,
             };
             let entity = cx.entity();
+            let entity_for_tab = entity.clone();
+            let entity_for_pages = entity.clone();
             return render_pdf_studio(
                 &self.pdf_studio,
                 &labels,
                 cx.listener(Self::close_pdf_studio),
                 cx.listener(Self::export_pdf_studio),
+                move |tab: PdfStudioTab, _, app| {
+                    entity_for_tab.update(app, |this, cx| {
+                        this.pdf_studio.active_tab = tab;
+                        cx.notify();
+                    });
+                },
                 cx.listener(|this, _, _, cx| {
                     this.pdf_studio.config.paper = match this.pdf_studio.config.paper {
                         PaperSize::A4 => PaperSize::Letter,
@@ -4784,10 +4839,12 @@ impl FolioShell {
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.pdf_studio.zoom_pct = this.pdf_studio.zoom_pct.saturating_sub(25).max(75);
+                    this.pdf_studio.clear_page_cache();
                     cx.notify();
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.pdf_studio.zoom_pct = (this.pdf_studio.zoom_pct + 25).min(150);
+                    this.pdf_studio.clear_page_cache();
                     cx.notify();
                 }),
                 cx.listener(|this, checked: &bool, _, cx| {
@@ -4802,6 +4859,11 @@ impl FolioShell {
                     this.pdf_studio.config.include_toc = *checked;
                     this.recompile_pdf_studio(cx);
                 }),
+                move |range: std::ops::Range<usize>, app| {
+                    entity_for_pages.update(app, |this, cx| {
+                        this.request_pdf_pages(range, cx);
+                    });
+                },
                 cx,
                 move |idx| {
                     let ent_toggle = entity.clone();

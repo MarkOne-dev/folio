@@ -1,11 +1,14 @@
-//! PDF Studio view for ordering multi-file bundles, previewing paginated sheets, and exporting PDFs.
+//! PDF Studio view with virtualized on-demand page rasterization and top-level layout tabs.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use folio_engine_typst::{MarginPreset, PageOrientation, PaperSize, PdfBundleConfig};
+use folio_engine_typst::{
+    CompiledPdfDocument, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
+};
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -14,8 +17,19 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, FontWeight, Image, ImageSource,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div, img,
+    px, uniform_list,
 };
+
+/// Active sidebar tab inside PDF Studio.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PdfStudioTab {
+    /// Ordered list of workspace files to include.
+    #[default]
+    Files,
+    /// Paper size, orientation, margins, font family, and font size.
+    Layout,
+}
 
 /// A single workspace file entry in the PDF Studio build order.
 #[derive(Debug, Clone)]
@@ -33,6 +47,8 @@ pub struct PdfBundleEntry {
 pub struct PdfStudioState {
     /// Whether PDF Studio is currently visible.
     pub open: bool,
+    /// Active left-sidebar tab (`Files` or `Layout`).
+    pub active_tab: PdfStudioTab,
     /// Ordered workspace documents.
     pub entries: Vec<PdfBundleEntry>,
     /// Layout and paper options.
@@ -41,8 +57,22 @@ pub struct PdfStudioState {
     pub zoom_pct: u16,
     /// Background compilation in progress.
     pub compiling: bool,
-    /// Rendered SVG pages for sheet preview.
-    pub pages: Vec<Arc<Image>>,
+    /// Compiled paged document kept for on-demand page rasterization.
+    pub document: Option<Arc<CompiledPdfDocument>>,
+    /// Total compiled page count.
+    pub page_count: usize,
+    /// Bounded LRU cache of rasterized PNG page images keyed by `0`-based page index.
+    pub page_cache: HashMap<usize, Arc<Image>>,
+    /// LRU access order for `page_cache` eviction.
+    pub page_lru: VecDeque<usize>,
+    /// Page indices currently being rasterized on background threads.
+    pub in_flight_pages: HashSet<usize>,
+    /// Monotonic generation counter to drop stale compile/raster results.
+    pub generation: u64,
+    /// Debounce task for coalescing rapid option/order changes.
+    pub debounce_task: Option<Task<()>>,
+    /// Virtualized list scroll handle.
+    pub sheet_scroll: UniformListScrollHandle,
     /// Compilation or export error message.
     pub error: Option<String>,
     /// Confirmation message after exporting a PDF.
@@ -58,15 +88,35 @@ impl PdfStudioState {
             ..Self::default()
         }
     }
+
+    /// Inserts a rasterized page into the bounded LRU cache (max 20 pages).
+    pub fn cache_page(&mut self, index: usize, image: Arc<Image>) {
+        const MAX_CACHED_PAGES: usize = 20;
+        self.page_lru.retain(|&i| i != index);
+        self.page_lru.push_back(index);
+        self.page_cache.insert(index, image);
+        while self.page_lru.len() > MAX_CACHED_PAGES {
+            if let Some(oldest) = self.page_lru.pop_front() {
+                self.page_cache.remove(&oldest);
+            }
+        }
+    }
+
+    /// Clears all cached page bitmaps (used on recompile or zoom change).
+    pub fn clear_page_cache(&mut self) {
+        self.page_cache.clear();
+        self.page_lru.clear();
+        self.in_flight_pages.clear();
+    }
 }
 
 /// Localized labels passed to [`render_pdf_studio`].
 pub struct PdfStudioLabels {
     /// View title.
     pub title: SharedString,
-    /// Files section heading.
+    /// Files tab/section heading.
     pub files_heading: SharedString,
-    /// Layout section heading.
+    /// Layout tab/section heading.
     pub layout_heading: SharedString,
     /// Paper size label.
     pub paper_label: SharedString,
@@ -92,7 +142,7 @@ pub struct PdfStudioLabels {
     pub compiling_label: SharedString,
     /// Export button label.
     pub export_label: SharedString,
-    /// Formatted page count (`"12"` or `"Page 1 of 12"`).
+    /// Formatted page count.
     pub page_count_label: SharedString,
 }
 
@@ -132,13 +182,14 @@ impl Render for DragPdfEntryPreview {
 /// Drop handler wired from `FolioShell` into [`render_pdf_studio`].
 pub type PdfStudioDrop = Box<dyn Fn(&DraggedPdfEntry, &mut Window, &mut App) + 'static>;
 
-/// Renders the 2-column PDF Studio view (left order/layout panel + right paginated sheet canvas).
+/// Renders the 2-column PDF Studio view with tabbed sidebar and virtualized sheet list.
 #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn render_pdf_studio<V: 'static>(
     state: &PdfStudioState,
     labels: &PdfStudioLabels,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_export: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_select_tab: impl Fn(PdfStudioTab, &mut Window, &mut App) + 'static,
     on_cycle_paper: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cycle_orientation: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cycle_margin: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -149,6 +200,7 @@ pub fn render_pdf_studio<V: 'static>(
     on_toggle_page_break: impl Fn(&bool, &mut Window, &mut App) + 'static,
     on_toggle_page_numbers: impl Fn(&bool, &mut Window, &mut App) + 'static,
     on_toggle_toc: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    on_request_visible_pages: impl Fn(std::ops::Range<usize>, &mut App) + 'static,
     cx: &mut Context<V>,
     make_row_handlers: impl Fn(
         usize,
@@ -159,110 +211,182 @@ pub fn render_pdf_studio<V: 'static>(
 ) -> impl IntoElement {
     let any_included = state.entries.iter().any(|e| e.included);
 
-    let mut file_list = div().v_flex().gap_1().w_full();
-    for (idx, entry) in state.entries.iter().enumerate() {
-        let (on_toggle, on_drop_row) = make_row_handlers(idx);
-        let rel = entry.relative_path.to_string_lossy().into_owned();
-        let file_name = entry
-            .relative_path
-            .file_name()
-            .map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
-        let sub_dir = entry
-            .relative_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.to_string_lossy().into_owned());
-        let drag_label: SharedString = file_name.clone().into();
+    let left_body = match state.active_tab {
+        PdfStudioTab::Files => {
+            let mut file_list = div().v_flex().gap_1().w_full();
+            for (idx, entry) in state.entries.iter().enumerate() {
+                let (on_toggle, on_drop_row) = make_row_handlers(idx);
+                let rel = entry.relative_path.to_string_lossy().into_owned();
+                let file_name = entry
+                    .relative_path
+                    .file_name()
+                    .map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
+                let sub_dir = entry
+                    .relative_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.to_string_lossy().into_owned());
+                let drag_label: SharedString = file_name.clone().into();
 
-        file_list = file_list.child(
-            div()
-                .id(ElementId::Name(format!("pdf-entry-{idx}").into()))
-                .w_full()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1p5()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(if entry.included {
-                    cx.theme().border
-                } else {
-                    cx.theme().background
-                })
-                .bg(if entry.included {
-                    cx.theme().secondary
-                } else {
-                    cx.theme().background
-                })
-                .cursor_grab()
-                .on_drag(
-                    DraggedPdfEntry {
-                        source_idx: idx,
-                        label: drag_label,
-                    },
-                    move |drag, _, _, cx| {
-                        let label = drag.label.clone();
-                        cx.new(move |_| DragPdfEntryPreview { label })
-                    },
-                )
-                .drag_over::<DraggedPdfEntry>(|this, _, _, cx| {
-                    this.border_t_2().border_color(cx.theme().drag_border)
-                })
-                .on_drop(move |drag: &DraggedPdfEntry, win, app| on_drop_row(drag, win, app))
-                .child(
-                    Icon::new(LucideIcon::GripVertical)
-                        .xsmall()
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .child(
-                    Checkbox::new(ElementId::Name(format!("pdf-inc-{idx}").into()))
-                        .checked(entry.included)
-                        .on_click(on_toggle),
-                )
-                .child(
+                file_list = file_list.child(
                     div()
-                        .v_flex()
-                        .min_w_0()
-                        .flex_1()
+                        .id(ElementId::Name(format!("pdf-entry-{idx}").into()))
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(if entry.included {
+                            cx.theme().border
+                        } else {
+                            cx.theme().background
+                        })
+                        .bg(if entry.included {
+                            cx.theme().secondary
+                        } else {
+                            cx.theme().background
+                        })
+                        .cursor_grab()
+                        .on_drag(
+                            DraggedPdfEntry {
+                                source_idx: idx,
+                                label: drag_label,
+                            },
+                            move |drag, _, _, cx| {
+                                let label = drag.label.clone();
+                                cx.new(move |_| DragPdfEntryPreview { label })
+                            },
+                        )
+                        .drag_over::<DraggedPdfEntry>(|this, _, _, cx| {
+                            this.border_t_2().border_color(cx.theme().drag_border)
+                        })
+                        .on_drop(move |drag: &DraggedPdfEntry, win, app| {
+                            on_drop_row(drag, win, app);
+                        })
+                        .child(
+                            Icon::new(LucideIcon::GripVertical)
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            Checkbox::new(ElementId::Name(format!("pdf-inc-{idx}").into()))
+                                .checked(entry.included)
+                                .on_click(on_toggle),
+                        )
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if entry.included {
-                                    cx.theme().foreground
-                                } else {
-                                    cx.theme().muted_foreground
-                                })
-                                .truncate()
-                                .child(file_name),
-                        )
-                        .children(sub_dir.map(|dir| {
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .truncate()
-                                .child(dir)
-                        })),
-                ),
-        );
-    }
+                                .v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if entry.included {
+                                            cx.theme().foreground
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .truncate()
+                                        .child(file_name),
+                                )
+                                .children(sub_dir.map(|dir| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(dir)
+                                })),
+                        ),
+                );
+            }
+            file_list.into_any_element()
+        }
+        PdfStudioTab::Layout => {
+            let paper_value = match state.config.paper {
+                PaperSize::A4 => "A4",
+                PaperSize::Letter => "Letter",
+                PaperSize::Legal => "Legal",
+            };
+            let orientation_value = match state.config.orientation {
+                PageOrientation::Portrait => "Portrait",
+                PageOrientation::Landscape => "Landscape",
+            };
+            let margin_value = match state.config.margin {
+                MarginPreset::Normal => "2.2 cm",
+                MarginPreset::Narrow => "1.4 cm",
+                MarginPreset::Wide => "3.0 cm",
+            };
+            let font_size_value =
+                format!("{:.1} pt", f32::from(state.config.font_size_tenths) / 10.0);
+            div()
+                .v_flex()
+                .gap_3()
+                .child(layout_choice_row(
+                    "pdf-font-family",
+                    labels.font_family_label.clone(),
+                    labels.font_family_value.clone(),
+                    on_open_font_picker,
+                    cx,
+                ))
+                .child(layout_choice_row(
+                    "pdf-font-size",
+                    labels.font_size_label.clone(),
+                    font_size_value.into(),
+                    on_cycle_font_size,
+                    cx,
+                ))
+                .child(layout_choice_row(
+                    "pdf-paper",
+                    labels.paper_label.clone(),
+                    paper_value.into(),
+                    on_cycle_paper,
+                    cx,
+                ))
+                .child(layout_choice_row(
+                    "pdf-orientation",
+                    labels.orientation_label.clone(),
+                    orientation_value.into(),
+                    on_cycle_orientation,
+                    cx,
+                ))
+                .child(layout_choice_row(
+                    "pdf-margin",
+                    labels.margins_label.clone(),
+                    margin_value.into(),
+                    on_cycle_margin,
+                    cx,
+                ))
+                .child(layout_toggle_row(
+                    "pdf-page-break",
+                    labels.page_break_label.clone(),
+                    state.config.page_break_between_files,
+                    on_toggle_page_break,
+                    cx,
+                ))
+                .child(layout_toggle_row(
+                    "pdf-page-numbers",
+                    labels.page_numbers_label.clone(),
+                    state.config.show_page_numbers,
+                    on_toggle_page_numbers,
+                    cx,
+                ))
+                .child(layout_toggle_row(
+                    "pdf-toc",
+                    labels.toc_label.clone(),
+                    state.config.include_toc,
+                    on_toggle_toc,
+                    cx,
+                ))
+                .into_any_element()
+        }
+    };
 
-    let paper_value = match state.config.paper {
-        PaperSize::A4 => "A4",
-        PaperSize::Letter => "Letter",
-        PaperSize::Legal => "Legal",
-    };
-    let orientation_value = match state.config.orientation {
-        PageOrientation::Portrait => "Portrait",
-        PageOrientation::Landscape => "Landscape",
-    };
-    let margin_value = match state.config.margin {
-        MarginPreset::Normal => "2.2 cm",
-        MarginPreset::Narrow => "1.4 cm",
-        MarginPreset::Wide => "3.0 cm",
-    };
-    let font_size_value = format!("{:.1} pt", f32::from(state.config.font_size_tenths) / 10.0);
+    let on_select_files = Arc::new(on_select_tab);
+    let on_select_layout = Arc::clone(&on_select_files);
 
     let left_panel = div()
         .w(px(310.0))
@@ -305,96 +429,43 @@ pub fn render_pdf_studio<V: 'static>(
         )
         .child(
             div()
-                .flex_1()
-                .min_h_0()
-                .v_flex()
-                .gap_4()
-                .p_3()
-                .overflow_y_scrollbar()
+                .w_full()
+                .h_flex()
+                .gap_1()
+                .px_2()
+                .py_1p5()
+                .border_b_1()
+                .border_color(cx.theme().border)
                 .child(
-                    div()
-                        .v_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(labels.files_heading.clone()),
-                        )
-                        .child(file_list),
+                    Button::new("pdf-tab-files")
+                        .ghost()
+                        .xsmall()
+                        .flex_1()
+                        .selected(state.active_tab == PdfStudioTab::Files)
+                        .label(labels.files_heading.clone())
+                        .on_click(move |_, win, app| {
+                            on_select_files(PdfStudioTab::Files, win, app);
+                        }),
                 )
                 .child(
-                    div()
-                        .v_flex()
-                        .gap_2()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(labels.layout_heading.clone()),
-                        )
-                        .child(layout_choice_row(
-                            "pdf-paper",
-                            labels.paper_label.clone(),
-                            paper_value.into(),
-                            on_cycle_paper,
-                            cx,
-                        ))
-                        .child(layout_choice_row(
-                            "pdf-orientation",
-                            labels.orientation_label.clone(),
-                            orientation_value.into(),
-                            on_cycle_orientation,
-                            cx,
-                        ))
-                        .child(layout_choice_row(
-                            "pdf-margin",
-                            labels.margins_label.clone(),
-                            margin_value.into(),
-                            on_cycle_margin,
-                            cx,
-                        ))
-                        .child(layout_choice_row(
-                            "pdf-font-family",
-                            labels.font_family_label.clone(),
-                            labels.font_family_value.clone(),
-                            on_open_font_picker,
-                            cx,
-                        ))
-                        .child(layout_choice_row(
-                            "pdf-font-size",
-                            labels.font_size_label.clone(),
-                            font_size_value.into(),
-                            on_cycle_font_size,
-                            cx,
-                        ))
-                        .child(layout_toggle_row(
-                            "pdf-page-break",
-                            labels.page_break_label.clone(),
-                            state.config.page_break_between_files,
-                            on_toggle_page_break,
-                            cx,
-                        ))
-                        .child(layout_toggle_row(
-                            "pdf-page-numbers",
-                            labels.page_numbers_label.clone(),
-                            state.config.show_page_numbers,
-                            on_toggle_page_numbers,
-                            cx,
-                        ))
-                        .child(layout_toggle_row(
-                            "pdf-toc",
-                            labels.toc_label.clone(),
-                            state.config.include_toc,
-                            on_toggle_toc,
-                            cx,
-                        )),
+                    Button::new("pdf-tab-layout")
+                        .ghost()
+                        .xsmall()
+                        .flex_1()
+                        .selected(state.active_tab == PdfStudioTab::Layout)
+                        .label(labels.layout_heading.clone())
+                        .on_click(move |_, win, app| {
+                            on_select_layout(PdfStudioTab::Layout, win, app);
+                        }),
                 ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .overflow_y_scrollbar()
+                .child(left_body),
         )
         .child(
             div()
@@ -421,74 +492,113 @@ pub fn render_pdf_studio<V: 'static>(
                 ),
         );
 
-    let base_sheet_width = match state.config.orientation {
-        PageOrientation::Portrait => 540.0_f32,
-        PageOrientation::Landscape => 740.0_f32,
+    let portrait_aspect = state.config.paper.portrait_aspect();
+    let (base_sheet_width, aspect) = match state.config.orientation {
+        PageOrientation::Portrait => (540.0_f32, portrait_aspect),
+        PageOrientation::Landscape => (720.0_f32, 1.0 / portrait_aspect),
     };
     let sheet_width = base_sheet_width * (f32::from(state.zoom_pct.clamp(50, 200)) / 100.0);
-    let total_pages = state.pages.len();
+    let sheet_height = sheet_width / aspect;
+    let total_pages = state.page_count;
 
-    let mut sheets_col = div().v_flex().items_center().gap_6().py_6().px_6().w_full();
-    if let Some(err) = &state.error {
-        sheets_col = sheets_col.child(
-            div()
-                .w_full()
-                .max_w(px(640.0))
-                .p_3()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(cx.theme().danger)
-                .bg(cx.theme().background)
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(SharedString::from(err.clone())),
-        );
-    }
-
-    if state.pages.is_empty() && state.error.is_none() {
-        sheets_col = sheets_col.child(
-            div()
-                .py_12()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(if state.compiling {
-                    labels.compiling_label.clone()
-                } else {
-                    labels.empty_selection.clone()
-                }),
-        );
-    } else {
-        for (idx, page) in state.pages.iter().enumerate() {
-            let page_num = idx + 1;
-            sheets_col = sheets_col.child(
+    let preview_body = if let Some(err) = &state.error {
+        div()
+            .size_full()
+            .p_6()
+            .v_flex()
+            .items_center()
+            .child(
                 div()
-                    .v_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
+                    .w_full()
+                    .max_w(px(640.0))
+                    .p_3()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().danger)
+                    .bg(cx.theme().background)
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(SharedString::from(err.clone())),
+            )
+            .into_any_element()
+    } else if total_pages == 0 {
+        div()
+            .size_full()
+            .v_flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(if state.compiling {
+                labels.compiling_label.clone()
+            } else {
+                labels.empty_selection.clone()
+            })
+            .into_any_element()
+    } else {
+        let cached_pages = state.page_cache.clone();
+        let request_pages = Arc::new(on_request_visible_pages);
+        uniform_list(
+            "pdf-studio-sheets",
+            total_pages,
+            move |range, _window, cx| {
+                request_pages(range.clone(), cx);
+                range
+                    .map(|idx| {
+                        let page_num = idx + 1;
+                        let sheet_inner = if let Some(image) = cached_pages.get(&idx) {
+                            img(ImageSource::Image(Arc::clone(image)))
+                                .size_full()
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size_full()
+                                .v_flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{page_num} / {total_pages}"))
+                                .into_any_element()
+                        };
+
                         div()
-                            .w(px(sheet_width))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().background)
-                            .shadow_lg()
-                            .overflow_hidden()
-                            .child(img(ImageSource::Image(Arc::clone(page))).w_full()),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().secondary)
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{page_num} / {total_pages}")),
-                    ),
-            );
-        }
-    }
+                            .w_full()
+                            .pb_5()
+                            .pt_2()
+                            .v_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(sheet_width))
+                                    .h(px(sheet_height))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(cx.theme().background)
+                                    .shadow_lg()
+                                    .overflow_hidden()
+                                    .child(sheet_inner),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{page_num} / {total_pages}")),
+                            )
+                    })
+                    .collect()
+            },
+        )
+        .size_full()
+        .track_scroll(&state.sheet_scroll)
+        .into_any_element()
+    };
 
     let right_panel = div()
         .flex_1()
@@ -555,14 +665,7 @@ pub fn render_pdf_studio<V: 'static>(
                         ),
                 ),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scrollbar()
-                .child(sheets_col),
-        );
+        .child(div().flex_1().min_h_0().w_full().child(preview_body));
 
     div()
         .size_full()

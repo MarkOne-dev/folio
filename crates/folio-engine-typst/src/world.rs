@@ -6,13 +6,70 @@ use folio_core::{CoreError, DocumentSnapshot, WorkspaceFileResolver};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook};
+use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 
+enum FontSlotSource {
+    Embedded(Font),
+    File {
+        path: PathBuf,
+        index: u32,
+    },
+    Binary {
+        data: Arc<dyn AsRef<[u8]> + Send + Sync>,
+        index: u32,
+    },
+}
+
+struct FontSlot {
+    source: FontSlotSource,
+    loaded: OnceLock<Option<Font>>,
+}
+
+impl FontSlot {
+    fn from_embedded(font: Font) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(Some(font.clone()));
+        Self {
+            source: FontSlotSource::Embedded(font),
+            loaded: cell,
+        }
+    }
+
+    fn from_file(path: PathBuf, index: u32) -> Self {
+        Self {
+            source: FontSlotSource::File { path, index },
+            loaded: OnceLock::new(),
+        }
+    }
+
+    fn from_binary(data: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Self {
+        Self {
+            source: FontSlotSource::Binary { data, index },
+            loaded: OnceLock::new(),
+        }
+    }
+
+    fn get(&self) -> Option<Font> {
+        self.loaded
+            .get_or_init(|| match &self.source {
+                FontSlotSource::Embedded(font) => Some(font.clone()),
+                FontSlotSource::File { path, index } => {
+                    let raw = std::fs::read(path).ok()?;
+                    Font::new(Bytes::new(raw), *index)
+                }
+                FontSlotSource::Binary { data, index } => {
+                    Font::new(Bytes::new(data.as_ref().as_ref().to_vec()), *index)
+                }
+            })
+            .clone()
+    }
+}
+
 struct SharedFonts {
     book: LazyHash<FontBook>,
-    fonts: Vec<Font>,
+    slots: Vec<FontSlot>,
     families: Vec<String>,
 }
 
@@ -20,7 +77,7 @@ fn shared_fonts() -> &'static SharedFonts {
     static FONTS: OnceLock<SharedFonts> = OnceLock::new();
     FONTS.get_or_init(|| {
         let mut book = FontBook::new();
-        let mut fonts = Vec::new();
+        let mut slots = Vec::new();
         let mut family_names = BTreeSet::new();
 
         for data in typst_assets::fonts() {
@@ -29,44 +86,48 @@ fn shared_fonts() -> &'static SharedFonts {
                 let info = font.info().clone();
                 family_names.insert(info.family.clone());
                 book.push(info);
-                fonts.push(font);
+                slots.push(FontSlot::from_embedded(font));
             }
         }
 
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
-        let mut loaded_files: HashMap<PathBuf, Arc<Vec<u8>>> = HashMap::new();
+        // Temporary per-file buffer cache during scan so TTC collections are read once, then dropped.
+        let mut temp_file_cache: HashMap<PathBuf, Vec<u8>> = HashMap::new();
         for face in db.faces() {
-            let bytes_opt = match &face.source {
+            match &face.source {
                 fontdb::Source::Binary(shared) => {
-                    Some(Bytes::new(shared.as_ref().as_ref().to_vec()))
+                    let bytes = shared.as_ref().as_ref();
+                    if let Some(info) = FontInfo::new(bytes, face.index) {
+                        family_names.insert(info.family.clone());
+                        book.push(info);
+                        slots.push(FontSlot::from_binary(Arc::clone(shared), face.index));
+                    }
                 }
                 fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
-                    let data = if let Some(cached) = loaded_files.get(path) {
-                        Arc::clone(cached)
-                    } else if let Ok(raw) = std::fs::read(path) {
-                        let arc = Arc::new(raw);
-                        loaded_files.insert(path.clone(), Arc::clone(&arc));
-                        arc
-                    } else {
-                        continue;
-                    };
-                    Some(Bytes::new(data.as_ref().clone()))
+                    if !temp_file_cache.contains_key(path) {
+                        let Ok(raw) = std::fs::read(path) else {
+                            continue;
+                        };
+                        temp_file_cache.insert(path.clone(), raw);
+                    }
+                    if let Some(raw) = temp_file_cache.get(path)
+                        && let Some(info) = FontInfo::new(raw, face.index)
+                    {
+                        family_names.insert(info.family.clone());
+                        book.push(info);
+                        slots.push(FontSlot::from_file(path.clone(), face.index));
+                    }
                 }
-            };
-            if let Some(bytes) = bytes_opt
-                && let Some(font) = Font::new(bytes, face.index)
-            {
-                let info = font.info().clone();
-                family_names.insert(info.family.clone());
-                book.push(info);
-                fonts.push(font);
+            }
+            if temp_file_cache.len() > 64 {
+                temp_file_cache.clear();
             }
         }
 
         SharedFonts {
             book: LazyHash::new(book),
-            fonts,
+            slots,
             families: family_names.into_iter().collect(),
         }
     })
@@ -188,7 +249,7 @@ impl World for FolioTypstWorld<'_> {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        shared_fonts().fonts.get(index).cloned()
+        shared_fonts().slots.get(index).and_then(FontSlot::get)
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
