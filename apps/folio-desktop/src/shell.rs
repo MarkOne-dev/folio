@@ -24,7 +24,7 @@ use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
@@ -3303,6 +3303,7 @@ impl FolioShell {
 }
 
 impl Render for FolioShell {
+    #[expect(clippy::too_many_lines)]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = if self.sidebar_open {
             h_resizable("shell-workspace-split")
@@ -3377,6 +3378,31 @@ impl Render for FolioShell {
             .into_any_element()
         });
 
+        let center = if self.terminal_open || self.diagnostics_open {
+            let mut split = v_resizable("shell-bottom-split").child(
+                resizable_panel().child(div().size_full().overflow_hidden().child(workspace)),
+            );
+            if let Some(diag) = diagnostics_panel {
+                split = split.child(
+                    resizable_panel()
+                        .size(px(180.0))
+                        .size_range(px(100.0)..px(420.0))
+                        .child(diag),
+                );
+            }
+            if let Some(term) = terminal_panel {
+                split = split.child(
+                    resizable_panel()
+                        .size(px(230.0))
+                        .size_range(px(120.0)..px(520.0))
+                        .child(term),
+                );
+            }
+            split.into_any_element()
+        } else {
+            workspace
+        };
+
         div()
             .size_full()
             .relative()
@@ -3384,9 +3410,7 @@ impl Render for FolioShell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(title_bar)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(workspace))
-            .children(diagnostics_panel)
-            .children(terminal_panel)
+            .child(div().flex_1().min_h_0().overflow_hidden().child(center))
             .child(status_bar)
             .children(app_menu)
             .children(palette)

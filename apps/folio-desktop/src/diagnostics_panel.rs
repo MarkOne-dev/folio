@@ -133,8 +133,8 @@ pub fn render_diagnostics_panel(
     };
 
     div()
-        .w_full()
-        .h(px(180.0))
+        .size_full()
+        .min_h_0()
         .v_flex()
         .bg(cx.theme().background)
         .border_t_1()
