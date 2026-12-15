@@ -130,7 +130,7 @@ pub fn extract_remote_image_urls(markdown: &str) -> Vec<String> {
     urls
 }
 
-/// Parsed segment of a hybrid Markdown document containing optional `{=typst}` blocks.
+/// Parsed segment of a hybrid Markdown document containing optional `{=typst}` or `{=html}` blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownSegment {
     /// Standard Markdown content rendered with `TextView::markdown`.
@@ -142,6 +142,8 @@ pub enum MarkdownSegment {
         /// Inner Typst source code inside the fenced block.
         source: String,
     },
+    /// Raw Pandoc/Quarto `{=html}` block rendered with `TextView::html`.
+    HtmlBlock(String),
 }
 
 /// Cached compilation result for a single embedded `{=typst}` block.
@@ -199,57 +201,92 @@ pub fn strip_pandoc_image_attrs(markdown: &str) -> String {
     out
 }
 
-/// Splits Markdown text into alternating Markdown and raw `{=typst}` block segments.
+/// Splits Markdown text into alternating Markdown, raw `{=typst}`, and raw `{=html}` segments.
 ///
-/// Regular ```` ```typst ```` code blocks remain inside `MarkdownSegment::Markdown`.
+/// Regular ```` ```typst ```` and ```` ```html ```` code blocks remain inside `MarkdownSegment::Markdown`.
 #[must_use]
 pub fn parse_markdown_segments(source: &str) -> Vec<MarkdownSegment> {
+    #[derive(Clone, Copy)]
+    enum RawKind {
+        Typst,
+        Html,
+    }
+
     let mut segments = Vec::new();
     let mut md_buf = String::new();
-    let mut typst_buf = String::new();
-    let mut active_fence: Option<char> = None;
+    let mut raw_buf = String::new();
+    let mut active_fence: Option<(char, RawKind)> = None;
 
     for line in source.split_inclusive('\n') {
         let trimmed = line.trim();
-        if let Some(fence_char) = active_fence {
+        if let Some((fence_char, kind)) = active_fence {
             let is_closing = trimmed.len() >= 3 && trimmed.chars().all(|c| c == fence_char);
             if is_closing {
-                let inner = typst_buf.trim().to_owned();
+                let inner = raw_buf.trim().to_owned();
                 if !inner.is_empty() {
-                    let key = typst_block_key(&inner);
-                    segments.push(MarkdownSegment::TypstBlock { key, source: inner });
+                    match kind {
+                        RawKind::Typst => {
+                            let key = typst_block_key(&inner);
+                            segments.push(MarkdownSegment::TypstBlock { key, source: inner });
+                        }
+                        RawKind::Html => {
+                            segments.push(MarkdownSegment::HtmlBlock(inner));
+                        }
+                    }
                 }
-                typst_buf.clear();
+                raw_buf.clear();
                 active_fence = None;
             } else {
-                typst_buf.push_str(line);
+                raw_buf.push_str(line);
             }
             continue;
         }
 
-        let is_raw_typst_open = matches!(trimmed, "```{=typst}" | "~~~{=typst}");
-        if is_raw_typst_open {
+        let open_kind = match trimmed {
+            "```{=typst}" | "~~~{=typst}" => Some(RawKind::Typst),
+            "```{=html}" | "~~~{=html}" => Some(RawKind::Html),
+            _ => None,
+        };
+        if let Some(kind) = open_kind {
             if md_buf.trim().is_empty() {
                 md_buf.clear();
             } else {
                 segments.push(MarkdownSegment::Markdown(std::mem::take(&mut md_buf)));
             }
-            active_fence = trimmed.chars().next();
-            typst_buf.clear();
+            active_fence = trimmed.chars().next().map(|c| (c, kind));
+            raw_buf.clear();
         } else {
             md_buf.push_str(line);
         }
     }
 
-    if active_fence.is_some() {
+    if let Some((fence_char, kind)) = active_fence {
         // Keep unclosed fence as raw Markdown so typing in progress never hides content.
-        md_buf.push_str("```{=typst}\n");
-        md_buf.push_str(&typst_buf);
+        let marker = if fence_char == '~' { "~~~" } else { "```" };
+        let attr = match kind {
+            RawKind::Typst => "{=typst}",
+            RawKind::Html => "{=html}",
+        };
+        md_buf.push_str(marker);
+        md_buf.push_str(attr);
+        md_buf.push('\n');
+        md_buf.push_str(&raw_buf);
     }
     if !md_buf.trim().is_empty() {
         segments.push(MarkdownSegment::Markdown(md_buf));
     }
     segments
+}
+
+/// Returns `true` when an HTML snippet requests horizontal center alignment.
+#[must_use]
+pub fn is_centered_html(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.contains("align=\"center\"")
+        || lower.contains("align='center'")
+        || lower.contains("text-align: center")
+        || lower.contains("text-align:center")
+        || lower.contains("<center")
 }
 
 fn typst_block_key(source: &str) -> String {
@@ -330,6 +367,7 @@ pub fn render_preview_pane(
                             Some(TypstBlockRender::Rendered(svg_img)) => div()
                                 .w_full()
                                 .flex()
+                                .items_center()
                                 .justify_center()
                                 .child(
                                     img(ImageSource::Image(Arc::clone(svg_img)))
@@ -358,6 +396,41 @@ pub fn render_preview_pane(
                                 .into_any_element(),
                         };
                         stack = stack.child(block_el);
+                    }
+                    MarkdownSegment::HtmlBlock(html) => {
+                        let doc_dir = image_ctx.doc_dir.clone();
+                        let ws_root = image_ctx.workspace_root.clone();
+                        let remote = Arc::clone(&image_ctx.remote_images);
+                        let centered = is_centered_html(&html);
+                        let view_id = SharedString::from(format!("preview-html-view-{index}"));
+                        let view = TextView::html(view_id, SharedString::from(html)).image_source(
+                            move |uri| {
+                                let raw = uri.as_ref();
+                                if let Some(cached) = remote.get(raw) {
+                                    return ImageSource::Image(Arc::clone(cached));
+                                }
+                                if let Some(local_path) = resolve_markdown_image_path(
+                                    raw,
+                                    doc_dir.as_deref(),
+                                    ws_root.as_deref(),
+                                ) {
+                                    return ImageSource::from(local_path);
+                                }
+                                ImageSource::from(uri.clone())
+                            },
+                        );
+                        let el = if centered {
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(view)
+                                .into_any_element()
+                        } else {
+                            div().w_full().child(view).into_any_element()
+                        };
+                        stack = stack.child(el);
                     }
                 }
             }
@@ -460,6 +533,15 @@ mod tests {
             cleaned,
             "![Logo](a.png)\n```md\n![Keep](b.png){width=50%}\n```\n"
         );
+    }
+
+    #[test]
+    fn parse_markdown_segments_should_split_raw_html_and_detect_centering() {
+        let md = "Intro\n\n```{=html}\n<p align=\"center\"><img src=\"a.png\" /></p>\n```\n";
+        let segs = parse_markdown_segments(md);
+        assert_eq!(segs.len(), 2);
+        assert!(matches!(&segs[1], MarkdownSegment::HtmlBlock(h) if is_centered_html(h)));
+        assert!(!is_centered_html("<p>plain</p>"));
     }
 
     #[test]
