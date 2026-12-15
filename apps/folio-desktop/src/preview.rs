@@ -22,8 +22,8 @@ pub enum PreviewContent {
     Empty,
     /// A document compilation is currently running in the background.
     Compiling,
-    /// Live Markdown source rendered natively via `TextView::markdown`.
-    Markdown(SharedString),
+    /// Live Markdown source pre-parsed into segments (with Pandoc image attrs stripped).
+    Markdown(Arc<[MarkdownSegment]>),
     /// Compiled SVG pages produced by a document engine such as Typst.
     Pages(Vec<Arc<Image>>),
     /// No registered preview engine supports the active format.
@@ -252,7 +252,9 @@ pub fn parse_markdown_segments(source: &str) -> Vec<MarkdownSegment> {
             if md_buf.trim().is_empty() {
                 md_buf.clear();
             } else {
-                segments.push(MarkdownSegment::Markdown(std::mem::take(&mut md_buf)));
+                segments.push(MarkdownSegment::Markdown(strip_pandoc_image_attrs(
+                    &std::mem::take(&mut md_buf),
+                )));
             }
             active_fence = trimmed.chars().next().map(|c| (c, kind));
             raw_buf.clear();
@@ -274,7 +276,7 @@ pub fn parse_markdown_segments(source: &str) -> Vec<MarkdownSegment> {
         md_buf.push_str(&raw_buf);
     }
     if !md_buf.trim().is_empty() {
-        segments.push(MarkdownSegment::Markdown(md_buf));
+        segments.push(MarkdownSegment::Markdown(strip_pandoc_image_attrs(&md_buf)));
     }
     segments
 }
@@ -328,8 +330,7 @@ pub fn render_preview_pane(
         PreviewContent::Empty => centered_message(empty_label, cx).into_any_element(),
         PreviewContent::Compiling => centered_message(compiling_label, cx).into_any_element(),
         PreviewContent::Unsupported => centered_message(unsupported_label, cx).into_any_element(),
-        PreviewContent::Markdown(source) => {
-            let segments = parse_markdown_segments(source.as_ref());
+        PreviewContent::Markdown(segments) => {
             let mut stack = div()
                 .id("preview-markdown-scroll")
                 .track_scroll(&image_ctx.scroll_handle)
@@ -340,16 +341,15 @@ pub fn render_preview_pane(
                 .px_6()
                 .py_5();
 
-            for (index, segment) in segments.into_iter().enumerate() {
+            for (index, segment) in segments.iter().enumerate() {
                 match segment {
                     MarkdownSegment::Markdown(md) => {
                         let doc_dir = image_ctx.doc_dir.clone();
                         let ws_root = image_ctx.workspace_root.clone();
                         let remote = Arc::clone(&image_ctx.remote_images);
                         let view_id = SharedString::from(format!("preview-markdown-view-{index}"));
-                        let cleaned_md = strip_pandoc_image_attrs(&md);
                         stack = stack.child(
-                            TextView::markdown(view_id, SharedString::from(cleaned_md))
+                            TextView::markdown(view_id, SharedString::from(md.clone()))
                                 .image_source(move |uri| {
                                     let raw = uri.as_ref();
                                     if let Some(cached) = remote.get(raw) {
@@ -367,7 +367,7 @@ pub fn render_preview_pane(
                         );
                     }
                     MarkdownSegment::TypstBlock { key, .. } => {
-                        let block_el = match image_ctx.typst_blocks.get(&key) {
+                        let block_el = match image_ctx.typst_blocks.get(key) {
                             Some(TypstBlockRender::Rendered(svg_img)) => div()
                                 .w_full()
                                 .flex()
@@ -405,10 +405,10 @@ pub fn render_preview_pane(
                         let doc_dir = image_ctx.doc_dir.clone();
                         let ws_root = image_ctx.workspace_root.clone();
                         let remote = Arc::clone(&image_ctx.remote_images);
-                        let centered = is_centered_html(&html);
+                        let centered = is_centered_html(html);
                         let view_id = SharedString::from(format!("preview-html-view-{index}"));
-                        let view = TextView::html(view_id, SharedString::from(html)).image_source(
-                            move |uri| {
+                        let view = TextView::html(view_id, SharedString::from(html.clone()))
+                            .image_source(move |uri| {
                                 let raw = uri.as_ref();
                                 if let Some(cached) = remote.get(raw) {
                                     return ImageSource::Image(Arc::clone(cached));
@@ -421,8 +421,7 @@ pub fn render_preview_pane(
                                     return ImageSource::from(local_path);
                                 }
                                 ImageSource::from(uri.clone())
-                            },
-                        );
+                            });
                         let el = if centered {
                             div()
                                 .w_full()
