@@ -10,7 +10,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::{
     App, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, img, px,
 };
 
 /// Current content displayed inside the preview pane.
@@ -307,6 +308,8 @@ pub struct PreviewImageContext {
     pub remote_images: Arc<HashMap<String, Arc<Image>>>,
     /// Cached SVG renders for embedded `{=typst}` blocks keyed by block hash.
     pub typst_blocks: Arc<HashMap<String, TypstBlockRender>>,
+    /// Shared scroll handle used for bidirectional scroll sync with the editor.
+    pub scroll_handle: ScrollHandle,
 }
 
 /// Renders the preview pane header and body using semantic theme tokens.
@@ -329,6 +332,7 @@ pub fn render_preview_pane(
             let segments = parse_markdown_segments(source.as_ref());
             let mut stack = div()
                 .id("preview-markdown-scroll")
+                .track_scroll(&image_ctx.scroll_handle)
                 .size_full()
                 .v_flex()
                 .gap_3()
@@ -443,6 +447,7 @@ pub fn render_preview_pane(
             } else {
                 let mut stack = div()
                     .id("preview-typst-scroll")
+                    .track_scroll(&image_ctx.scroll_handle)
                     .size_full()
                     .v_flex()
                     .items_center()

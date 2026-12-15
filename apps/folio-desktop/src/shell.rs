@@ -34,8 +34,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _, FontWeight,
     ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, img, px, relative,
+    PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, img, point, px, relative,
 };
 
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
@@ -152,6 +152,9 @@ pub struct FolioShell {
     editor: Entity<EditorState>,
     syncing_editor: bool,
     preview: PreviewContent,
+    preview_scroll: ScrollHandle,
+    last_editor_scroll_ratio: f64,
+    last_preview_scroll_ratio: f64,
     diagnostics: Vec<Diagnostic>,
     status_error: Option<String>,
     _tokio_runtime: Arc<tokio::runtime::Runtime>,
@@ -273,7 +276,8 @@ impl FolioShell {
         })
         .detach();
 
-        Self {
+        let preview_scroll = ScrollHandle::new();
+        let shell = Self {
             sidebar_open: true,
             sidebar_mode: SidebarMode::Explorer,
             preview_open: config.preview.open_by_default,
@@ -326,6 +330,9 @@ impl FolioShell {
             editor,
             syncing_editor: false,
             preview: PreviewContent::Empty,
+            preview_scroll,
+            last_editor_scroll_ratio: 0.0,
+            last_preview_scroll_ratio: 0.0,
             diagnostics: Vec::new(),
             status_error: None,
             _tokio_runtime: tokio_runtime,
@@ -335,7 +342,22 @@ impl FolioShell {
             _branch_sub: branch_sub,
             _search_sub: search_sub,
             _file_find_sub: file_find_sub,
-        }
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(30))
+                    .await;
+                let alive = this.update(cx, |shell, cx| {
+                    shell.sync_preview_scroll(cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        shell
     }
 
     fn t(&self, message: &LocalizedMessage) -> SharedString {
@@ -510,6 +532,67 @@ impl FolioShell {
             .zip(self.active_doc.as_ref())
             .and_then(|(ws, id)| ws.buffer(id))
             .map_or(0, |buf| buf.text().to_lowercase().matches(&needle).count())
+    }
+
+    fn sync_preview_scroll(&mut self, cx: &mut Context<Self>) {
+        const EPSILON: f64 = 0.002;
+        if !self.preview_open || self.active_doc.is_none() || self.settings_open {
+            return;
+        }
+        let (editor_y, editor_max) = {
+            let state = self.editor.read(cx);
+            let viewport_h = state
+                .visible_row_range()
+                .zip(state.line_height())
+                .map_or_else(
+                    || f64::from(f32::from(self.preview_scroll.bounds().size.height)),
+                    |(range, lh)| {
+                        #[expect(clippy::cast_precision_loss)]
+                        let rows = range.len() as f64;
+                        rows * f64::from(f32::from(lh))
+                    },
+                );
+            let content_h = state.content_height_f64();
+            let max_scroll = (content_h - viewport_h).max(0.0);
+            (-state.scroll_y_f64(), max_scroll)
+        };
+        let preview_y = f64::from(f32::from(-self.preview_scroll.offset().y));
+        let preview_max = f64::from(f32::from(self.preview_scroll.max_offset().y)).max(0.0);
+
+        if editor_max <= 1.0 && preview_max <= 1.0 {
+            return;
+        }
+
+        let editor_ratio = if editor_max > 1.0 {
+            (editor_y / editor_max).clamp(0.0, 1.0)
+        } else {
+            self.last_editor_scroll_ratio
+        };
+        let preview_ratio = if preview_max > 1.0 {
+            (preview_y / preview_max).clamp(0.0, 1.0)
+        } else {
+            self.last_preview_scroll_ratio
+        };
+
+        let editor_moved = (editor_ratio - self.last_editor_scroll_ratio).abs() > EPSILON;
+        let preview_moved = (preview_ratio - self.last_preview_scroll_ratio).abs() > EPSILON;
+
+        if editor_moved && preview_max > 1.0 {
+            let target_y = -(editor_ratio * preview_max);
+            #[expect(clippy::cast_possible_truncation)]
+            let target_px = px(target_y as f32);
+            self.preview_scroll.set_offset(point(px(0.0), target_px));
+            self.last_editor_scroll_ratio = editor_ratio;
+            self.last_preview_scroll_ratio = editor_ratio;
+            cx.notify();
+        } else if preview_moved && editor_max > 1.0 {
+            let target_y = -(preview_ratio * editor_max);
+            self.editor.update(cx, |state, cx| {
+                state.set_scroll_y_f64(target_y, cx);
+            });
+            self.last_editor_scroll_ratio = preview_ratio;
+            self.last_preview_scroll_ratio = preview_ratio;
+        }
     }
 
     fn toggle_terminal(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3035,6 +3118,7 @@ impl FolioShell {
                 workspace_root,
                 remote_images,
                 typst_blocks: Arc::new(self.typst_block_cache.clone()),
+                scroll_handle: self.preview_scroll.clone(),
             };
             let preview_pane = render_preview_pane(
                 &self.preview,
