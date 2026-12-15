@@ -358,7 +358,11 @@ pub fn markdown_to_typst(markdown: &str, doc_dir: Option<&Path>) -> String {
                 "#table(columns: {cols}, stroke: 0.5pt + luma(200), inset: 6pt,"
             );
             for cell in headers {
-                let _ = writeln!(out, "  [*{}*],", format_inline_typst(&cell));
+                if cell.trim().is_empty() {
+                    out.push_str("  [],\n");
+                } else {
+                    let _ = writeln!(out, "  [#strong[{}]],", format_inline_typst(&cell));
+                }
             }
             for row in rows {
                 for col_idx in 0..cols {
@@ -688,5 +692,36 @@ mod tests {
         assert!(typst.contains("= First"));
         assert!(typst.contains("#pagebreak(weak: true)"));
         assert!(typst.contains("= Second"));
+    }
+
+    #[test]
+    fn handles_empty_table_headers_without_star_error() {
+        struct EmptyResolver;
+        impl WorkspaceFileResolver for EmptyResolver {
+            fn exists(&self, _path: &Path) -> bool {
+                false
+            }
+            fn read_bytes(&self, _path: &Path) -> Result<Vec<u8>, CoreError> {
+                Err(CoreError::Io(std::io::Error::from(
+                    std::io::ErrorKind::NotFound,
+                )))
+            }
+        }
+
+        let files = vec![BundleInputFile {
+            relative_path: PathBuf::from("cover.md"),
+            content: "| Datos del Proyecto | |\n| :--- | :--- |\n| A | B |\n".to_owned(),
+            is_markdown: true,
+        }];
+        let Ok(bundle) = compile_bundle_preview(
+            &TypstEngine::new(),
+            &files,
+            &PdfBundleConfig::default(),
+            &EmptyResolver,
+        ) else {
+            panic!("empty table header should compile cleanly");
+        };
+        assert_eq!(bundle.diagnostics, []);
+        assert_eq!(bundle.compiled.pages().len(), 1);
     }
 }
