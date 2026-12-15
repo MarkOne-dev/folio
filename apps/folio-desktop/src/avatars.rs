@@ -43,33 +43,60 @@ pub fn email_sha256_hex(email: &str) -> String {
     hex
 }
 
-/// Builds a remote avatar URL from a commit author email address.
-///
-/// Supports GitHub `users.noreply.github.com` addresses directly and falls back
-/// to Gravatar (`d=404`) for all other emails so missing avatars cleanly fall back
-/// to author initials.
-#[must_use]
-pub fn avatar_url_for_email(email: &str) -> Option<String> {
-    let normalized = normalize_email(email);
-    if normalized.is_empty() {
-        return None;
+/// Returns `true` when `name` matches GitHub's handle rules (1–39 ASCII alnum/`-`).
+fn looks_like_github_username(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 39 {
+        return false;
     }
+    if trimmed.starts_with('-') || trimmed.ends_with('-') {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
 
-    if let Some(local) = normalized.strip_suffix("@users.noreply.github.com") {
+/// Returns ordered candidate avatar URLs for a commit author.
+///
+/// Checks GitHub `users.noreply.github.com` first, then Gravatar (`d=404`),
+/// and finally `https://github.com/<author_name>.png?size=96` when `author_name`
+/// looks like a valid GitHub handle.
+#[must_use]
+pub fn avatar_candidate_urls(author_name: &str, email: &str) -> Vec<String> {
+    let mut urls = Vec::with_capacity(3);
+    let normalized_email = normalize_email(email);
+
+    if let Some(local) = normalized_email.strip_suffix("@users.noreply.github.com") {
         if let Some((id, _username)) = local.split_once('+')
             && !id.is_empty()
             && id.chars().all(|c| c.is_ascii_digit())
         {
-            return Some(format!("https://avatars.githubusercontent.com/u/{id}?s=96"));
+            urls.push(format!("https://avatars.githubusercontent.com/u/{id}?s=96"));
+        } else if !local.is_empty() {
+            urls.push(format!("https://github.com/{local}.png?size=96"));
         }
-        if !local.is_empty() {
-            return Some(format!("https://github.com/{local}.png?size=96"));
-        }
-        return None;
+    } else if !normalized_email.is_empty() {
+        let hash = email_sha256_hex(&normalized_email);
+        urls.push(format!("https://gravatar.com/avatar/{hash}?s=96&d=404"));
     }
 
-    let hash = email_sha256_hex(&normalized);
-    Some(format!("https://gravatar.com/avatar/{hash}?s=96&d=404"))
+    let trimmed_name = author_name.trim();
+    if looks_like_github_username(trimmed_name) {
+        let gh_url = format!("https://github.com/{trimmed_name}.png?size=96");
+        if !urls.contains(&gh_url) {
+            urls.push(gh_url);
+        }
+    }
+
+    urls
+}
+
+/// Builds the primary remote avatar URL from a commit author email address.
+#[cfg(test)]
+#[must_use]
+pub fn avatar_url_for_email(email: &str) -> Option<String> {
+    avatar_candidate_urls("", email).into_iter().next()
 }
 
 /// Detects the image container format from the leading magic bytes.
@@ -98,12 +125,12 @@ fn cache_path_for_email(email: &str) -> Option<PathBuf> {
     )
 }
 
-/// Loads an author avatar from disk cache or fetches it over HTTPS.
+/// Loads an author avatar from disk cache or tries candidate HTTPS URLs in order.
 ///
 /// Intended to run on a background thread; returns `None` when offline,
-/// missing (HTTP 404), or if the payload is not a supported image format.
+/// missing (HTTP 404), or if no payload is a supported image format.
 #[must_use]
-pub fn fetch_avatar_image(email: &str) -> Option<Arc<Image>> {
+pub fn fetch_avatar_image(author_name: &str, email: &str) -> Option<Arc<Image>> {
     let cache_path = cache_path_for_email(email);
     if let Some(ref path) = cache_path
         && let Ok(bytes) = fs::read(path)
@@ -112,30 +139,44 @@ pub fn fetch_avatar_image(email: &str) -> Option<Arc<Image>> {
         return Some(Arc::new(Image::from_bytes(format, bytes)));
     }
 
-    let url = avatar_url_for_email(email)?;
+    let urls = avatar_candidate_urls(author_name, email);
+    if urls.is_empty() {
+        return None;
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(AVATAR_HTTP_TIMEOUT)
         .user_agent("Folio/0.1")
         .build()
         .ok()?;
-    let response = client.get(&url).send().ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let bytes = response.bytes().ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
-        return None;
-    }
-    let format = detect_image_format(&bytes)?;
 
-    if let Some(path) = cache_path {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+    for url in urls {
+        let Ok(response) = client.get(&url).send() else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
         }
-        let _ = fs::write(path, &bytes);
+        let Ok(bytes) = response.bytes() else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+            continue;
+        }
+        let Some(format) = detect_image_format(&bytes) else {
+            continue;
+        };
+
+        if let Some(path) = cache_path {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(path, &bytes);
+        }
+
+        return Some(Arc::new(Image::from_bytes(format, bytes.to_vec())));
     }
 
-    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
+    None
 }
 
 #[cfg(test)]
@@ -166,6 +207,17 @@ mod tests {
         assert!(url.starts_with("https://gravatar.com/avatar/"));
         assert!(url.ends_with("?s=96&d=404"));
         assert_eq!(avatar_url_for_email("  "), None);
+    }
+
+    #[test]
+    fn avatar_candidates_should_include_github_handle_fallback() {
+        let urls = avatar_candidate_urls("MarkOne-dev", "user@university.edu");
+        assert_eq!(urls.len(), 2);
+        assert!(urls[0].starts_with("https://gravatar.com/avatar/"));
+        assert_eq!(urls[1], "https://github.com/MarkOne-dev.png?size=96");
+
+        let with_spaces = avatar_candidate_urls("Jane Doe", "jane@example.com");
+        assert_eq!(with_spaces.len(), 1);
     }
 
     #[test]

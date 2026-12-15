@@ -602,9 +602,10 @@ impl FolioShell {
                     return;
                 };
                 let first_file = detail.file_stats.first().map(|s| s.path.clone());
+                let author_name = detail.summary.author_name.clone();
                 let author_email = detail.summary.author_email.clone();
                 shell.selected_commit = Some(detail);
-                shell.ensure_avatar_loaded(&author_email, cx);
+                shell.ensure_avatar_loaded(&author_name, &author_email, cx);
                 if let Some(first) = first_file {
                     shell.load_commit_patch_async(Some(first), false, cx);
                 } else {
@@ -716,16 +717,17 @@ impl FolioShell {
         .detach();
     }
 
-    fn ensure_avatar_loaded(&mut self, email: &str, cx: &mut Context<Self>) {
+    fn ensure_avatar_loaded(&mut self, author_name: &str, email: &str, cx: &mut Context<Self>) {
         let key = normalize_email(email);
         if key.is_empty() || self.avatar_cache.contains_key(&key) {
             return;
         }
         self.avatar_cache.insert(key.clone(), AvatarEntry::Loading);
+        let name_owned = author_name.to_owned();
         let fetch_key = key.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { fetch_avatar_image(&fetch_key) });
+            .spawn(async move { fetch_avatar_image(&name_owned, &fetch_key) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
