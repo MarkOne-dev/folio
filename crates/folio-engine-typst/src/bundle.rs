@@ -446,7 +446,11 @@ fn markdown_to_typst_with_resolver(
         // Headings (# .. ######).
         if let Some((level, rest)) = parse_heading(trimmed) {
             let eqs = "=".repeat(level);
-            let _ = writeln!(out, "{eqs} {}", format_inline_typst(rest));
+            let _ = writeln!(
+                out,
+                "{eqs} {}",
+                format_inline_typst_ctx(rest, doc_dir, resolver)
+            );
             idx += 1;
             continue;
         }
@@ -472,13 +476,21 @@ fn markdown_to_typst_with_resolver(
                 if cell.trim().is_empty() {
                     out.push_str("  [],\n");
                 } else {
-                    let _ = writeln!(out, "  [#strong[{}]],", format_inline_typst(&cell));
+                    let _ = writeln!(
+                        out,
+                        "  [#strong[{}]],",
+                        format_inline_typst_ctx(&cell, doc_dir, resolver)
+                    );
                 }
             }
             for row in rows {
                 for col_idx in 0..cols {
                     let cell = row.get(col_idx).map_or("", String::as_str);
-                    let _ = writeln!(out, "  [{}],", format_inline_typst(cell));
+                    let _ = writeln!(
+                        out,
+                        "  [{}],",
+                        format_inline_typst_ctx(cell, doc_dir, resolver)
+                    );
                 }
             }
             out.push_str(")\n");
@@ -487,7 +499,11 @@ fn markdown_to_typst_with_resolver(
 
         // Blockquote.
         if let Some(quoted) = trimmed.strip_prefix("> ") {
-            let _ = writeln!(out, "#quote[{}]", format_inline_typst(quoted));
+            let _ = writeln!(
+                out,
+                "#quote[{}]",
+                format_inline_typst_ctx(quoted, doc_dir, resolver)
+            );
             idx += 1;
             continue;
         }
@@ -497,14 +513,22 @@ fn markdown_to_typst_with_resolver(
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            let _ = writeln!(out, "- {}", format_inline_typst(item));
+            let _ = writeln!(
+                out,
+                "- {}",
+                format_inline_typst_ctx(item, doc_dir, resolver)
+            );
             idx += 1;
             continue;
         }
 
         // Ordered list (1. item).
         if let Some(item) = strip_ordered_list_prefix(trimmed) {
-            let _ = writeln!(out, "+ {}", format_inline_typst(item));
+            let _ = writeln!(
+                out,
+                "+ {}",
+                format_inline_typst_ctx(item, doc_dir, resolver)
+            );
             idx += 1;
             continue;
         }
@@ -519,7 +543,7 @@ fn markdown_to_typst_with_resolver(
         if trimmed.is_empty() {
             out.push('\n');
         } else {
-            let _ = writeln!(out, "{}", format_inline_typst(line));
+            let _ = writeln!(out, "{}", format_inline_typst_ctx(line, doc_dir, resolver));
         }
         idx += 1;
     }
@@ -550,6 +574,9 @@ fn is_fence_close(trimmed: &str, fence_char: char, min_len: usize) -> bool {
 }
 
 fn is_center_open_tag(trimmed: &str) -> bool {
+    if trimmed.find('>') != Some(trimmed.len().saturating_sub(1)) {
+        return false;
+    }
     let lower = trimmed.to_ascii_lowercase();
     lower == "<center>"
         || (lower.starts_with("<div") && lower.contains("align=\"center\""))
@@ -738,11 +765,28 @@ fn normalize_rel_path(path: &Path) -> String {
 }
 
 fn format_inline_typst(input: &str) -> String {
+    format_inline_typst_ctx(input, None, None)
+}
+
+fn format_inline_typst_ctx(
+    input: &str,
+    doc_dir: Option<&Path>,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> String {
     let mut out = String::with_capacity(input.len() + 16);
     let bytes = input.as_bytes();
     let mut i = 0;
 
     while i < bytes.len() {
+        // Inline HTML tags (<br>, <img>, <div align="center">...</div>, <b>...</b>, etc.).
+        if bytes[i] == b'<'
+            && let Some(consumed) =
+                try_consume_inline_html(&input[i..], &mut out, doc_dir, resolver)
+        {
+            i += consumed;
+            continue;
+        }
+
         // Inline code `...`.
         if bytes[i] == b'`'
             && let Some(end) = input[i + 1..].find('`')
@@ -761,7 +805,11 @@ fn format_inline_typst(input: &str) -> String {
         {
             let inner = &input[i + 2..i + 2 + end];
             if !inner.trim().is_empty() {
-                let _ = write!(out, "#strong[{}]", format_inline_typst(inner));
+                let _ = write!(
+                    out,
+                    "#strong[{}]",
+                    format_inline_typst_ctx(inner, doc_dir, resolver)
+                );
             }
             i += end + 4;
             continue;
@@ -773,7 +821,11 @@ fn format_inline_typst(input: &str) -> String {
         {
             let inner = &input[i + 1..i + 1 + end];
             if !inner.trim().is_empty() {
-                let _ = write!(out, "#emph[{}]", format_inline_typst(inner));
+                let _ = write!(
+                    out,
+                    "#emph[{}]",
+                    format_inline_typst_ctx(inner, doc_dir, resolver)
+                );
             }
             i += end + 2;
             continue;
@@ -788,7 +840,11 @@ fn format_inline_typst(input: &str) -> String {
             let url_start = i + 1 + close_bracket + 2;
             let url = strip_markdown_target_title(&input[url_start..url_start + close_paren]);
             let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
-            let _ = write!(out, "#link(\"{safe_url}\")[{}]", format_inline_typst(label));
+            let _ = write!(
+                out,
+                "#link(\"{safe_url}\")[{}]",
+                format_inline_typst_ctx(label, doc_dir, resolver)
+            );
             i = url_start + close_paren + 1;
             continue;
         }
@@ -807,6 +863,100 @@ fn format_inline_typst(input: &str) -> String {
     }
 
     out
+}
+
+fn try_consume_inline_html(
+    rest: &str,
+    out: &mut String,
+    doc_dir: Option<&Path>,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> Option<usize> {
+    let close_gt = rest.find('>')?;
+    let tag = &rest[..=close_gt];
+    let lower = tag.to_ascii_lowercase();
+
+    if lower == "<br>" || lower == "<br/>" || lower == "<br />" {
+        out.push_str("#linebreak() ");
+        return Some(close_gt + 1);
+    }
+
+    if lower.starts_with("<img ")
+        && let Some(src) = extract_attr(tag, "src")
+    {
+        let width = extract_attr(tag, "width").map(|w| normalize_typst_length(&w));
+        emit_typst_image(out, &src, width.as_deref(), doc_dir, resolver);
+        return Some(close_gt + 1);
+    }
+
+    if (lower.starts_with("<div") && lower.contains("align=\"center\""))
+        || (lower.starts_with("<p") && lower.contains("align=\"center\""))
+        || lower == "<center>"
+    {
+        let close_tag = if lower.starts_with("<div") {
+            "</div>"
+        } else if lower.starts_with("<p") {
+            "</p>"
+        } else {
+            "</center>"
+        };
+        if let Some(end_idx) = rest[close_gt + 1..].to_ascii_lowercase().find(close_tag) {
+            let inner = &rest[close_gt + 1..close_gt + 1 + end_idx];
+            let rendered = format_inline_typst_ctx(inner, doc_dir, resolver);
+            let _ = write!(out, "#align(center)[{rendered}]");
+            return Some(close_gt + 1 + end_idx + close_tag.len());
+        }
+        return Some(close_gt + 1);
+    }
+
+    let paired_tags = [
+        ("<b>", "</b>", "#strong["),
+        ("<strong>", "</strong>", "#strong["),
+        ("<i>", "</i>", "#emph["),
+        ("<em>", "</em>", "#emph["),
+        ("<u>", "</u>", "#underline["),
+        ("<sup>", "</sup>", "#super["),
+        ("<sub>", "</sub>", "#sub["),
+    ];
+    for (open, close, typst_prefix) in paired_tags {
+        if lower == open
+            && let Some(end_idx) = rest[close_gt + 1..].to_ascii_lowercase().find(close)
+        {
+            let inner = &rest[close_gt + 1..close_gt + 1 + end_idx];
+            let rendered = format_inline_typst_ctx(inner, doc_dir, resolver);
+            let _ = write!(out, "{typst_prefix}{rendered}]");
+            return Some(close_gt + 1 + end_idx + close.len());
+        }
+    }
+
+    if lower == "<code>"
+        && let Some(end_idx) = rest[close_gt + 1..].to_ascii_lowercase().find("</code>")
+    {
+        let inner = &rest[close_gt + 1..close_gt + 1 + end_idx];
+        out.push('`');
+        out.push_str(inner);
+        out.push('`');
+        return Some(close_gt + 1 + end_idx + "</code>".len());
+    }
+
+    if lower.starts_with("<a ")
+        && let Some(href) = extract_attr(tag, "href")
+        && let Some(end_idx) = rest[close_gt + 1..].to_ascii_lowercase().find("</a>")
+    {
+        let inner = &rest[close_gt + 1..close_gt + 1 + end_idx];
+        let safe_url = href.replace('\\', "\\\\").replace('"', "\\\"");
+        let rendered = format_inline_typst_ctx(inner, doc_dir, resolver);
+        let _ = write!(out, "#link(\"{safe_url}\")[{rendered}]");
+        return Some(close_gt + 1 + end_idx + "</a>".len());
+    }
+
+    if matches!(
+        lower.as_str(),
+        "<div>" | "</div>" | "<p>" | "</p>" | "<span>" | "</span>" | "</center>"
+    ) {
+        return Some(close_gt + 1);
+    }
+
+    None
 }
 
 #[cfg(test)]
@@ -935,5 +1085,36 @@ title: Target Segments
         assert!(!typst.contains("#image(\"typst/assets/"));
         assert!(!typst.contains("#image(\"https://"));
         assert!(typst.contains("Missing image:"));
+    }
+
+    #[test]
+    fn converts_inline_html_br_div_and_img_inside_tables_and_lines() {
+        struct MockAssets;
+        impl WorkspaceFileResolver for MockAssets {
+            fn exists(&self, path: &Path) -> bool {
+                path == Path::new("assets/Chapter-2/Entrevista_Abigail.png")
+            }
+            fn read_bytes(&self, _path: &Path) -> Result<Vec<u8>, CoreError> {
+                Err(CoreError::Io(std::io::Error::from(
+                    std::io::ErrorKind::NotFound,
+                )))
+            }
+        }
+
+        let md = "\
+| Segmento | Detalles |
+| :--- | :--- |
+| Abigail | **Perfil:**<br>Asesora comercial.<br><br>**Necesidades:**<br>Captar clientes. |
+
+<div align=\"center\"><img src=\"../assets/Chapter-2/Entrevista_Abigail.png\" alt=\"Entrevista\" width=\"250\"></div>
+";
+        let typst =
+            markdown_to_typst_with_resolver(md, Some(Path::new("chapters")), Some(&MockAssets));
+        assert!(!typst.contains("<br>"));
+        assert!(!typst.contains("<div"));
+        assert!(typst.contains("#linebreak()"));
+        assert!(typst.contains(
+            "#align(center)[#image(\"assets/Chapter-2/Entrevista_Abigail.png\", width: 250pt)"
+        ));
     }
 }
