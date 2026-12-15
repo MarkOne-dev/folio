@@ -83,11 +83,24 @@ impl Default for EditorConfig {
     }
 }
 
+/// Preview pane placement and synchronization mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewModePreference {
+    /// Single preview pane that automatically tracks the focused editor pane.
+    #[default]
+    FollowFocus,
+    /// Preview opens as an independent draggable tab inside any split pane.
+    IndependentTabs,
+}
+
 /// Live preview panel settings.
 #[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PreviewConfig {
+    /// Whether preview follows the focused pane or opens as independent draggable tabs.
+    pub mode: PreviewModePreference,
     /// Open the split preview pane automatically.
     pub open_by_default: bool,
     /// Recompile documents automatically while editing.
@@ -109,6 +122,7 @@ pub struct PreviewConfig {
 impl Default for PreviewConfig {
     fn default() -> Self {
         Self {
+            mode: PreviewModePreference::FollowFocus,
             open_by_default: true,
             auto_compile: true,
             debounce_ms: 100,
