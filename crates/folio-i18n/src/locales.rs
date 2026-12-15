@@ -166,6 +166,13 @@ pub mod keys {
     pub const GIT_DIFF_MODE_UNIFIED: MessageKey = MessageKey::from_static("git.diff.mode.unified");
     /// Diff viewer mode toggle label: Split.
     pub const GIT_DIFF_MODE_SPLIT: MessageKey = MessageKey::from_static("git.diff.mode.split");
+    /// Status message while a commit diff is loading in the background.
+    pub const GIT_DIFF_LOADING: MessageKey = MessageKey::from_static("git.diff.loading");
+    /// Warning shown when a patch exceeds the auto-parse size limit.
+    pub const GIT_DIFF_LARGE_WARNING: MessageKey =
+        MessageKey::from_static("git.diff.large_warning");
+    /// Button label allowing the user to load a skipped large diff.
+    pub const GIT_DIFF_LOAD_ANYWAY: MessageKey = MessageKey::from_static("git.diff.load_anyway");
     /// Placeholder inside the branch switcher search input.
     pub const GIT_BRANCH_PLACEHOLDER: MessageKey =
         MessageKey::from_static("git.branch.placeholder");
@@ -309,6 +316,12 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::GIT_COMMIT_COPY_HASH, "Copy full hash")
         .with_message(keys::GIT_DIFF_MODE_UNIFIED, "Unified")
         .with_message(keys::GIT_DIFF_MODE_SPLIT, "Split")
+        .with_message(keys::GIT_DIFF_LOADING, "Loading diff…")
+        .with_message(
+            keys::GIT_DIFF_LARGE_WARNING,
+            "Large diff ({size}) — skipped for performance",
+        )
+        .with_message(keys::GIT_DIFF_LOAD_ANYWAY, "Load diff")
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Switch or create branch…")
         .with_message(keys::GIT_BRANCH_CREATE, "Create branch '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No matching branches")
@@ -459,6 +472,12 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::GIT_COMMIT_COPY_HASH, "Copiar hash completo")
         .with_message(keys::GIT_DIFF_MODE_UNIFIED, "Unificado")
         .with_message(keys::GIT_DIFF_MODE_SPLIT, "Dividido")
+        .with_message(keys::GIT_DIFF_LOADING, "Cargando diff…")
+        .with_message(
+            keys::GIT_DIFF_LARGE_WARNING,
+            "Diff grande ({size}) — omitido por rendimiento",
+        )
+        .with_message(keys::GIT_DIFF_LOAD_ANYWAY, "Cargar diff")
         .with_message(keys::GIT_BRANCH_PLACEHOLDER, "Cambiar o crear rama…")
         .with_message(keys::GIT_BRANCH_CREATE, "Crear rama '{name}'")
         .with_message(keys::GIT_BRANCH_EMPTY, "No hay ramas que coincidan")
