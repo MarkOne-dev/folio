@@ -1,0 +1,457 @@
+//! Extensible Docs-as-Code project scaffolder and built-in template registry.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use thiserror::Error;
+
+/// Errors returned while validating or generating a new Folio project.
+#[derive(Debug, Error)]
+pub enum ScaffoldError {
+    /// Project name is empty or contains invalid path characters.
+    #[error("invalid project name: {0}")]
+    InvalidName(String),
+    /// Target directory already exists and is not empty.
+    #[error("target directory already exists: {0}")]
+    AlreadyExists(PathBuf),
+    /// Filesystem failure while creating project directories or files.
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Single file emitted by a [`ProjectTemplate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateFile {
+    /// Project-relative POSIX path (e.g. `chapters/01-intro.typ`).
+    pub path: &'static str,
+    /// Initial UTF-8 file contents.
+    pub contents: String,
+}
+
+/// Metadata and file generator for an extensible Docs-as-Code project template.
+pub trait ProjectTemplate: Send + Sync {
+    /// Stable unique identifier (e.g. `"typst"`, `"markdown"`, `"dual"`, `"hybrid"`).
+    fn id(&self) -> &'static str;
+    /// Short display title used inside template cards.
+    fn title(&self) -> &'static str;
+    /// Concise subtitle describing the template layout.
+    fn subtitle(&self) -> &'static str;
+    /// Compact ASCII tree displayed as a live preview before generation.
+    fn preview_tree(&self) -> &'static str;
+    /// Project-relative entry file opened automatically after creation.
+    fn entry_file(&self) -> &'static str;
+    /// Generates all files for the project given its display name.
+    fn files(&self, project_name: &str) -> Vec<TemplateFile>;
+}
+
+/// Registry holding all available [`ProjectTemplate`] implementations.
+#[derive(Default)]
+pub struct TemplateRegistry {
+    templates: Vec<Box<dyn ProjectTemplate>>,
+}
+
+impl TemplateRegistry {
+    /// Creates an empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            templates: Vec::new(),
+        }
+    }
+
+    /// Creates a registry populated with Folio's built-in templates.
+    #[must_use]
+    pub fn with_defaults() -> Self {
+        let mut registry = Self::new();
+        registry.register(TypstTemplate);
+        registry.register(MarkdownTemplate);
+        registry.register(DualTemplate);
+        registry.register(HybridTemplate);
+        registry
+    }
+
+    /// Registers an additional template implementation.
+    pub fn register(&mut self, template: impl ProjectTemplate + 'static) {
+        self.templates.push(Box::new(template));
+    }
+
+    /// Returns all registered templates in display order.
+    #[must_use]
+    pub fn all(&self) -> &[Box<dyn ProjectTemplate>] {
+        &self.templates
+    }
+
+    /// Finds a template by its stable identifier.
+    #[must_use]
+    pub fn find(&self, id: &str) -> Option<&dyn ProjectTemplate> {
+        self.templates
+            .iter()
+            .find(|t| t.id() == id)
+            .map(AsRef::as_ref)
+    }
+}
+
+/// Result returned after successfully scaffolding a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScaffoldResult {
+    /// Created project root directory.
+    pub root: PathBuf,
+    /// Project-relative path of the entry document.
+    pub entry_file: PathBuf,
+}
+
+/// Validates a project folder name for cross-platform safety.
+///
+/// # Errors
+///
+/// Returns [`ScaffoldError::InvalidName`] when empty or containing path separators,
+/// traversal segments, or control characters.
+pub fn validate_project_name(name: &str) -> Result<String, ScaffoldError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ScaffoldError::InvalidName("name cannot be empty".to_owned()));
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err(ScaffoldError::InvalidName("reserved name".to_owned()));
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+    {
+        return Err(ScaffoldError::InvalidName(
+            "contains invalid filename characters".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Creates a new project directory under `parent_dir` from `template`.
+///
+/// # Errors
+///
+/// Returns [`ScaffoldError`] if the name is invalid, the destination already exists,
+/// or filesystem operations fail.
+pub fn scaffold_project(
+    parent_dir: &Path,
+    raw_name: &str,
+    template: &dyn ProjectTemplate,
+    init_git: bool,
+) -> Result<ScaffoldResult, ScaffoldError> {
+    let name = validate_project_name(raw_name)?;
+    let root = parent_dir.join(&name);
+    if root.exists() {
+        return Err(ScaffoldError::AlreadyExists(root));
+    }
+
+    fs::create_dir_all(&root)?;
+    for file in template.files(&name) {
+        let dest = root.join(file.path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, file.contents)?;
+    }
+
+    if init_git {
+        let _ = Command::new("git")
+            .arg("init")
+            .current_dir(&root)
+            .env("LC_ALL", "C")
+            .output();
+    }
+
+    Ok(ScaffoldResult {
+        root,
+        entry_file: PathBuf::from(template.entry_file()),
+    })
+}
+
+fn common_gitignore() -> String {
+    "outputs/\n.DS_Store\nThumbs.db\n".to_owned()
+}
+
+fn common_readme(name: &str, mode: &str) -> String {
+    format!("# {name}\n\nDocs-as-Code project created with Folio ({mode}).\n")
+}
+
+fn common_config() -> String {
+    "[preview]\nopen_by_default = true\nauto_compile = true\nsync_scroll = true\n".to_owned()
+}
+
+/// Pure Typst (`.typ`) project template optimized for PDF and formal reports.
+pub struct TypstTemplate;
+
+impl ProjectTemplate for TypstTemplate {
+    fn id(&self) -> &'static str {
+        "typst"
+    }
+    fn title(&self) -> &'static str {
+        "Typst"
+    }
+    fn subtitle(&self) -> &'static str {
+        ".typ · PDF & reports"
+    }
+    fn preview_tree(&self) -> &'static str {
+        ".folio/config.toml\nassets/images/\nchapters/01-intro.typ\ntemplates/style.typ\noutputs/\nmain.typ"
+    }
+    fn entry_file(&self) -> &'static str {
+        "main.typ"
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: ".gitignore",
+                contents: common_gitignore(),
+            },
+            TemplateFile {
+                path: "README.md",
+                contents: common_readme(project_name, "Typst"),
+            },
+            TemplateFile {
+                path: "assets/images/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "outputs/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "templates/style.typ",
+                contents: "#let project(title: \"\", body) = {\n  set page(paper: \"a4\", margin: 2.2cm)\n  set text(size: 11pt)\n  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n  v(1em)\n  body\n}\n".to_owned(),
+            },
+            TemplateFile {
+                path: "chapters/01-intro.typ",
+                contents: "= Introduction\n\nStart writing your technical documentation here.\n".to_owned(),
+            },
+            TemplateFile {
+                path: "main.typ",
+                contents: format!(
+                    "#import \"templates/style.typ\": project\n\n#show: project.with(title: \"{project_name}\")\n\n#include \"chapters/01-intro.typ\"\n"
+                ),
+            },
+        ]
+    }
+}
+
+/// Pure Markdown (`.md`) project template for web, GitHub, and technical docs.
+pub struct MarkdownTemplate;
+
+impl ProjectTemplate for MarkdownTemplate {
+    fn id(&self) -> &'static str {
+        "markdown"
+    }
+    fn title(&self) -> &'static str {
+        "Markdown"
+    }
+    fn subtitle(&self) -> &'static str {
+        ".md · Web & GitHub"
+    }
+    fn preview_tree(&self) -> &'static str {
+        ".folio/config.toml\nassets/images/\ncontent/index.md\ncontent/01-intro.md\noutputs/\nREADME.md"
+    }
+    fn entry_file(&self) -> &'static str {
+        "content/index.md"
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: ".gitignore",
+                contents: common_gitignore(),
+            },
+            TemplateFile {
+                path: "README.md",
+                contents: common_readme(project_name, "Markdown"),
+            },
+            TemplateFile {
+                path: "assets/images/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "outputs/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "content/index.md",
+                contents: format!("# {project_name}\n\nWelcome to your Markdown documentation.\n\n- [Introduction](01-intro.md)\n"),
+            },
+            TemplateFile {
+                path: "content/01-intro.md",
+                contents: "# Introduction\n\nWrite clear, versioned documentation in Markdown.\n".to_owned(),
+            },
+        ]
+    }
+}
+
+/// Dual project template with separate `markdown/` and `typst/` folders sharing `assets/`.
+pub struct DualTemplate;
+
+impl ProjectTemplate for DualTemplate {
+    fn id(&self) -> &'static str {
+        "dual"
+    }
+    fn title(&self) -> &'static str {
+        "Dual (MD + Typst)"
+    }
+    fn subtitle(&self) -> &'static str {
+        "markdown/ + typst/"
+    }
+    fn preview_tree(&self) -> &'static str {
+        ".folio/config.toml\nassets/images/\nmarkdown/index.md\nmarkdown/01-intro.md\ntypst/main.typ\ntypst/chapters/01-intro.typ\ntypst/templates/style.typ\noutputs/"
+    }
+    fn entry_file(&self) -> &'static str {
+        "markdown/index.md"
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: ".gitignore",
+                contents: common_gitignore(),
+            },
+            TemplateFile {
+                path: "README.md",
+                contents: common_readme(project_name, "Dual: markdown/ + typst/"),
+            },
+            TemplateFile {
+                path: "assets/images/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "outputs/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "markdown/index.md",
+                contents: format!("# {project_name}\n\nPure Markdown documentation.\n\n- [Introduction](01-intro.md)\n"),
+            },
+            TemplateFile {
+                path: "markdown/01-intro.md",
+                contents: "# Introduction\n\nPure Markdown content without mixed blocks.\n".to_owned(),
+            },
+            TemplateFile {
+                path: "typst/templates/style.typ",
+                contents: "#let project(title: \"\", body) = {\n  set page(paper: \"a4\", margin: 2.2cm)\n  set text(size: 11pt)\n  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n  v(1em)\n  body\n}\n".to_owned(),
+            },
+            TemplateFile {
+                path: "typst/chapters/01-intro.typ",
+                contents: "= Introduction\n\nPure Typst content without mixed Markdown.\n".to_owned(),
+            },
+            TemplateFile {
+                path: "typst/main.typ",
+                contents: format!(
+                    "#import \"templates/style.typ\": project\n\n#show: project.with(title: \"{project_name}\")\n\n#include \"chapters/01-intro.typ\"\n"
+                ),
+            },
+        ]
+    }
+}
+
+/// Optional Pandoc/Quarto hybrid template using Markdown with raw `{=typst}` blocks.
+pub struct HybridTemplate;
+
+impl ProjectTemplate for HybridTemplate {
+    fn id(&self) -> &'static str {
+        "hybrid"
+    }
+    fn title(&self) -> &'static str {
+        "Hybrid (Pandoc)"
+    }
+    fn subtitle(&self) -> &'static str {
+        ".md with {=typst}"
+    }
+    fn preview_tree(&self) -> &'static str {
+        ".folio/config.toml\nassets/images/\ncontent/index.md\ncontent/01-intro.md\ntemplates/style.typ\noutputs/"
+    }
+    fn entry_file(&self) -> &'static str {
+        "content/index.md"
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: ".gitignore",
+                contents: common_gitignore(),
+            },
+            TemplateFile {
+                path: "README.md",
+                contents: common_readme(project_name, "Hybrid Markdown + {=typst}"),
+            },
+            TemplateFile {
+                path: "assets/images/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "outputs/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "templates/style.typ",
+                contents: "#set page(paper: \"a4\", margin: 2.2cm)\n#set text(size: 11pt)\n".to_owned(),
+            },
+            TemplateFile {
+                path: "content/index.md",
+                contents: format!(
+                    "# {project_name}\n\nHybrid Markdown with optional raw Typst blocks.\n\n```{{=typst}}\n#align(center)[#text(weight: \"bold\")[{project_name}]]\n```\n"
+                ),
+            },
+            TemplateFile {
+                path: "content/01-intro.md",
+                contents: "# Introduction\n\nWrite Markdown and embed `{=typst}` only where layout requires it.\n".to_owned(),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_project_name_should_reject_invalid_names() {
+        assert!(validate_project_name("").is_err());
+        assert!(validate_project_name("..").is_err());
+        assert!(validate_project_name("a/b").is_err());
+        assert!(validate_project_name("a\\b").is_err());
+        assert_eq!(
+            validate_project_name("  my-docs  ").ok().as_deref(),
+            Some("my-docs")
+        );
+    }
+
+    #[test]
+    fn scaffold_project_should_create_all_four_templates_and_refuse_overwrite() {
+        let registry = TemplateRegistry::with_defaults();
+        assert_eq!(registry.all().len(), 4);
+
+        let base = std::env::temp_dir().join(format!("folio-scaffold-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        for tpl in registry.all() {
+            let result = scaffold_project(&base, tpl.id(), tpl.as_ref(), false).unwrap();
+            assert!(result.root.join(&result.entry_file).is_file());
+            assert!(result.root.join(".folio/config.toml").is_file());
+            assert!(matches!(
+                scaffold_project(&base, tpl.id(), tpl.as_ref(), false),
+                Err(ScaffoldError::AlreadyExists(_))
+            ));
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}
