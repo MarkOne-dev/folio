@@ -14,11 +14,13 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use crate::AgentError;
-use crate::acp_registry::{AcpAuthMethod, AcpResolvedCommand};
+use crate::acp_registry::{AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpResolvedCommand};
 use crate::runtime::AgentEvent;
 
 enum AcpSessionCommand {
     Authenticate(String),
+    SetModel(String),
+    SetMode(String),
     SendPrompt(String),
     Shutdown,
 }
@@ -66,6 +68,18 @@ impl AcpSessionHandle {
         let _ = self
             .cmd_tx
             .send(AcpSessionCommand::Authenticate(method_id.into()));
+    }
+
+    /// Switches the active ACP model via `session/set_model`.
+    pub fn set_model(&self, model_id: impl Into<String>) {
+        let _ = self
+            .cmd_tx
+            .send(AcpSessionCommand::SetModel(model_id.into()));
+    }
+
+    /// Switches the active ACP mode via `session/set_mode`.
+    pub fn set_mode(&self, mode_id: impl Into<String>) {
+        let _ = self.cmd_tx.send(AcpSessionCommand::SetMode(mode_id.into()));
     }
 
     /// Sends a user prompt on the active ACP session.
@@ -233,6 +247,50 @@ fn run_acp_actor(
                     }
                 }
             }
+            AcpSessionCommand::SetModel(model_id) => {
+                if let Some(sid) = session_id.as_deref() {
+                    let req_id = next_id.fetch_add(1, Ordering::Relaxed);
+                    let _ = send_rpc_line(
+                        &writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "method": "session/set_model",
+                            "params": { "sessionId": sid, "modelId": model_id }
+                        }),
+                    );
+                    let _ = wait_for_response(
+                        &mut reader,
+                        &writer,
+                        req_id,
+                        event_tx,
+                        permission_rx,
+                        cancelled,
+                    );
+                }
+            }
+            AcpSessionCommand::SetMode(mode_id) => {
+                if let Some(sid) = session_id.as_deref() {
+                    let req_id = next_id.fetch_add(1, Ordering::Relaxed);
+                    let _ = send_rpc_line(
+                        &writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "method": "session/set_mode",
+                            "params": { "sessionId": sid, "modeId": mode_id }
+                        }),
+                    );
+                    let _ = wait_for_response(
+                        &mut reader,
+                        &writer,
+                        req_id,
+                        event_tx,
+                        permission_rx,
+                        cancelled,
+                    );
+                }
+            }
             AcpSessionCommand::SendPrompt(prompt) => {
                 if session_id.is_none() {
                     session_id = try_create_session(
@@ -287,7 +345,7 @@ fn run_acp_actor(
     let _ = child.wait();
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::similar_names)]
 fn try_create_session(
     reader: &mut BufReader<std::process::ChildStdout>,
     writer: &Arc<Mutex<ChildStdin>>,
@@ -329,9 +387,29 @@ fn try_create_session(
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            let models: Vec<AcpModelInfo> = resp
+                .pointer("/models/availableModels")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let current_model_id = resp
+                .pointer("/models/currentModelId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let modes: Vec<AcpModeInfo> = resp
+                .pointer("/modes/availableModes")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let current_mode_id = resp
+                .pointer("/modes/currentModeId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             if let Some(id) = &sid {
                 let _ = event_tx.send(AgentEvent::AcpReady {
                     session_id: id.clone(),
+                    models,
+                    current_model_id,
+                    modes,
+                    current_mode_id,
                 });
             }
             sid

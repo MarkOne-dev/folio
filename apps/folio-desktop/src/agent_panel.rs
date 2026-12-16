@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use folio_agent::acp_registry::{AcpAuthMethod, AcpRegistryAgent};
+use folio_agent::acp_registry::{AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpRegistryAgent};
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
 use folio_agent::threads::{
@@ -78,6 +78,14 @@ pub struct AgentThread {
     pub acp_auth_prompt: Option<(String, Vec<AcpAuthMethod>)>,
     /// Whether an ACP session handshake is currently in flight.
     pub acp_connecting: bool,
+    /// Available models advertised by the ACP server's `session/new`.
+    pub acp_models: Vec<AcpModelInfo>,
+    /// Active ACP model ID.
+    pub acp_current_model: Option<String>,
+    /// Available execution modes advertised by the ACP server's `session/new`.
+    pub acp_modes: Vec<AcpModeInfo>,
+    /// Active ACP mode ID.
+    pub acp_current_mode: Option<String>,
 }
 
 impl AgentThread {
@@ -101,6 +109,10 @@ impl AgentThread {
             output_tokens: 0,
             acp_auth_prompt: None,
             acp_connecting: false,
+            acp_models: Vec::new(),
+            acp_current_model: None,
+            acp_modes: Vec::new(),
+            acp_current_mode: None,
         }
     }
 }
@@ -262,10 +274,18 @@ pub struct AgentPanelCallbacks {
     pub authenticate_acp: AgentArgCb<String>,
     /// Open a real PTY terminal for manual CLI login (`Log in from the terminal`).
     pub login_acp_terminal: AgentClickCb,
+    /// Select an ACP model (`session/set_model`).
+    pub select_acp_model: AgentArgCb<String>,
+    /// Cycle through ACP execution modes (`session/set_mode`).
+    pub cycle_acp_mode: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
-#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::similar_names
+)]
 pub fn render_agent_panel<V: 'static>(
     state: &AgentPanelState,
     labels: &AgentPanelLabels,
@@ -293,6 +313,7 @@ pub fn render_agent_panel<V: 'static>(
     let open_diff_rc = Rc::new(callbacks.open_tool_diff);
     let auth_acp_rc = Rc::new(callbacks.authenticate_acp);
     let login_term_rc = Rc::new(callbacks.login_acp_terminal);
+    let select_acp_model_rc = Rc::new(callbacks.select_acp_model);
 
     let header = div()
         .w_full()
@@ -445,11 +466,25 @@ pub fn render_agent_panel<V: 'static>(
             );
         }
         if thread.entries.is_empty() && !thread.acp_connecting && thread.acp_auth_prompt.is_none() {
-            feed = feed.child(render_empty_agent_state(
-                &state.skills,
-                &toggle_skill_rc,
-                cx,
-            ));
+            if matches!(thread.kind, ThreadKind::AcpAgent { .. }) {
+                feed = feed.child(
+                    div()
+                        .w_full()
+                        .py_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "Connected to {} via ACP. Ready in workspace.",
+                            thread.title
+                        )),
+                );
+            } else {
+                feed = feed.child(render_empty_agent_state(
+                    &state.skills,
+                    &toggle_skill_rc,
+                    cx,
+                ));
+            }
         } else {
             for (idx, entry) in thread.entries.iter().enumerate() {
                 feed = feed.child(render_chat_entry(idx, entry, &open_diff_rc, cx));
@@ -553,16 +588,24 @@ pub fn render_agent_panel<V: 'static>(
     });
     let is_acp_thread = acp_agent_name.is_some();
 
-    let model_picker_popover = (!is_acp_thread && state.model_picker_open).then(|| {
-        render_model_picker_popover(
-            active_provider,
-            active_model,
-            configured_providers,
-            &state.discovered_models,
-            &select_model_rc,
-            &open_settings_rc,
-            cx,
-        )
+    let model_picker_popover = state.model_picker_open.then(|| {
+        if is_acp_thread {
+            let models = active_thread.map_or(&[][..], |t| t.acp_models.as_slice());
+            let current_id = active_thread.and_then(|t| t.acp_current_model.as_deref());
+            render_acp_model_picker_popover(models, current_id, &select_acp_model_rc, cx)
+                .into_any_element()
+        } else {
+            render_model_picker_popover(
+                active_provider,
+                active_model,
+                configured_providers,
+                &state.discovered_models,
+                &select_model_rc,
+                &open_settings_rc,
+                cx,
+            )
+            .into_any_element()
+        }
     });
 
     let mut chips_row = div().w_full().h_flex().flex_wrap().gap_1();
@@ -670,24 +713,56 @@ pub fn render_agent_panel<V: 'static>(
         .map(|t| render_context_meter(t, active_provider, callbacks.compact_thread, cx));
 
     let footer_left = if let Some(acp_name) = acp_agent_name {
+        let mode_label = active_thread
+            .and_then(|t| {
+                let cur = t.acp_current_mode.as_deref()?;
+                t.acp_modes
+                    .iter()
+                    .find(|m| m.id == cur)
+                    .map(|m| m.name.clone())
+            })
+            .unwrap_or_else(|| "Default".to_owned());
+        let has_modes = active_thread.is_some_and(|t| !t.acp_modes.is_empty());
+
+        let model_label = active_thread
+            .and_then(|t| {
+                let cur = t.acp_current_model.as_deref()?;
+                t.acp_models
+                    .iter()
+                    .find(|m| m.model_id == cur)
+                    .map(|m| m.name.clone())
+            })
+            .unwrap_or(acp_name);
+        let has_models = active_thread.is_some_and(|t| !t.acp_models.is_empty());
+
         div()
             .h_flex()
             .items_center()
-            .gap_1p5()
+            .gap_1()
             .min_w_0()
             .flex_1()
-            .child(
-                Icon::new(LucideIcon::Bot)
+            .children(has_modes.then(|| {
+                Button::new("agent-acp-mode-toggle")
+                    .outline()
                     .xsmall()
-                    .text_color(cx.theme().primary),
-            )
-            .child(
+                    .label(mode_label)
+                    .on_click(callbacks.cycle_acp_mode)
+            }))
+            .child(if has_models {
+                Button::new("agent-acp-model-picker-btn")
+                    .ghost()
+                    .xsmall()
+                    .label(format!("{model_label} ▾"))
+                    .on_click(callbacks.toggle_model_picker)
+                    .into_any_element()
+            } else {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .truncate()
-                    .child(format!("ACP · {acp_name}")),
-            )
+                    .child(format!("ACP · {model_label}"))
+                    .into_any_element()
+            })
             .into_any_element()
     } else {
         let pill_label = if configured_providers.contains(&active_provider) {
@@ -1499,6 +1574,64 @@ fn render_model_picker_popover<V: 'static>(
                     })),
             );
         }
+    }
+
+    pop
+}
+
+fn render_acp_model_picker_popover<V: 'static>(
+    models: &[AcpModelInfo],
+    current_model_id: Option<&str>,
+    on_select: &Rc<AgentArgCb<String>>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let mut pop = div()
+        .id("agent-acp-model-picker-popover")
+        .w_full()
+        .max_h(px(260.0))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg();
+
+    for (idx, model) in models.iter().enumerate() {
+        let selected = current_model_id == Some(model.model_id.as_str());
+        let cb = Rc::clone(on_select);
+        let id_owned = model.model_id.clone();
+        pop = pop.child(
+            div()
+                .id(ElementId::Name(
+                    format!("agent-acp-pick-model-{idx}").into(),
+                ))
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .bg(if selected {
+                    cx.theme().secondary
+                } else {
+                    cx.theme().popover
+                })
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_click(move |_, win, app| cb(id_owned.clone(), win, app))
+                .child(model.name.clone())
+                .children(selected.then(|| {
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .text_color(cx.theme().primary)
+                })),
+        );
     }
 
     pop

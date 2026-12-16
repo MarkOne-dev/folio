@@ -103,6 +103,28 @@ pub struct AcpAuthMethod {
     pub description: Option<String>,
 }
 
+/// Model advertised by an ACP server in `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpModelInfo {
+    /// Model identifier passed to `session/set_model`.
+    pub model_id: String,
+    /// Human-readable model name.
+    pub name: String,
+}
+
+/// Execution mode advertised by an ACP server in `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpModeInfo {
+    /// Mode identifier passed to `session/set_mode`.
+    pub id: String,
+    /// Human-readable mode label (e.g. `Default`, `Accept edits`, `Plan`).
+    pub name: String,
+    /// Optional mode description.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 /// Concrete command + args ready to spawn as an ACP server subprocess.
 #[derive(Debug, Clone)]
 pub struct AcpResolvedCommand {

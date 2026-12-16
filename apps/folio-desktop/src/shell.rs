@@ -3520,10 +3520,20 @@ impl FolioShell {
         let mut finished = false;
         for ev in events {
             match ev {
-                AgentEvent::AcpReady { .. } => {
+                AgentEvent::AcpReady {
+                    models,
+                    current_model_id,
+                    modes,
+                    current_mode_id,
+                    ..
+                } => {
                     let thread = self.agent_panel.current_thread_mut();
                     thread.acp_connecting = false;
                     thread.acp_auth_prompt = None;
+                    thread.acp_models = models;
+                    thread.acp_current_model = current_model_id;
+                    thread.acp_modes = modes;
+                    thread.acp_current_mode = current_mode_id;
                     self.agent_panel.running = false;
                 }
                 AgentEvent::AcpAuthRequired {
@@ -3926,7 +3936,8 @@ impl FolioShell {
         let ent_remove = entity.clone();
         let ent_pick_model = entity.clone();
         let ent_diff = entity.clone();
-        let ent_auth_acp = entity;
+        let ent_auth_acp = entity.clone();
+        let ent_acp_model = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4092,6 +4103,50 @@ impl FolioShell {
             }),
             login_acp_terminal: Box::new(cx.listener(|this, _, win, cx| {
                 this.start_new_agent_thread_kind(&ThreadKind::Terminal, win, cx);
+            })),
+            select_acp_model: Box::new(move |model_id: String, _, app| {
+                ent_acp_model.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.set_model(model_id.clone());
+                    }
+                    this.agent_panel.current_thread_mut().acp_current_model = Some(model_id);
+                    this.agent_panel.model_picker_open = false;
+                    cx.notify();
+                });
+            }),
+            cycle_acp_mode: Box::new(cx.listener(|this, _, _, cx| {
+                let tid = this
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_default();
+                let next_mode_id = {
+                    let thread = this.agent_panel.current_thread();
+                    thread.and_then(|t| {
+                        if t.acp_modes.is_empty() {
+                            return None;
+                        }
+                        let cur = t.acp_current_mode.as_deref().unwrap_or("");
+                        let next_idx = t
+                            .acp_modes
+                            .iter()
+                            .position(|m| m.id == cur)
+                            .map_or(0, |i| (i + 1) % t.acp_modes.len());
+                        Some(t.acp_modes[next_idx].id.clone())
+                    })
+                };
+                if let Some(mode_id) = next_mode_id {
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.set_mode(mode_id.clone());
+                    }
+                    this.agent_panel.current_thread_mut().acp_current_mode = Some(mode_id);
+                    cx.notify();
+                }
             })),
         }
     }
