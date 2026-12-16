@@ -13,6 +13,7 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 alacritty_terminal.workspace = true
 arborium-typst = "2"
+cpal = "0.15"
 dirs.workspace = true
 folio-agent.workspace = true
 folio-analyzer.workspace = true
@@ -24,8 +25,10 @@ folio-runtime.workspace = true
 folio-vcs.workspace = true
 folio-workspace.workspace = true
 gpui-kit.workspace = true
+hound = "3.5"
 portable-pty.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio.workspace = true

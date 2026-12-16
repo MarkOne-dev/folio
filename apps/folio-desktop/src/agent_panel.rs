@@ -231,6 +231,12 @@ pub struct AgentPanelState {
     pub playing_audio_path: Option<PathBuf>,
     /// Animation tick incremented while recording or playing voice audio.
     pub voice_anim_tick: u64,
+    /// Smoothed real-time RMS waveform levels (`0.0..=1.0`) for the 7 minimalist bars.
+    pub voice_levels: [f32; 7],
+    /// Available native microphone input devices.
+    pub voice_input_devices: Vec<String>,
+    /// Currently selected microphone input device name (`None` = system default).
+    pub selected_voice_device: Option<String>,
 }
 
 impl Default for AgentPanelState {
@@ -270,6 +276,9 @@ impl Default for AgentPanelState {
             voice_started_epoch: None,
             playing_audio_path: None,
             voice_anim_tick: 0,
+            voice_levels: [0.15; 7],
+            voice_input_devices: Vec::new(),
+            selected_voice_device: None,
         }
     }
 }
@@ -406,6 +415,8 @@ pub struct AgentPanelCallbacks {
     pub preview_attached_image: AgentArgCb<PathBuf>,
     /// Toggle playback of an attached voice/audio note before sending.
     pub toggle_voice_playback: AgentArgCb<PathBuf>,
+    /// Cycle through available microphone input devices.
+    pub cycle_voice_device: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -1283,52 +1294,75 @@ pub fn render_agent_panel<V: 'static>(
             .map_or(0, |s| now_epoch_secs().saturating_sub(s));
         let mins = elapsed / 60;
         let secs = elapsed % 60;
-        let tick = state.voice_anim_tick;
-        let r0 = f32::from((tick % 3) as u8);
-        let r1 = f32::from(((tick + 1) % 3) as u8);
-        let r2 = f32::from(((tick + 2) % 3) as u8);
-        let r_even = f32::from((tick % 2) as u8);
-        let rec_bars = [
-            6.0 + r0 * 3.0,
-            11.0 - r_even * 3.5,
-            13.0 - r1 * 3.0,
-            7.0 + r2 * 2.5,
-        ];
-        let mut eq = div().h_flex().items_center().gap_0p5().h(px(14.0));
-        for h_px in rec_bars {
+        let mut eq = div().h_flex().items_center().gap(px(2.5)).h(px(16.0));
+        for level in state.voice_levels {
+            let h_px = 3.0 + level.clamp(0.0, 1.0) * 13.0;
             eq = eq.child(
                 div()
                     .w(px(2.0))
                     .h(px(h_px))
                     .rounded_full()
-                    .bg(cx.theme().danger),
+                    .bg(cx.theme().foreground),
             );
         }
+        let mic_btn = (state.voice_input_devices.len() > 1).then(|| {
+            let raw = state
+                .selected_voice_device
+                .as_deref()
+                .or_else(|| state.voice_input_devices.first().map(String::as_str))
+                .unwrap_or("Mic");
+            let short = raw
+                .split("USB ")
+                .last()
+                .unwrap_or(raw)
+                .chars()
+                .take(14)
+                .collect::<String>();
+            Button::new("agent-voice-device-cycle")
+                .ghost()
+                .xsmall()
+                .label(short)
+                .tooltip(raw.to_owned())
+                .on_click(callbacks.cycle_voice_device)
+        });
         div()
             .w_full()
             .h_flex()
             .items_center()
             .justify_between()
-            .px_2()
+            .gap_2()
+            .px_2p5()
             .py_1()
-            .rounded(cx.theme().radius)
+            .rounded(cx.theme().radius_lg)
             .bg(cx.theme().secondary)
             .border_1()
-            .border_color(cx.theme().danger)
+            .border_color(cx.theme().border)
             .child(
-                div().h_flex().items_center().gap_2().child(eq).child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().foreground)
-                        .child(format!("Recording · {mins}:{secs:02}")),
-                ),
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(cx.theme().danger),
+                    )
+                    .child(eq)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{mins}:{secs:02}")),
+                    ),
             )
             .child(
                 div()
                     .h_flex()
                     .items_center()
                     .gap_1()
+                    .children(mic_btn)
                     .child({
                         let cb = Rc::clone(&toggle_voice_rc);
                         Button::new("agent-voice-stop-btn")
