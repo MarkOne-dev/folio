@@ -3514,7 +3514,7 @@ impl FolioShell {
         };
         let events: Vec<AgentEvent> = rx.try_iter().collect();
         if events.is_empty() {
-            return self.agent_panel.running;
+            return self.agent_panel.running || !self.acp_sessions.is_empty();
         }
 
         let mut finished = false;
