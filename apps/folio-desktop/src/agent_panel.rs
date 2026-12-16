@@ -512,7 +512,8 @@ pub fn render_agent_panel<V: 'static>(
                     Button::new("agent-threads-toggle")
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Menu)
+                        .icon(LucideIcon::PanelLeft)
+                        .tooltip("Toggle threads sidebar")
                         .on_click(move |ev, win, app| cb(ev, win, app))
                 })
                 .child(
@@ -1550,6 +1551,38 @@ pub fn render_agent_panel<V: 'static>(
             .child(prompt_box);
     }
 
+    if !state.threads_open {
+        let cb_open = Rc::clone(&toggle_threads_rc);
+        let cb_new = Rc::clone(&toggle_new_menu_rc);
+        main_col = main_col.child(
+            div()
+                .h(px(32.0))
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    Button::new("agent-threads-bottom-toggle")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::PanelLeft)
+                        .tooltip("Open threads sidebar")
+                        .on_click(move |ev, win, app| cb_open(ev, win, app)),
+                )
+                .child(
+                    Button::new("agent-threads-bottom-new")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .tooltip("New thread")
+                        .on_click(move |ev, win, app| cb_new(ev, win, app)),
+                ),
+        );
+    }
+
     let main_col = main_col.children(new_thread_menu).children(settings_menu);
 
     div()
@@ -2105,7 +2138,8 @@ fn render_threads_sidebar<V: 'static>(
             Button::new("agent-threads-sidebar-collapse")
                 .ghost()
                 .xsmall()
-                .icon(IconName::Menu)
+                .icon(LucideIcon::PanelLeft)
+                .tooltip("Collapse threads sidebar")
                 .on_click(move |ev, win, app| cb_collapse(ev, win, app)),
         )
         .child(
