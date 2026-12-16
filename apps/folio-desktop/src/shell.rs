@@ -5658,35 +5658,42 @@ impl FolioShell {
         if !is_paste {
             return false;
         }
-        let Some(item) = cx.read_from_clipboard() else {
-            return false;
-        };
         let mut attached_any = false;
-        for (idx, entry) in item.entries().iter().enumerate() {
-            match entry {
-                gpui_kit::ClipboardEntry::Image(img) => {
-                    let ext = match img.format() {
-                        gpui_kit::ImageFormat::Jpeg => "jpg",
-                        gpui_kit::ImageFormat::Webp => "webp",
-                        gpui_kit::ImageFormat::Gif => "gif",
-                        _ => "png",
-                    };
-                    let path = std::env::temp_dir()
-                        .join(format!("folio-paste-{}-{idx}.{ext}", now_epoch_secs()));
-                    if std::fs::write(&path, img.bytes()).is_ok() {
-                        self.agent_panel.attached_files.push(path);
-                        attached_any = true;
-                    }
-                }
-                gpui_kit::ClipboardEntry::ExternalPaths(ext_paths) => {
-                    for p in ext_paths.paths() {
-                        if p.is_file() && !self.agent_panel.attached_files.contains(p) {
-                            self.agent_panel.attached_files.push(p.clone());
+        if let Some(item) = cx.read_from_clipboard() {
+            for (idx, entry) in item.entries().iter().enumerate() {
+                match entry {
+                    gpui_kit::ClipboardEntry::Image(img) => {
+                        let ext = match img.format() {
+                            gpui_kit::ImageFormat::Jpeg => "jpg",
+                            gpui_kit::ImageFormat::Webp => "webp",
+                            gpui_kit::ImageFormat::Gif => "gif",
+                            _ => "png",
+                        };
+                        let path = std::env::temp_dir()
+                            .join(format!("folio-paste-{}-{idx}.{ext}", now_epoch_secs()));
+                        if std::fs::write(&path, img.bytes()).is_ok() {
+                            self.agent_panel.attached_files.push(path);
                             attached_any = true;
                         }
                     }
+                    gpui_kit::ClipboardEntry::ExternalPaths(ext_paths) => {
+                        for p in ext_paths.paths() {
+                            if p.is_file() && !self.agent_panel.attached_files.contains(p) {
+                                self.agent_panel.attached_files.push(p.clone());
+                                attached_any = true;
+                            }
+                        }
+                    }
+                    gpui_kit::ClipboardEntry::String(_) => {}
                 }
-                gpui_kit::ClipboardEntry::String(_) => {}
+            }
+        }
+        if !attached_any {
+            for path in read_platform_clipboard_attachments() {
+                if !self.agent_panel.attached_files.contains(&path) {
+                    self.agent_panel.attached_files.push(path);
+                    attached_any = true;
+                }
             }
         }
         if attached_any {
@@ -9505,4 +9512,79 @@ fn build_simple_unified_diff(rel: &Path, before: &str, after: &str) -> String {
         let _ = writeln!(patch, "+{line}");
     }
     patch
+}
+
+#[cfg(target_os = "linux")]
+fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let types_out = std::process::Command::new("wl-paste")
+        .arg("--list-types")
+        .output();
+    if let Ok(list) = types_out
+        && list.status.success()
+    {
+        let types = String::from_utf8_lossy(&list.stdout);
+        for (mime, ext) in [
+            ("image/png", "png"),
+            ("image/jpeg", "jpg"),
+            ("image/webp", "webp"),
+            ("image/gif", "gif"),
+        ] {
+            if types.lines().any(|l| l.trim() == mime)
+                && let Ok(img) = std::process::Command::new("wl-paste")
+                    .args(["--no-newline", "--type", mime])
+                    .output()
+                && img.status.success()
+                && !img.stdout.is_empty()
+            {
+                let path =
+                    std::env::temp_dir().join(format!("folio-paste-{}.{ext}", now_epoch_secs()));
+                if std::fs::write(&path, &img.stdout).is_ok() {
+                    out.push(path);
+                    return out;
+                }
+            }
+        }
+        if types.lines().any(|l| l.trim() == "text/uri-list")
+            && let Ok(uris) = std::process::Command::new("wl-paste")
+                .args(["--no-newline", "--type", "text/uri-list"])
+                .output()
+            && uris.status.success()
+        {
+            for line in String::from_utf8_lossy(&uris.stdout).lines() {
+                let trimmed = line.trim();
+                if let Some(raw_path) = trimmed.strip_prefix("file://") {
+                    let path = PathBuf::from(raw_path);
+                    if path.is_file() {
+                        out.push(path);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    // X11 fallback via xclip if Wayland wl-paste wasn't available.
+    for (mime, ext) in [("image/png", "png"), ("image/jpeg", "jpg")] {
+        if let Ok(img) = std::process::Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", mime, "-o"])
+            .output()
+            && img.status.success()
+            && !img.stdout.is_empty()
+        {
+            let path = std::env::temp_dir().join(format!("folio-paste-{}.{ext}", now_epoch_secs()));
+            if std::fs::write(&path, &img.stdout).is_ok() {
+                out.push(path);
+                return out;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
+    // macOS and Windows populate GPUI's native ClipboardEntry::Image / ExternalPaths directly.
+    Vec::new()
 }
