@@ -2590,14 +2590,16 @@ fn render_model_picker_popover<V: 'static>(
 fn model_provider_icon(model_name: &str, cx: &App) -> AnyElement {
     let lower = model_name.to_ascii_lowercase();
     if lower.contains("gemini") {
-        Icon::new(FolioIcon::Gemini)
-            .xsmall()
-            .text_color(cx.theme().primary)
+        gpui_kit::svg()
+            .path(FolioIcon::Gemini.asset_path())
+            .size(px(14.0))
+            .flex_shrink_0()
             .into_any_element()
     } else if lower.contains("claude") {
-        Icon::new(FolioIcon::Claude)
-            .xsmall()
-            .text_color(cx.theme().warning)
+        gpui_kit::svg()
+            .path(FolioIcon::Claude.asset_path())
+            .size(px(14.0))
+            .flex_shrink_0()
             .into_any_element()
     } else if lower.contains("gpt") || lower.contains("openai") || lower.starts_with("o3") {
         Icon::new(FolioIcon::OpenAi)
