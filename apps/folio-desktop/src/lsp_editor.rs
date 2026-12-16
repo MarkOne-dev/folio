@@ -1,0 +1,155 @@
+//! Bridges `folio_agent::lsp::LspClientHandle` into `gpui_kit::component::input`'s
+//! native `CompletionProvider`, `HoverProvider`, `DefinitionProvider`, and inline `DiagnosticSet`.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem};
+use gpui_kit::component::input::{
+    CompletionProvider, DefinitionProvider, EditorState, HoverProvider, Rope, RopeExt as _,
+};
+use gpui_kit::{App, Entity, Result, Task, Window};
+use lsp_types::{
+    CompletionContext, CompletionResponse, Diagnostic, DiagnosticSeverity, Hover, Location,
+    LocationLink, Position, Range,
+};
+
+/// Native `gpui_kit` editor LSP provider backed by a running [`LspClientHandle`].
+pub struct FolioLspEditorProvider {
+    client: LspClientHandle,
+    path: PathBuf,
+}
+
+impl FolioLspEditorProvider {
+    /// Creates a new provider bound to `client` and document `path`.
+    #[must_use]
+    pub fn new(client: LspClientHandle, path: PathBuf) -> Rc<Self> {
+        Rc::new(Self { client, path })
+    }
+}
+
+impl CompletionProvider for FolioLspEditorProvider {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _trigger: CompletionContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<CompletionResponse>> {
+        let pos = text.offset_to_position(offset);
+        let client = self.client.clone();
+        let path = self.path.clone();
+        cx.background_executor().spawn(async move {
+            let Some(val) = client.completion(&path, pos.line, pos.character) else {
+                return Ok(CompletionResponse::Array(Vec::new()));
+            };
+            let parsed = serde_json::from_value::<CompletionResponse>(val)
+                .unwrap_or_else(|_| CompletionResponse::Array(Vec::new()));
+            Ok(parsed)
+        })
+    }
+
+    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        new_text.chars().last().is_some_and(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, '.' | ':' | '#' | '@' | '/' | '<' | '(' | '_')
+        })
+    }
+}
+
+impl HoverProvider for FolioLspEditorProvider {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<Hover>>> {
+        let pos = text.offset_to_position(offset);
+        let client = self.client.clone();
+        let path = self.path.clone();
+        cx.background_executor().spawn(async move {
+            let Some(val) = client.hover(&path, pos.line, pos.character) else {
+                return Ok(None);
+            };
+            Ok(serde_json::from_value::<Hover>(val).ok())
+        })
+    }
+}
+
+impl DefinitionProvider for FolioLspEditorProvider {
+    fn definitions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<LocationLink>>> {
+        let pos = text.offset_to_position(offset);
+        let client = self.client.clone();
+        let path = self.path.clone();
+        cx.background_executor().spawn(async move {
+            let Some(val) = client.definition(&path, pos.line, pos.character) else {
+                return Ok(Vec::new());
+            };
+            if let Ok(links) = serde_json::from_value::<Vec<LocationLink>>(val.clone()) {
+                return Ok(links);
+            }
+            if let Ok(locs) = serde_json::from_value::<Vec<Location>>(val.clone()) {
+                return Ok(locs
+                    .into_iter()
+                    .map(|loc| LocationLink {
+                        origin_selection_range: None,
+                        target_uri: loc.uri,
+                        target_range: loc.range,
+                        target_selection_range: loc.range,
+                    })
+                    .collect());
+            }
+            if let Ok(loc) = serde_json::from_value::<Location>(val) {
+                return Ok(vec![LocationLink {
+                    origin_selection_range: None,
+                    target_uri: loc.uri,
+                    target_range: loc.range,
+                    target_selection_range: loc.range,
+                }]);
+            }
+            Ok(Vec::new())
+        })
+    }
+}
+
+/// Pushes LSP diagnostics into `EditorState`'s inline `DiagnosticSet` so squiggles render in-editor.
+pub fn sync_lsp_diagnostics_to_editor(
+    editor: &Entity<EditorState>,
+    items: &[(String, LspDiagnosticItem)],
+    cx: &mut App,
+) {
+    editor.update(cx, |state, _cx| {
+        let Some(diag_set) = state.diagnostics_mut() else {
+            return;
+        };
+        diag_set.clear();
+        for (server, item) in items {
+            let severity = match item.severity {
+                1 => DiagnosticSeverity::ERROR,
+                2 => DiagnosticSeverity::WARNING,
+                3 => DiagnosticSeverity::INFORMATION,
+                _ => DiagnosticSeverity::HINT,
+            };
+            let start = Position::new(item.line.saturating_sub(1), item.col.saturating_sub(1));
+            let end = Position::new(
+                item.end_line.saturating_sub(1),
+                item.end_col.saturating_sub(1),
+            );
+            diag_set.push(Diagnostic {
+                range: Range::new(start, end),
+                severity: Some(severity),
+                source: Some(server.clone()),
+                message: item.message.clone(),
+                ..Diagnostic::default()
+            });
+        }
+    });
+}

@@ -4,12 +4,14 @@
 //! `textDocument/didOpen`, `textDocument/didChange`, and `textDocument/didSave`,
 //! and forwards `textDocument/publishDiagnostics` events to the UI thread.
 
+use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -18,10 +20,14 @@ use crate::lsp_registry::LspResolvedCommand;
 /// Single diagnostic emitted by an LSP server via `textDocument/publishDiagnostics`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDiagnosticItem {
-    /// 1-based line number.
+    /// 1-based start line number.
     pub line: u32,
-    /// 1-based column number.
+    /// 1-based start column number.
     pub col: u32,
+    /// 1-based end line number.
+    pub end_line: u32,
+    /// 1-based end column number.
+    pub end_col: u32,
     /// LSP severity (`1` = Error, `2` = Warning, `3` = Information, `4` = Hint).
     pub severity: u8,
     /// Diagnostic message text.
@@ -56,10 +62,18 @@ enum LspCommand {
     DidSave {
         path: PathBuf,
     },
+    Request {
+        method: &'static str,
+        params: Value,
+        reply_tx: Sender<Option<Value>>,
+    },
     Shutdown,
 }
 
-/// Persistent handle to a running LSP server process.
+type PendingMap = Arc<Mutex<HashMap<u64, Sender<Option<Value>>>>>;
+
+/// Persistent, cloneable handle to a running LSP server process.
+#[derive(Clone)]
 pub struct LspClientHandle {
     cmd_tx: Sender<LspCommand>,
 }
@@ -107,11 +121,71 @@ impl LspClientHandle {
     pub fn shutdown(&self) {
         let _ = self.cmd_tx.send(LspCommand::Shutdown);
     }
-}
 
-impl Drop for LspClientHandle {
-    fn drop(&mut self) {
-        let _ = self.cmd_tx.send(LspCommand::Shutdown);
+    /// Sends a synchronous JSON-RPC request and waits up to `timeout` for the `result` value.
+    #[must_use]
+    pub fn request(&self, method: &'static str, params: Value, timeout: Duration) -> Option<Value> {
+        let (tx, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(LspCommand::Request {
+                method,
+                params,
+                reply_tx: tx,
+            })
+            .ok()?;
+        rx.recv_timeout(timeout).ok().flatten()
+    }
+
+    /// Requests `textDocument/completion` at 0-based `(line, character)`.
+    #[must_use]
+    pub fn completion(&self, path: &Path, line: u32, character: u32) -> Option<Value> {
+        self.request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": path_to_file_uri(path) },
+                "position": { "line": line, "character": character }
+            }),
+            Duration::from_millis(1500),
+        )
+    }
+
+    /// Requests `textDocument/hover` at 0-based `(line, character)`.
+    #[must_use]
+    pub fn hover(&self, path: &Path, line: u32, character: u32) -> Option<Value> {
+        self.request(
+            "textDocument/hover",
+            json!({
+                "textDocument": { "uri": path_to_file_uri(path) },
+                "position": { "line": line, "character": character }
+            }),
+            Duration::from_millis(1500),
+        )
+    }
+
+    /// Requests `textDocument/definition` at 0-based `(line, character)`.
+    #[must_use]
+    pub fn definition(&self, path: &Path, line: u32, character: u32) -> Option<Value> {
+        self.request(
+            "textDocument/definition",
+            json!({
+                "textDocument": { "uri": path_to_file_uri(path) },
+                "position": { "line": line, "character": character }
+            }),
+            Duration::from_millis(1500),
+        )
+    }
+
+    /// Requests `textDocument/formatting` with `tab_size` spaces.
+    #[must_use]
+    pub fn formatting(&self, path: &Path, tab_size: u8) -> Option<Value> {
+        self.request(
+            "textDocument/formatting",
+            json!({
+                "textDocument": { "uri": path_to_file_uri(path) },
+                "options": { "tabSize": tab_size, "insertSpaces": true }
+            }),
+            Duration::from_millis(2500),
+        )
     }
 }
 
@@ -150,6 +224,7 @@ fn run_lsp_actor(
     };
 
     let writer = Arc::new(Mutex::new(stdin));
+    let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let next_id = AtomicU64::new(1);
 
     let root_uri = path_to_file_uri(workspace_root);
@@ -171,6 +246,21 @@ fn run_lsp_actor(
                         },
                         "publishDiagnostics": {
                             "relatedInformation": true
+                        },
+                        "completion": {
+                            "completionItem": {
+                                "snippetSupport": false,
+                                "documentationFormat": ["markdown", "plaintext"]
+                            }
+                        },
+                        "hover": {
+                            "contentFormat": ["markdown", "plaintext"]
+                        },
+                        "definition": {
+                            "linkSupport": true
+                        },
+                        "formatting": {
+                            "dynamicRegistration": false
                         }
                     }
                 }
@@ -181,8 +271,15 @@ fn run_lsp_actor(
     let server_name = cmd.name.clone();
     let ev_tx = event_tx.clone();
     let writer_for_reader = Arc::clone(&writer);
+    let pending_for_reader = Arc::clone(&pending);
     std::thread::spawn(move || {
-        read_lsp_stdout(stdout, &writer_for_reader, &server_name, &ev_tx);
+        read_lsp_stdout(
+            stdout,
+            &writer_for_reader,
+            &pending_for_reader,
+            &server_name,
+            &ev_tx,
+        );
     });
 
     let _ = write_lsp_message(
@@ -251,6 +348,31 @@ fn run_lsp_actor(
                     }),
                 );
             }
+            LspCommand::Request {
+                method,
+                params,
+                reply_tx,
+            } => {
+                let req_id = next_id.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut map) = pending.lock() {
+                    map.insert(req_id, reply_tx);
+                }
+                if write_lsp_message(
+                    &writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": method,
+                        "params": params
+                    }),
+                )
+                .is_err()
+                    && let Ok(mut map) = pending.lock()
+                    && let Some(tx) = map.remove(&req_id)
+                {
+                    let _ = tx.send(None);
+                }
+            }
             LspCommand::Shutdown => {
                 let req_id = next_id.fetch_add(1, Ordering::Relaxed);
                 let _ = write_lsp_message(
@@ -269,6 +391,7 @@ fn run_lsp_actor(
 fn read_lsp_stdout(
     stdout: std::process::ChildStdout,
     writer: &Arc<Mutex<ChildStdin>>,
+    pending: &PendingMap,
     server_name: &str,
     event_tx: &Sender<LspEvent>,
 ) {
@@ -324,6 +447,12 @@ fn read_lsp_stdout(
                     }),
                 );
             }
+        } else if let Some(id) = msg.get("id").and_then(Value::as_u64)
+            && let Ok(mut map) = pending.lock()
+            && let Some(tx) = map.remove(&id)
+        {
+            let res = msg.get("result").cloned();
+            let _ = tx.send(res);
         }
     }
 }
@@ -352,10 +481,22 @@ fn handle_publish_diagnostics(params: &Value, server_name: &str, event_tx: &Send
                         .and_then(Value::as_u64)
                         .unwrap_or(0)
                         .saturating_add(1);
+                    let end_line = d
+                        .pointer("/range/end/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(line.saturating_sub(1))
+                        .saturating_add(1);
+                    let end_col = d
+                        .pointer("/range/end/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(col.saturating_sub(1))
+                        .saturating_add(1);
                     let severity = d.get("severity").and_then(Value::as_u64).unwrap_or(1);
                     Some(LspDiagnosticItem {
                         line: u32::try_from(line).unwrap_or(u32::MAX),
                         col: u32::try_from(col).unwrap_or(u32::MAX),
+                        end_line: u32::try_from(end_line).unwrap_or(u32::MAX),
+                        end_col: u32::try_from(end_col).unwrap_or(u32::MAX),
                         severity: u8::try_from(severity).unwrap_or(1),
                         message,
                     })

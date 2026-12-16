@@ -8,6 +8,7 @@ mod diagnostics_panel;
 mod file_tree;
 mod git_panel;
 mod icons;
+mod lsp_editor;
 mod new_project_modal;
 mod pane_tree;
 mod pdf_studio;

@@ -84,6 +84,7 @@ use crate::git_panel::{
     ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
     lane_color, render_commit_detail, render_graph_lanes, status_letter,
 };
+use crate::lsp_editor::{FolioLspEditorProvider, sync_lsp_diagnostics_to_editor};
 use crate::new_project_modal::{
     NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
 };
@@ -3320,7 +3321,15 @@ impl FolioShell {
             return;
         };
         match workspace.save_document(doc_id) {
-            Ok(()) => self.status_error = None,
+            Ok(()) => {
+                self.status_error = None;
+                let abs_path = workspace.root().join(doc_id.as_str());
+                let text = workspace
+                    .buffer(doc_id)
+                    .map(folio_workspace::DocumentBuffer::text)
+                    .unwrap_or_default();
+                self.notify_lsp_document(&abs_path, &text, true, cx);
+            }
             Err(err) => {
                 self.status_error = Some(
                     self.t(&LocalizedMessage::new(keys::EDITOR_SAVE_FAILED)
@@ -9638,7 +9647,8 @@ impl FolioShell {
         cx.notify();
     }
 
-    fn drain_lsp_events(&mut self) {
+    fn drain_lsp_events(&mut self, cx: &mut Context<Self>) {
+        let mut updated_paths: Vec<PathBuf> = Vec::new();
         while let Ok(ev) = self.lsp_event_rx.try_recv() {
             match ev {
                 LspEvent::Diagnostics {
@@ -9650,9 +9660,28 @@ impl FolioShell {
                         self.lsp_diagnostics.remove(&path);
                     } else {
                         self.lsp_diagnostics.insert(
-                            path,
+                            path.clone(),
                             items.into_iter().map(|i| (server.clone(), i)).collect(),
                         );
+                    }
+                    updated_paths.push(path);
+                }
+            }
+        }
+        if !updated_paths.is_empty()
+            && let Some(ws) = &self.workspace
+        {
+            let ws_root = ws.root().to_path_buf();
+            for path in updated_paths {
+                let items = self
+                    .lsp_diagnostics
+                    .get(&path)
+                    .map_or(&[][..], Vec::as_slice);
+                for pe in self.pane_editors.values() {
+                    if let Some(doc_id) = &pe.doc_id
+                        && ws_root.join(doc_id.as_str()) == path
+                    {
+                        sync_lsp_diagnostics_to_editor(&pe.editor, items, cx);
                     }
                 }
             }
@@ -9689,26 +9718,47 @@ impl FolioShell {
             let handle = LspClientHandle::spawn(cmd, &ws_root, self.lsp_event_tx.clone());
             self.lsp_clients.insert(server_name.clone(), handle);
         }
-        let Some(client) = self.lsp_clients.get(&server_name) else {
+        let Some(client) = self.lsp_clients.get(&server_name).cloned() else {
             return;
         };
         let path_owned = abs_path.to_path_buf();
         let entry = self.lsp_doc_versions.entry(path_owned.clone()).or_insert(0);
         if *entry == 0 {
             *entry = 1;
-            client.did_open(path_owned, ext.to_owned(), text.to_owned());
+            client.did_open(path_owned.clone(), ext.to_owned(), text.to_owned());
         } else if is_save {
-            client.did_save(path_owned);
+            client.did_save(path_owned.clone());
         } else {
             *entry += 1;
-            client.did_change(path_owned, *entry, text.to_owned());
+            client.did_change(path_owned.clone(), *entry, text.to_owned());
         }
+
+        let provider = FolioLspEditorProvider::new(client, path_owned.clone());
+        for pe in self.pane_editors.values() {
+            if let Some(doc_id) = &pe.doc_id
+                && ws_root.join(doc_id.as_str()) == path_owned
+            {
+                pe.editor.update(cx, |state, _cx| {
+                    let lsp = state.lsp_mut();
+                    if lsp.completion_provider.is_none() {
+                        lsp.completion_provider = Some(provider.clone());
+                    }
+                    if lsp.hover_provider.is_none() {
+                        lsp.hover_provider = Some(provider.clone());
+                    }
+                    if lsp.definition_provider.is_none() {
+                        lsp.definition_provider = Some(provider.clone());
+                    }
+                });
+            }
+        }
+
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(180))
                 .await;
             let _ = this.update(cx, |shell, cx| {
-                shell.drain_lsp_events();
+                shell.drain_lsp_events(cx);
                 cx.notify();
             });
         })
@@ -11279,7 +11329,7 @@ impl Render for FolioShell {
     #[expect(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_editor_reloads(window, cx);
-        self.drain_lsp_events();
+        self.drain_lsp_events(cx);
         let window_active = window.is_window_active();
         if self.was_window_active
             && !window_active

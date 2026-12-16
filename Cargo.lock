@@ -2350,6 +2350,7 @@ dependencies = [
  "folio-workspace",
  "gpui-kit",
  "hound",
+ "lsp-types",
  "portable-pty",
  "reqwest",
  "rodio",

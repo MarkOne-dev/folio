@@ -26,6 +26,7 @@ folio-vcs.workspace = true
 folio-workspace.workspace = true
 gpui-kit.workspace = true
 hound = "3.5"
+lsp-types = "0.97"
 portable-pty.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rodio = { version = "0.20", default-features = false, features = ["wav"] }
