@@ -66,10 +66,12 @@ pub enum MasonAssetField {
 /// Single release asset entry in `mason-registry`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MasonAsset {
-    /// Target triple(s) (e.g. `"linux_x64_gnu"`, `["darwin_x64", "darwin_arm64"]`).
-    pub target: MasonTarget,
+    /// Optional target triple(s) (`None` means platform-independent).
+    #[serde(default)]
+    pub target: Option<MasonTarget>,
     /// Archive or binary file name (`"tinymist-linux-x64"`, `"rust-analyzer-...gz"`).
-    pub file: MasonAssetFile,
+    #[serde(default)]
+    pub file: Option<MasonAssetFile>,
     /// Optional extracted binary path inside archive.
     #[serde(default)]
     pub bin: Option<MasonAssetFile>,
@@ -211,11 +213,12 @@ pub fn fetch_lsp_registry() -> Result<Vec<LspRegistryPackage>, AgentError> {
         .map_err(|err| AgentError::Provider(err.to_string()))?;
 
     let raw_json = extract_registry_json_from_zip(&bytes)?;
-    let all_pkgs: Vec<LspRegistryPackage> = serde_json::from_str(&raw_json)
+    let raw_items: Vec<serde_json::Value> = serde_json::from_str(&raw_json)
         .map_err(|err| AgentError::Provider(format!("Invalid LSP registry JSON: {err}")))?;
 
-    let mut lsp_pkgs: Vec<LspRegistryPackage> = all_pkgs
+    let mut lsp_pkgs: Vec<LspRegistryPackage> = raw_items
         .into_iter()
+        .filter_map(|v| serde_json::from_value::<LspRegistryPackage>(v).ok())
         .filter(|p| p.categories.iter().any(|c| c.eq_ignore_ascii_case("LSP")))
         .collect();
     lsp_pkgs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -415,7 +418,8 @@ fn install_github_release(
     })?;
     let file_tpl = asset
         .file
-        .as_str()
+        .as_ref()
+        .and_then(MasonAssetFile::as_str)
         .ok_or_else(|| AgentError::Provider("Missing asset file name".to_owned()))?;
     let file_name = file_tpl.replace("{{version}}", version);
 
@@ -534,14 +538,21 @@ fn find_matching_asset(pkg: &LspRegistryPackage) -> Option<&MasonAsset> {
     let candidates = current_mason_targets();
     let asset_field = pkg.source.asset.as_ref()?;
     match asset_field {
-        MasonAssetField::One(a) => a.target.matches(candidates).then_some(a.as_ref()),
+        MasonAssetField::One(a) => a
+            .target
+            .as_ref()
+            .is_none_or(|t| t.matches(candidates))
+            .then_some(a.as_ref()),
         MasonAssetField::Many(list) => {
             for target in candidates {
-                if let Some(found) = list.iter().find(|a| a.target.matches(&[*target])) {
+                if let Some(found) = list
+                    .iter()
+                    .find(|a| a.target.as_ref().is_some_and(|t| t.matches(&[*target])))
+                {
                     return Some(found);
                 }
             }
-            None
+            list.iter().find(|a| a.target.is_none())
         }
     }
 }
