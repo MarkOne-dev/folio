@@ -17,12 +17,19 @@ pub enum ThreadKind {
     FolioAgent,
     /// Interactive terminal thread scoped to the project root.
     Terminal,
-    /// External CLI/ACP agent (e.g., `agy`, `claude`, `codex`, `gemini`).
+    /// External CLI/TUI agent launched in a real PTY terminal (e.g., `agy`, `claude`, `codex`, `gemini`).
     ExternalAgent {
         /// Display name.
         name: String,
         /// Command binary.
         command: String,
+    },
+    /// Official ACP Registry agent communicating via JSON-RPC over `stdio`.
+    AcpAgent {
+        /// Registry agent ID (e.g. `antigravity-acp`, `gemini`, `github-copilot-cli`).
+        id: String,
+        /// Display name.
+        name: String,
     },
 }
 

@@ -4,6 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use folio_agent::acp::run_acp_prompt_turn;
+use folio_agent::acp_registry::{
+    AcpRegistryAgent, fetch_acp_registry, install_acp_agent, remove_acp_agent,
+    resolve_installed_acp_command,
+};
 use folio_agent::migration::inspect_workspace_structure;
 use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
 use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
@@ -206,6 +211,11 @@ pub struct FolioShell {
     agent_openrouter_key_input: Entity<InputState>,
     _agent_openrouter_key_sub: Subscription,
     agent_connection_status: Option<String>,
+    acp_registry_filter_input: Entity<InputState>,
+    _acp_filter_sub: Subscription,
+    acp_registry_filter: String,
+    acp_registry_only_installed: Option<bool>,
+    acp_registry_status: Option<String>,
     agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
     agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
     agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -424,6 +434,17 @@ impl FolioShell {
                 }
             },
         );
+        let acp_registry_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search ACP agents…"));
+        let acp_filter_sub = cx.subscribe(
+            &acp_registry_filter_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.acp_registry_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -528,6 +549,11 @@ impl FolioShell {
             agent_openrouter_key_input,
             _agent_openrouter_key_sub: agent_openrouter_key_sub,
             agent_connection_status: None,
+            acp_registry_filter_input,
+            _acp_filter_sub: acp_filter_sub,
+            acp_registry_filter: String::new(),
+            acp_registry_only_installed: None,
+            acp_registry_status: None,
             agent_event_rx: None,
             agent_perm_tx: None,
             agent_cancel: None,
@@ -607,6 +633,7 @@ impl FolioShell {
             _search_sub: search_sub,
             _file_find_sub: file_find_sub,
         };
+        Self::refresh_acp_registry(cx);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -3143,7 +3170,7 @@ impl FolioShell {
         cx: &mut Context<Self>,
     ) {
         let command = match kind {
-            ThreadKind::FolioAgent => return,
+            ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. } => return,
             ThreadKind::Terminal => None,
             ThreadKind::ExternalAgent { command, .. } => Some(command.clone()),
         };
@@ -3294,7 +3321,9 @@ impl FolioShell {
         let title = match kind {
             ThreadKind::FolioAgent => "New thread".to_owned(),
             ThreadKind::Terminal => "Terminal".to_owned(),
-            ThreadKind::ExternalAgent { name, .. } => name.clone(),
+            ThreadKind::ExternalAgent { name, .. } | ThreadKind::AcpAgent { name, .. } => {
+                name.clone()
+            }
         };
         let thread = AgentThread::with_kind(ws_root.clone(), title.clone(), kind.clone());
         let thread_id = thread.id.clone();
@@ -3335,6 +3364,7 @@ impl FolioShell {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines)]
     fn send_agent_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent_panel.running {
             return;
@@ -3393,6 +3423,61 @@ impl FolioShell {
             .current_thread()
             .map(|t| t.kind.clone())
             .unwrap_or_default();
+
+        if let ThreadKind::AcpAgent { id, .. } = &thread_kind {
+            let Some(agent) = self
+                .agent_panel
+                .acp_registry
+                .iter()
+                .find(|a| a.id == *id)
+                .cloned()
+            else {
+                self.agent_panel
+                    .current_thread_mut()
+                    .entries
+                    .push(AgentChatEntry::Error(format!(
+                        "ACP agent '{id}' not found in registry."
+                    )));
+                cx.notify();
+                return;
+            };
+            let Some(cmd) = resolve_installed_acp_command(&agent) else {
+                self.agent_panel
+                    .current_thread_mut()
+                    .entries
+                    .push(AgentChatEntry::Error(format!(
+                        "ACP agent '{}' is not installed. Install it in Settings → Agent.",
+                        agent.name
+                    )));
+                cx.notify();
+                return;
+            };
+            let ws_root = ws.root().to_path_buf();
+            let (event_tx, event_rx) = std::sync::mpsc::channel();
+            let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.agent_event_rx = Some(event_rx);
+            self.agent_perm_tx = Some(perm_tx);
+            self.agent_cancel = Some(Arc::clone(&cancel));
+            self.agent_panel.running = true;
+
+            std::thread::spawn(move || {
+                run_acp_prompt_turn(&cmd, &ws_root, &prompt, &event_tx, &perm_rx, &cancel);
+            });
+            self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(80))
+                        .await;
+                    let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            }));
+            cx.notify();
+            return;
+        }
 
         if !matches!(thread_kind, ThreadKind::FolioAgent) {
             return;
@@ -3656,8 +3741,10 @@ impl FolioShell {
             .unwrap_or_default();
 
         let pty_terminal = if let Some(active) = self.agent_panel.current_thread().cloned()
-            && !matches!(active.kind, ThreadKind::FolioAgent)
-        {
+            && matches!(
+                active.kind,
+                ThreadKind::Terminal | ThreadKind::ExternalAgent { .. }
+            ) {
             self.ensure_pty_session_for_thread(
                 &active.id,
                 &active.title,
@@ -3974,6 +4061,288 @@ impl FolioShell {
             }
         })
         .detach();
+    }
+
+    fn refresh_acp_registry(cx: &mut Context<Self>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = fetch_acp_registry().map(|manifest| {
+                let installed: BTreeSet<String> = manifest
+                    .agents
+                    .iter()
+                    .filter(|a| resolve_installed_acp_command(a).is_some())
+                    .map(|a| a.id.clone())
+                    .collect();
+                (manifest.agents, installed)
+            });
+            let _ = tx.send(res);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(res) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    match res {
+                        Ok((agents, installed)) => {
+                            shell.agent_panel.acp_registry = agents;
+                            shell.agent_panel.installed_acp_ids = installed;
+                            shell.acp_registry_status = None;
+                        }
+                        Err(err) => {
+                            shell.acp_registry_status = Some(err.to_string());
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn install_acp_registry_agent(&mut self, agent: AcpRegistryAgent, cx: &mut Context<Self>) {
+        self.acp_registry_status = Some(format!("Installing {}…", agent.name));
+        let agent_id = agent.id.clone();
+        let agent_name = agent.name.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(install_acp_agent(&agent));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(res) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    match res {
+                        Ok(_) => {
+                            shell.agent_panel.installed_acp_ids.insert(agent_id);
+                            shell.acp_registry_status = Some(format!("Installed {agent_name}"));
+                        }
+                        Err(err) => {
+                            shell.acp_registry_status = Some(format!("Install error: {err}"));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn remove_acp_registry_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        let _ = remove_acp_agent(id);
+        self.agent_panel.installed_acp_ids.remove(id);
+        self.acp_registry_status = Some(format!("Removed {id}"));
+        cx.notify();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_acp_registry_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let needle = self.acp_registry_filter.trim().to_ascii_lowercase();
+        let filtered: Vec<&AcpRegistryAgent> = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .filter(|a| {
+                let installed = self.agent_panel.installed_acp_ids.contains(&a.id);
+                let matches_tab = match self.acp_registry_only_installed {
+                    None => true,
+                    Some(want) => installed == want,
+                };
+                let matches_query = needle.is_empty()
+                    || a.name.to_ascii_lowercase().contains(&needle)
+                    || a.id.to_ascii_lowercase().contains(&needle)
+                    || a.description.to_ascii_lowercase().contains(&needle);
+                matches_tab && matches_query
+            })
+            .take(40)
+            .collect();
+
+        let mut list = div()
+            .id("acp-registry-list")
+            .w_full()
+            .max_h(px(280.0))
+            .overflow_y_scrollbar()
+            .v_flex()
+            .gap_1p5();
+
+        for (idx, agent) in filtered.into_iter().enumerate() {
+            let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
+            let agent_owned = agent.clone();
+            let id_remove = agent.id.clone();
+            let kind_open = ThreadKind::AcpAgent {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+            };
+
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("acp-reg-row-{idx}").into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_0p5()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().foreground)
+                                            .child(agent.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("v{} · {}", agent.version, agent.id)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(agent.description.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .children(installed.then(|| {
+                                Button::new(ElementId::Name(format!("acp-open-{idx}").into()))
+                                    .primary()
+                                    .xsmall()
+                                    .label("Open")
+                                    .on_click(cx.listener(move |this, _, win, cx| {
+                                        this.settings_open = false;
+                                        this.agent_panel.open = true;
+                                        this.start_new_agent_thread_kind(&kind_open, win, cx);
+                                    }))
+                            }))
+                            .child(if installed {
+                                Button::new(ElementId::Name(format!("acp-remove-{idx}").into()))
+                                    .outline()
+                                    .xsmall()
+                                    .label("Remove")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_acp_registry_agent(&id_remove, cx);
+                                    }))
+                            } else {
+                                Button::new(ElementId::Name(format!("acp-install-{idx}").into()))
+                                    .primary()
+                                    .xsmall()
+                                    .label("Install")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.install_acp_registry_agent(agent_owned.clone(), cx);
+                                    }))
+                            }),
+                    ),
+            );
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("ACP Registry (External Agents)"),
+                    )
+                    .child(
+                        Button::new("acp-registry-refresh")
+                            .outline()
+                            .xsmall()
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.acp_registry_status = Some("Refreshing…".to_owned());
+                                Self::refresh_acp_registry(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(self.acp_registry_status.as_ref().map(|status| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status.clone())
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.acp_registry_filter_input).small()),
+                    )
+                    .child(
+                        Button::new("acp-filter-all")
+                            .outline()
+                            .xsmall()
+                            .label("All")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.acp_registry_only_installed = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("acp-filter-installed")
+                            .outline()
+                            .xsmall()
+                            .label("Installed")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.acp_registry_only_installed = Some(true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("acp-filter-available")
+                            .outline()
+                            .xsmall()
+                            .label("Available")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.acp_registry_only_installed = Some(false);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(list)
     }
 
     fn resolve_agent_provider_config(&self) -> ProviderRequestConfig {
@@ -6407,6 +6776,7 @@ impl FolioShell {
                         ),
                         cx,
                     ))
+                    .child(self.render_acp_registry_settings(cx))
                     .into_any_element()
             }
         }

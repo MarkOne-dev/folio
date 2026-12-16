@@ -1,0 +1,387 @@
+//! Official ACP Registry client: fetches `registry.json`, detects already-installed
+//! ACP servers (Folio & Zed), and installs/removes external ACP agents.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use crate::AgentError;
+
+/// Official CDN endpoint for the open Agent Client Protocol registry.
+pub const ACP_REGISTRY_URL: &str =
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+
+/// Root manifest returned by `registry.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AcpRegistryManifest {
+    /// Registry schema version.
+    #[serde(default)]
+    pub version: String,
+    /// Available ACP agents.
+    #[serde(default)]
+    pub agents: Vec<AcpRegistryAgent>,
+}
+
+/// Metadata for a single external agent in the ACP Registry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpRegistryAgent {
+    /// Stable agent identifier (e.g. `antigravity-acp`, `gemini`, `github-copilot-cli`).
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Version string.
+    #[serde(default)]
+    pub version: String,
+    /// Short description.
+    #[serde(default)]
+    pub description: String,
+    /// Optional source repository URL.
+    #[serde(default)]
+    pub repository: Option<String>,
+    /// Optional website URL.
+    #[serde(default)]
+    pub website: Option<String>,
+    /// License identifier.
+    #[serde(default)]
+    pub license: Option<String>,
+    /// Distribution channels (`binary`, `npx`, `uvx`).
+    #[serde(default)]
+    pub distribution: AcpDistribution,
+}
+
+/// Supported distribution targets for an ACP agent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AcpDistribution {
+    /// Prebuilt binary archives keyed by `<os>-<arch>` (e.g. `linux-x86_64`).
+    #[serde(default)]
+    pub binary: BTreeMap<String, AcpBinaryTarget>,
+    /// Optional Node.js `npx` package distribution.
+    #[serde(default)]
+    pub npx: Option<AcpPackageTarget>,
+    /// Optional Python `uvx` package distribution.
+    #[serde(default)]
+    pub uvx: Option<AcpPackageTarget>,
+}
+
+/// Platform-specific binary archive entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpBinaryTarget {
+    /// Download URL (`.tar.gz` or `.zip`).
+    pub archive: String,
+    /// Executable path relative to the extracted directory.
+    pub cmd: String,
+    /// Default CLI arguments required to start ACP mode.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Package-runner (`npx` / `uvx`) entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpPackageTarget {
+    /// Package name/specifier.
+    pub package: String,
+    /// Extra arguments passed after the package name.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional environment variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Concrete command + args ready to spawn as an ACP server subprocess.
+#[derive(Debug, Clone)]
+pub struct AcpResolvedCommand {
+    /// Executable path or runner (`npx` / `uvx`).
+    pub program: PathBuf,
+    /// Arguments to pass to `program`.
+    pub args: Vec<String>,
+    /// Additional environment variables.
+    pub env: BTreeMap<String, String>,
+}
+
+/// Returns Folio's local ACP registry directory (`~/.local/share/folio/acp-registry`).
+#[must_use]
+pub fn folio_acp_root() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("folio")
+        .join("acp-registry")
+}
+
+/// Returns Zed's ACP registry directory if present (`~/.local/share/zed/external_agents/registry`).
+#[must_use]
+pub fn zed_acp_root() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("zed")
+        .join("external_agents")
+        .join("registry")
+}
+
+/// Returns the current platform's ACP target key (e.g. `linux-x86_64`).
+#[must_use]
+pub const fn current_target_key() -> &'static str {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "linux-x86_64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-aarch64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "darwin-x86_64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "darwin-aarch64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "windows-x86_64"
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    {
+        "linux-x86_64"
+    }
+}
+
+/// Fetches the official ACP Registry manifest, caching locally and falling back to cached copies.
+///
+/// # Errors
+///
+/// Returns [`AgentError`] if both network fetch and local cached manifests fail.
+pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, AgentError> {
+    let cache_path = folio_acp_root().join("registry.json");
+
+    if let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        && let Ok(resp) = client.get(ACP_REGISTRY_URL).send()
+        && resp.status().is_success()
+        && let Ok(body) = resp.text()
+        && let Ok(manifest) = serde_json::from_str::<AcpRegistryManifest>(&body)
+    {
+        if let Some(parent) = cache_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&cache_path, &body);
+        return Ok(manifest);
+    }
+
+    if let Ok(raw) = fs::read_to_string(&cache_path)
+        && let Ok(manifest) = serde_json::from_str::<AcpRegistryManifest>(&raw)
+    {
+        return Ok(manifest);
+    }
+
+    let zed_cache = zed_acp_root().join("registry.json");
+    if let Ok(raw) = fs::read_to_string(zed_cache)
+        && let Ok(manifest) = serde_json::from_str::<AcpRegistryManifest>(&raw)
+    {
+        return Ok(manifest);
+    }
+
+    Err(AgentError::Provider(
+        "Unable to load ACP Registry (network unreachable and no local cache).".to_owned(),
+    ))
+}
+
+/// Resolves an already-installed command for `agent` (checking Folio's cache and Zed's cache).
+#[must_use]
+pub fn resolve_installed_acp_command(agent: &AcpRegistryAgent) -> Option<AcpResolvedCommand> {
+    let target = current_target_key();
+    if let Some(bin) = agent.distribution.binary.get(target) {
+        let rel_cmd = bin.cmd.trim_start_matches("./");
+
+        let folio_dir = folio_acp_root().join(&agent.id).join(&agent.version);
+        let folio_bin = folio_dir.join(rel_cmd);
+        if folio_bin.is_file() {
+            return Some(AcpResolvedCommand {
+                program: folio_bin,
+                args: bin.args.clone(),
+                env: BTreeMap::new(),
+            });
+        }
+
+        let zed_agent_dir = zed_acp_root().join(&agent.id);
+        if let Ok(entries) = fs::read_dir(&zed_agent_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let candidate = path.join(rel_cmd);
+                    if candidate.is_file() {
+                        return Some(AcpResolvedCommand {
+                            program: candidate,
+                            args: bin.args.clone(),
+                            env: BTreeMap::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let marker = folio_acp_root().join(&agent.id).join(".installed");
+    if marker.is_file() {
+        if let Some(npx) = &agent.distribution.npx {
+            let mut args = vec!["-y".to_owned(), npx.package.clone()];
+            args.extend(npx.args.clone());
+            return Some(AcpResolvedCommand {
+                program: PathBuf::from("npx"),
+                args,
+                env: npx.env.clone(),
+            });
+        }
+        if let Some(uvx) = &agent.distribution.uvx {
+            let mut args = vec![uvx.package.clone()];
+            args.extend(uvx.args.clone());
+            return Some(AcpResolvedCommand {
+                program: PathBuf::from("uvx"),
+                args,
+                env: uvx.env.clone(),
+            });
+        }
+    }
+
+    None
+}
+
+/// Installs an agent from the ACP Registry into `~/.local/share/folio/acp-registry/<id>`.
+///
+/// # Errors
+///
+/// Returns [`AgentError`] on unsupported target, download failure, or extraction error.
+pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand, AgentError> {
+    if let Some(existing) = resolve_installed_acp_command(agent) {
+        return Ok(existing);
+    }
+
+    let target = current_target_key();
+    if let Some(bin) = agent.distribution.binary.get(target) {
+        let dest_dir = folio_acp_root().join(&agent.id).join(&agent.version);
+        fs::create_dir_all(&dest_dir)?;
+
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .map_err(|err| AgentError::Provider(err.to_string()))?;
+        let resp = client
+            .get(&bin.archive)
+            .send()
+            .map_err(|err| AgentError::Provider(format!("Download failed: {err}")))?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Provider(format!(
+                "Download failed with HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = resp
+            .bytes()
+            .map_err(|err| AgentError::Provider(format!("Read archive failed: {err}")))?;
+
+        let archive_name = if Path::new(&bin.archive)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            "archive.zip"
+        } else {
+            "archive.tar.gz"
+        };
+        let archive_path = dest_dir.join(archive_name);
+        fs::write(&archive_path, &bytes)?;
+
+        extract_archive(&archive_path, &dest_dir)?;
+        let _ = fs::remove_file(&archive_path);
+
+        let rel_cmd = bin.cmd.trim_start_matches("./");
+        let cmd_path = dest_dir.join(rel_cmd);
+        if !cmd_path.is_file() {
+            return Err(AgentError::Config(format!(
+                "Expected executable '{}' not found after extraction",
+                cmd_path.display()
+            )));
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Ok(meta) = fs::metadata(&cmd_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&cmd_path, perms);
+            }
+        }
+
+        return Ok(AcpResolvedCommand {
+            program: cmd_path,
+            args: bin.args.clone(),
+            env: BTreeMap::new(),
+        });
+    }
+
+    if agent.distribution.npx.is_some() || agent.distribution.uvx.is_some() {
+        let dir = folio_acp_root().join(&agent.id);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(".installed"), &agent.version)?;
+        if let Some(cmd) = resolve_installed_acp_command(agent) {
+            return Ok(cmd);
+        }
+    }
+
+    Err(AgentError::Config(format!(
+        "No compatible ACP distribution found for {} on {target}",
+        agent.id
+    )))
+}
+
+/// Removes a Folio-installed ACP agent directory.
+///
+/// # Errors
+///
+/// Returns [`AgentError::Io`] if removal fails.
+pub fn remove_acp_agent(id: &str) -> Result<(), AgentError> {
+    let dir = folio_acp_root().join(id);
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), AgentError> {
+    let is_zip = archive_path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let status = if is_zip {
+        Command::new("unzip")
+            .arg("-o")
+            .arg(archive_path)
+            .arg("-d")
+            .arg(dest_dir)
+            .status()?
+    } else {
+        Command::new("tar")
+            .arg("-xzf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(dest_dir)
+            .status()?
+    };
+    if !status.success() {
+        return Err(AgentError::Config(format!(
+            "Failed to extract archive {}",
+            archive_path.display()
+        )));
+    }
+    Ok(())
+}
