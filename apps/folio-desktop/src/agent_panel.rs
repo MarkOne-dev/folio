@@ -2919,12 +2919,23 @@ fn render_slash_popover<V: 'static>(
         let cb = Rc::clone(on_run_slash);
         let name_owned = name.to_owned();
         let is_selected = idx == active_idx;
+        let icon = if is_acp {
+            LucideIcon::Sparkles
+        } else {
+            match name {
+                "compact" => LucideIcon::ListTodo,
+                "clear" => LucideIcon::Square,
+                "new" => LucideIcon::Bot,
+                "write" => LucideIcon::Terminal,
+                "ask" => LucideIcon::Info,
+                _ => LucideIcon::Activity,
+            }
+        };
         let mut row = div()
             .id(ElementId::Name(format!("agent-slash-item-{idx}").into()))
             .w_full()
             .h_flex()
             .items_center()
-            .justify_between()
             .gap_2()
             .px_2()
             .py_1()
@@ -2936,13 +2947,23 @@ fn render_slash_popover<V: 'static>(
             .child(
                 div()
                     .flex_shrink_0()
+                    .text_color(if is_selected {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(Icon::new(icon).xsmall()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if is_acp {
                         cx.theme().primary
                     } else {
-                        cx.theme().foreground
+                        cx.theme().popover_foreground
                     })
-                    .child(format!("/{name}")),
+                    .child(name.to_owned()),
             )
             .child(
                 div()
