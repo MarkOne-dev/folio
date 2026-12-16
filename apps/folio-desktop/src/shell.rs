@@ -2892,6 +2892,15 @@ impl FolioShell {
         }
     }
 
+    fn toggle_auto_save(&mut self, cx: &mut Context<Self>) {
+        let next = if self.config.editor.effective_auto_save_mode() == AutoSaveMode::Off {
+            AutoSaveMode::AfterDelay
+        } else {
+            AutoSaveMode::Off
+        };
+        self.set_auto_save_mode(next, cx);
+    }
+
     fn cycle_auto_save_mode(&mut self, cx: &mut Context<Self>) {
         let next = match self.config.editor.effective_auto_save_mode() {
             AutoSaveMode::Off => AutoSaveMode::AfterDelay,
@@ -2899,6 +2908,10 @@ impl FolioShell {
             AutoSaveMode::OnFocusChange => AutoSaveMode::OnWindowChange,
             AutoSaveMode::OnWindowChange => AutoSaveMode::Off,
         };
+        self.set_auto_save_mode(next, cx);
+    }
+
+    fn set_auto_save_mode(&mut self, next: AutoSaveMode, cx: &mut Context<Self>) {
         self.config.editor.auto_save_mode = next;
         self.config.editor.auto_save = next != AutoSaveMode::Off;
         if next == AutoSaveMode::Off {
@@ -5901,7 +5914,6 @@ impl FolioShell {
             cx,
         );
         let auto_save_title = self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE));
-        let auto_save_value = self.auto_save_mode_label();
         let auto_save_active = self.config.editor.effective_auto_save_mode() != AutoSaveMode::Off;
         menu = menu.child(
             div()
@@ -5919,18 +5931,13 @@ impl FolioShell {
                 .cursor_pointer()
                 .hover(|style| style.bg(cx.theme().secondary))
                 .child(auto_save_title)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if auto_save_active {
-                            cx.theme().primary
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(auto_save_value),
-                )
+                .children(auto_save_active.then(|| {
+                    Icon::new(LucideIcon::Check)
+                        .xsmall()
+                        .text_color(cx.theme().primary)
+                }))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.cycle_auto_save_mode(cx);
+                    this.toggle_auto_save(cx);
                 })),
         );
         menu = add_cmd_item(
