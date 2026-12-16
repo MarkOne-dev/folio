@@ -58,6 +58,8 @@ pub struct GeneralConfig {
     pub theme: ThemePreference,
     /// Optional interface font family (`None` = system/theme default).
     pub ui_font_family: Option<String>,
+    /// Base UI font size in logical pixels (maps to GPUI `rem_size`).
+    pub ui_font_size_px: u16,
     /// Reopen the most recent workspace automatically on launch.
     pub restore_last_workspace: bool,
 }
@@ -68,6 +70,7 @@ impl Default for GeneralConfig {
             locale: LocalePreference::default(),
             theme: ThemePreference::default(),
             ui_font_family: None,
+            ui_font_size_px: 16,
             restore_last_workspace: true,
         }
     }

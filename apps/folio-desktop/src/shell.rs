@@ -338,6 +338,7 @@ impl FolioShell {
             ThemePreference::Dark => ThemeMode::Dark,
         };
         Theme::change(theme_mode, Some(window), cx);
+        window.set_rem_size(px(f32::from(config.general.ui_font_size_px.clamp(11, 24))));
         apply_folio_highlight_theme(cx, theme_mode == ThemeMode::Dark);
         let palette_input = cx.new(|cx| InputState::new(window, cx));
         let palette_sub = cx.subscribe(&palette_input, |this, input, event: &InputEvent, cx| {
@@ -8131,9 +8132,10 @@ impl FolioShell {
                             .to_string()
                     })
                     .into();
+                let ui_font_size_label = format!("{} px", self.config.general.ui_font_size_px);
                 render_settings_card(
                     "Appearance & Language",
-                    "Interface theme, font family, language, and startup behavior",
+                    "Interface theme, font family, size, language, and startup behavior",
                     cx,
                 )
                 .child(render_action_row(
@@ -8146,6 +8148,33 @@ impl FolioShell {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_font_picker(FontPickerTarget::UiSettings, window, cx);
                         })),
+                    cx,
+                ))
+                .child(render_action_row(
+                    "Interface font size".into(),
+                    render_stepper_control(
+                        "settings-ui-font-size",
+                        ui_font_size_label,
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px = this
+                                .config
+                                .general
+                                .ui_font_size_px
+                                .saturating_sub(1)
+                                .max(11);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px =
+                                (this.config.general.ui_font_size_px + 1).min(24);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_action_row(
@@ -8987,8 +9016,9 @@ impl FolioShell {
                     .xsmall()
                     .icon(LucideIcon::RefreshCw)
                     .label("Reset defaults")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.config = FolioConfig::default();
+                        window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
                         this.persist_config();
                         cx.notify();
                     })),
