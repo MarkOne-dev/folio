@@ -182,9 +182,14 @@ fn compose_bundle_items_with_resolver(
     }
     out.push_str("#set heading(numbering: none)\n\n");
 
-    let has_explicit_toc = items
-        .iter()
-        .any(|item| matches!(item, BundleItem::TableOfContents));
+    let has_explicit_toc = items.iter().any(|item| match item {
+        BundleItem::TableOfContents => true,
+        BundleItem::File(file) if !file.is_markdown => file.content.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("#outline") || trimmed.starts_with("outline(")
+        }),
+        BundleItem::File(_) => false,
+    });
     if config.include_toc && !has_explicit_toc {
         out.push_str("#outline(indent: auto)\n#pagebreak(weak: true)\n\n");
     }
@@ -1339,5 +1344,25 @@ title: Target Segments
         assert!(typst.contains("#import \"@preview/cetz:0.2.0\": canvas"));
         assert!(typst.contains("#include \"typst/chapters/01-intro.typ\""));
         assert!(typst.contains("#image(\"assets/logo.png\", width: 50%)"));
+    }
+
+    #[test]
+    fn avoids_duplicating_outline_when_entry_typ_already_contains_it() {
+        let items = vec![BundleItem::File(BundleInputFile {
+            relative_path: PathBuf::from("typst/main.typ"),
+            content: concat!(
+                "#import \"templates/style.typ\": project\n",
+                "#outline(indent: auto)\n",
+                "#include \"chapters/01-intro.typ\"\n",
+            )
+            .to_owned(),
+            is_markdown: false,
+        })];
+        let cfg = PdfBundleConfig {
+            include_toc: true,
+            ..PdfBundleConfig::default()
+        };
+        let typst = compose_bundle_items_with_resolver(&items, &cfg, None);
+        assert_eq!(typst.matches("#outline(indent: auto)").count(), 1);
     }
 }
