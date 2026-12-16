@@ -276,7 +276,7 @@ fn run_acp_actor(
                     &json!({
                         "jsonrpc": "2.0",
                         "id": logout_id,
-                        "method": "auth/logout",
+                        "method": "logout",
                         "params": {}
                     }),
                 ) {
