@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::icons::FolioIcon;
 use folio_agent::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpQuotaSnapshot,
     AcpRegistryAgent, AcpServerCapabilities, AcpSlashCommand, AcpTierInfo, format_reset_countdown,
@@ -1038,7 +1039,8 @@ pub fn render_agent_panel<V: 'static>(
                 Button::new("agent-acp-model-picker-btn")
                     .ghost()
                     .xsmall()
-                    .label(format!("✦ {model_label} ▾"))
+                    .icon(FolioIcon::Gemini)
+                    .label(format!("{model_label} ▾"))
                     .on_click(callbacks.toggle_model_picker)
                     .into_any_element()
             } else {
@@ -2588,14 +2590,24 @@ fn render_model_picker_popover<V: 'static>(
 fn model_provider_icon(model_name: &str, cx: &App) -> AnyElement {
     let lower = model_name.to_ascii_lowercase();
     if lower.contains("gemini") {
-        Icon::new(LucideIcon::Sparkles)
+        Icon::new(FolioIcon::Gemini)
             .xsmall()
             .text_color(cx.theme().primary)
             .into_any_element()
     } else if lower.contains("claude") {
-        Icon::new(LucideIcon::Sparkles)
+        Icon::new(FolioIcon::Claude)
             .xsmall()
             .text_color(cx.theme().warning)
+            .into_any_element()
+    } else if lower.contains("gpt") || lower.contains("openai") || lower.starts_with("o3") {
+        Icon::new(FolioIcon::OpenAi)
+            .xsmall()
+            .text_color(cx.theme().muted_foreground)
+            .into_any_element()
+    } else if lower.contains("antigravity") {
+        Icon::new(FolioIcon::Antigravity)
+            .xsmall()
+            .text_color(cx.theme().primary)
             .into_any_element()
     } else if lower.contains("orchestrator") {
         div().w(px(14.0)).into_any_element()

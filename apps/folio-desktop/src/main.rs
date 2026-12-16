@@ -6,6 +6,7 @@ mod command_palette;
 mod diagnostics_panel;
 mod file_tree;
 mod git_panel;
+mod icons;
 mod new_project_modal;
 mod pane_tree;
 mod pdf_studio;
@@ -21,7 +22,7 @@ use shell::FolioShell;
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(icons::FolioAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             syntax_theme::register_extra_languages();
