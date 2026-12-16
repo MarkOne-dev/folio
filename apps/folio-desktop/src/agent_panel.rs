@@ -227,6 +227,10 @@ pub struct AgentPanelState {
     pub voice_recording: bool,
     /// Unix epoch seconds when voice recording started.
     pub voice_started_epoch: Option<u64>,
+    /// Path of the attached voice note currently playing (`None` when stopped).
+    pub playing_audio_path: Option<PathBuf>,
+    /// Animation tick incremented while recording or playing voice audio.
+    pub voice_anim_tick: u64,
 }
 
 impl Default for AgentPanelState {
@@ -264,6 +268,8 @@ impl Default for AgentPanelState {
             turn_started_epoch: None,
             voice_recording: false,
             voice_started_epoch: None,
+            playing_audio_path: None,
+            voice_anim_tick: 0,
         }
     }
 }
@@ -398,6 +404,8 @@ pub struct AgentPanelCallbacks {
     pub composer_key_down: AgentKeyDownCb,
     /// Open a full-size preview lightbox for an attached image.
     pub preview_attached_image: AgentArgCb<PathBuf>,
+    /// Toggle playback of an attached voice/audio note before sending.
+    pub toggle_voice_playback: AgentArgCb<PathBuf>,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -447,6 +455,7 @@ pub fn render_agent_panel<V: 'static>(
     let open_url_rc = Rc::new(callbacks.open_external_url);
     let resume_acp_rc = Rc::new(callbacks.resume_acp_session);
     let preview_img_rc = Rc::new(callbacks.preview_attached_image);
+    let voice_play_rc = Rc::new(callbacks.toggle_voice_playback);
 
     let header_title: SharedString = active_thread
         .map(|t| t.title.clone())
@@ -1012,6 +1021,89 @@ pub fn render_agent_panel<V: 'static>(
                             .child("×"),
                     ),
             );
+        } else if is_audio {
+            let play_cb = Rc::clone(&voice_play_rc);
+            let path_play = path.clone();
+            let is_playing = state.playing_audio_path.as_ref() == Some(path);
+            let duration_secs =
+                std::fs::metadata(path).map_or(0, |m| m.len().saturating_sub(44) / 32_000);
+            let d_mins = duration_secs / 60;
+            let d_secs = duration_secs % 60;
+            let tick = if is_playing { state.voice_anim_tick } else { 0 };
+            let t0 = f32::from((tick % 3) as u8);
+            let t1 = f32::from(((tick + 1) % 3) as u8);
+            let t2 = f32::from(((tick + 2) % 3) as u8);
+            let t_even = f32::from((tick % 2) as u8);
+            let heights = [
+                6.0 + t0 * 3.0,
+                10.0 + t1 * 2.5,
+                13.0 - t2 * 2.5,
+                8.0 + t_even * 4.0,
+                11.0 - t0 * 2.0,
+            ];
+            let mut bars = div().h_flex().items_center().gap_0p5().h(px(16.0));
+            for h_px in heights {
+                bars = bars.child(
+                    div()
+                        .w(px(2.5))
+                        .h(px(h_px))
+                        .rounded_full()
+                        .bg(if is_playing {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().muted_foreground
+                        }),
+                );
+            }
+            chips_row = chips_row.child(
+                div()
+                    .id(ElementId::Name(format!("agent-attach-audio-{idx}").into()))
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius_lg)
+                    .bg(cx.theme().secondary)
+                    .border_1()
+                    .border_color(if is_playing {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().border
+                    })
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!("agent-attach-audio-play-{idx}").into(),
+                        ))
+                        .ghost()
+                        .xsmall()
+                        .icon(if is_playing {
+                            LucideIcon::Square
+                        } else {
+                            LucideIcon::Play
+                        })
+                        .on_click(move |_, win, app| play_cb(path_play.clone(), win, app)),
+                    )
+                    .child(bars)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(format!("Voice · {d_mins}:{d_secs:02}")),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(
+                                format!("agent-attach-audio-rm-{idx}").into(),
+                            ))
+                            .px_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .cursor_pointer()
+                            .on_click(move |_, win, app| cb(idx, win, app))
+                            .child("×"),
+                    ),
+            );
         } else {
             chips_row = chips_row.child(
                 div()
@@ -1029,11 +1121,6 @@ pub fn render_agent_panel<V: 'static>(
                     .text_color(cx.theme().foreground)
                     .cursor_pointer()
                     .on_click(move |_, win, app| cb(idx, win, app))
-                    .children(is_audio.then(|| {
-                        Icon::new(LucideIcon::Mic)
-                            .xsmall()
-                            .text_color(cx.theme().primary)
-                    }))
                     .child(format!("@{name} ×")),
             );
         }
@@ -1237,23 +1324,39 @@ pub fn render_agent_panel<V: 'static>(
                                         .map_or(0, |s| now_epoch_secs().saturating_sub(s));
                                     let mins = elapsed / 60;
                                     let secs = elapsed % 60;
+                                    let tick = state.voice_anim_tick;
+                                    let r0 = f32::from((tick % 3) as u8);
+                                    let r1 = f32::from(((tick + 1) % 3) as u8);
+                                    let r2 = f32::from(((tick + 2) % 3) as u8);
+                                    let r_even = f32::from((tick % 2) as u8);
+                                    let rec_bars = [
+                                        6.0 + r0 * 3.0,
+                                        11.0 - r_even * 3.5,
+                                        13.0 - r1 * 3.0,
+                                        7.0 + r2 * 2.5,
+                                    ];
+                                    let mut eq =
+                                        div().h_flex().items_center().gap_0p5().h(px(14.0));
+                                    for h_px in rec_bars {
+                                        eq = eq.child(
+                                            div()
+                                                .w(px(2.0))
+                                                .h(px(h_px))
+                                                .rounded_full()
+                                                .bg(cx.theme().danger),
+                                        );
+                                    }
                                     div()
                                         .h_flex()
                                         .items_center()
-                                        .gap_1()
-                                        .px_1p5()
+                                        .gap_1p5()
+                                        .px_2()
                                         .py_0p5()
                                         .rounded(cx.theme().radius)
                                         .bg(cx.theme().secondary)
                                         .border_1()
                                         .border_color(cx.theme().danger)
-                                        .child(
-                                            div()
-                                                .w(px(6.0))
-                                                .h(px(6.0))
-                                                .rounded_full()
-                                                .bg(cx.theme().danger),
-                                        )
+                                        .child(eq)
                                         .child(
                                             div()
                                                 .text_xs()

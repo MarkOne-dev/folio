@@ -227,6 +227,7 @@ pub struct FolioShell {
     acp_mcp_name_input: Entity<InputState>,
     acp_mcp_target_input: Entity<InputState>,
     voice_recorder_child: Option<(std::process::Child, PathBuf)>,
+    voice_player_child: Option<(std::process::Child, PathBuf)>,
     acp_registry_filter: String,
     acp_registry_only_installed: Option<bool>,
     acp_registry_status: Option<String>,
@@ -601,6 +602,7 @@ impl FolioShell {
             acp_mcp_name_input,
             acp_mcp_target_input,
             voice_recorder_child: None,
+            voice_player_child: None,
             acp_registry_filter: String::new(),
             acp_registry_only_installed: None,
             acp_registry_status: None,
@@ -3433,9 +3435,14 @@ impl FolioShell {
             return;
         }
         let prompt = self.agent_prompt_input.read(cx).value().trim().to_owned();
-        if prompt.is_empty() {
+        if prompt.is_empty() && self.agent_panel.attached_files.is_empty() {
             return;
         }
+        if let Some((mut child, _)) = self.voice_player_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.agent_panel.playing_audio_path = None;
         let ws_root = self.workspace.as_ref().map_or_else(
             || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             |ws| ws.root().to_path_buf(),
@@ -4091,7 +4098,8 @@ impl FolioShell {
         let ent_hover_model = entity.clone();
         let ent_hover_usage = entity.clone();
         let ent_resume_acp = entity.clone();
-        let ent_preview_img = entity;
+        let ent_preview_img = entity.clone();
+        let ent_voice_play = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4524,6 +4532,11 @@ impl FolioShell {
                 ent_preview_img.update(app, |this, cx| {
                     this.preview_image_path = Some(path);
                     cx.notify();
+                });
+            }),
+            toggle_voice_playback: Box::new(move |path: PathBuf, _, app| {
+                ent_voice_play.update(app, |this, cx| {
+                    this.toggle_agent_voice_playback(path, cx);
                 });
             }),
         }
@@ -5635,11 +5648,13 @@ impl FolioShell {
                 cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor()
-                            .timer(std::time::Duration::from_secs(1))
+                            .timer(std::time::Duration::from_millis(250))
                             .await;
                         let keep_going = this
                             .update(cx, |shell, cx| {
                                 if shell.agent_panel.voice_recording {
+                                    shell.agent_panel.voice_anim_tick =
+                                        shell.agent_panel.voice_anim_tick.wrapping_add(1);
                                     cx.notify();
                                     true
                                 } else {
@@ -5674,6 +5689,52 @@ impl FolioShell {
         }
         self.agent_panel.voice_recording = false;
         self.agent_panel.voice_started_epoch = None;
+        cx.notify();
+    }
+
+    fn toggle_agent_voice_playback(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let was_same = self.agent_panel.playing_audio_path.as_ref() == Some(&path);
+        if let Some((mut child, _)) = self.voice_player_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.agent_panel.playing_audio_path = None;
+        if was_same {
+            cx.notify();
+            return;
+        }
+
+        if let Some(child) = spawn_platform_audio_player(&path) {
+            self.voice_player_child = Some((child, path.clone()));
+            self.agent_panel.playing_audio_path = Some(path);
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(250))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |shell, cx| {
+                            if let Some((ref mut child, _)) = shell.voice_player_child {
+                                if let Ok(None) = child.try_wait() {
+                                    shell.agent_panel.voice_anim_tick =
+                                        shell.agent_panel.voice_anim_tick.wrapping_add(1);
+                                    cx.notify();
+                                    return true;
+                                }
+                            }
+                            shell.voice_player_child = None;
+                            shell.agent_panel.playing_audio_path = None;
+                            cx.notify();
+                            false
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -9695,4 +9756,50 @@ fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
 fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
     // macOS and Windows populate GPUI's native ClipboardEntry::Image / ExternalPaths directly.
     Vec::new()
+}
+
+fn spawn_platform_audio_player(path: &Path) -> Option<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("pw-play")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                std::process::Command::new("aplay")
+                    .arg(path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            })
+            .ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("afplay")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let escaped = path.to_string_lossy().replace('\'', "''");
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(New-Object Media.SoundPlayer '{escaped}').PlaySync()"),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    }
 }
