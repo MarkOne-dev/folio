@@ -8,6 +8,7 @@ use folio_agent::migration::inspect_workspace_structure;
 use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig};
 use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
 use folio_agent::skills::{discover_skills, scaffold_migration_skill};
+use folio_agent::threads::{PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs};
 use folio_agent::tools::restore_checkpoint;
 use folio_analyzer::default_analyzer;
 use folio_config::{
@@ -201,6 +202,12 @@ pub struct FolioShell {
     agent_panel: AgentPanelState,
     agent_prompt_input: Entity<InputState>,
     _agent_prompt_sub: Subscription,
+    agent_gemini_key_input: Entity<InputState>,
+    _agent_gemini_key_sub: Subscription,
+    agent_openai_key_input: Entity<InputState>,
+    _agent_openai_key_sub: Subscription,
+    agent_anthropic_key_input: Entity<InputState>,
+    _agent_anthropic_key_sub: Subscription,
     agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
     agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
     agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -352,6 +359,57 @@ impl FolioShell {
                 _ => {}
             },
         );
+        let init_gemini_key = config.agent.gemini_api_key.clone().unwrap_or_default();
+        let agent_gemini_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("GEMINI_API_KEY")
+                .masked(true)
+                .default_value(init_gemini_key)
+        });
+        let agent_gemini_key_sub = cx.subscribe(
+            &agent_gemini_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.gemini_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_openai_key = config.agent.openai_api_key.clone().unwrap_or_default();
+        let agent_openai_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("OPENAI_API_KEY")
+                .masked(true)
+                .default_value(init_openai_key)
+        });
+        let agent_openai_key_sub = cx.subscribe(
+            &agent_openai_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.openai_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_anthropic_key = config.agent.anthropic_api_key.clone().unwrap_or_default();
+        let agent_anthropic_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ANTHROPIC_API_KEY")
+                .masked(true)
+                .default_value(init_anthropic_key)
+        });
+        let agent_anthropic_key_sub = cx.subscribe(
+            &agent_anthropic_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.anthropic_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -462,6 +520,12 @@ impl FolioShell {
             agent_panel: AgentPanelState::default(),
             agent_prompt_input,
             _agent_prompt_sub: agent_prompt_sub,
+            agent_gemini_key_input,
+            _agent_gemini_key_sub: agent_gemini_key_sub,
+            agent_openai_key_input,
+            _agent_openai_key_sub: agent_openai_key_sub,
+            agent_anthropic_key_input,
+            _agent_anthropic_key_sub: agent_anthropic_key_sub,
             agent_event_rx: None,
             agent_perm_tx: None,
             agent_cancel: None,
@@ -2644,6 +2708,12 @@ impl FolioShell {
         let report = inspect_workspace_structure(workspace.root());
         self.migration_banner_visible = !report.is_folio_compliant;
         self.agent_panel.skills = discover_skills(workspace.root());
+        self.agent_panel.external_agents =
+            detect_external_agents(&self.config.agent.external_agents);
+        self.agent_panel
+            .thread_store
+            .register_workspace(workspace.root());
+        self.agent_panel.thread_store.save_default();
         self.agent_panel.attached_files.clear();
         self.workspace = Some(workspace);
         if let Some(ws) = &self.workspace {
@@ -3060,6 +3130,7 @@ impl FolioShell {
         }
         if saved_any && self.config.git.auto_refresh_on_save {
             self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
         }
         cx.notify();
     }
@@ -3106,7 +3177,66 @@ impl FolioShell {
             && let Some(ws) = &self.workspace
         {
             self.agent_panel.skills = discover_skills(ws.root());
+            self.agent_panel.external_agents =
+                detect_external_agents(&self.config.agent.external_agents);
         }
+        cx.notify();
+    }
+
+    fn persist_active_agent_thread(&mut self) {
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let ws_root = ws.root().to_path_buf();
+        let thread = self.agent_panel.current_thread_mut();
+        if thread.workspace_root.as_os_str().is_empty() {
+            thread.workspace_root.clone_from(&ws_root);
+        }
+        let messages: Vec<(bool, String)> = thread
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                AgentChatEntry::User { text, .. } => Some((true, text.clone())),
+                AgentChatEntry::Assistant(text) => Some((false, text.clone())),
+                _ => None,
+            })
+            .collect();
+        let persisted = PersistedThread {
+            id: thread.id.clone(),
+            workspace_root: thread.workspace_root.clone(),
+            title: thread.title.clone(),
+            kind: thread.kind.clone(),
+            updated_epoch_secs: now_epoch_secs(),
+            messages,
+        };
+        self.agent_panel.thread_store.upsert_thread(persisted);
+    }
+
+    fn start_new_agent_thread_kind(&mut self, kind: ThreadKind, cx: &mut Context<Self>) {
+        let ws_root = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root().to_path_buf())
+            .unwrap_or_default();
+        let title = match &kind {
+            ThreadKind::FolioAgent => "New thread".to_owned(),
+            ThreadKind::Terminal => "Terminal".to_owned(),
+            ThreadKind::ExternalAgent { name, .. } => name.clone(),
+        };
+        let mut thread = AgentThread::with_kind(ws_root, title, kind.clone());
+        if let ThreadKind::ExternalAgent { name, command } = kind {
+            thread.entries.push(AgentChatEntry::Assistant(format!(
+                "External agent **{name}** (`{command}`) ready in workspace. Type a prompt or command below."
+            )));
+        } else if matches!(kind, ThreadKind::Terminal) {
+            thread.entries.push(AgentChatEntry::Assistant(
+                "Terminal thread ready. Run shell commands or CLIs (`agy`, `claude`, `codex`, `gemini`) below.".to_owned(),
+            ));
+        }
+        self.agent_panel.threads.push(thread);
+        self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        self.agent_panel.new_thread_menu_open = false;
+        self.agent_panel.threads_open = false;
         cx.notify();
     }
 
@@ -3191,18 +3321,20 @@ impl FolioShell {
             });
         }
 
-        let kind = match self.config.agent.provider.as_str() {
-            "openai" => AgentProviderKind::OpenAi,
-            _ => AgentProviderKind::Gemini,
-        };
+        let thread_kind = self
+            .agent_panel
+            .current_thread()
+            .map(|t| t.kind.clone())
+            .unwrap_or_default();
+
+        if !matches!(thread_kind, ThreadKind::FolioAgent) {
+            self.run_terminal_or_external_thread(prompt, attached_files, &thread_kind, cx);
+            return;
+        }
+
         let req = AgentTurnRequest {
             workspace_root: ws.root().to_path_buf(),
-            provider: ProviderRequestConfig {
-                kind,
-                model: self.config.agent.model.clone(),
-                api_key: self.config.agent.api_key.clone(),
-                base_url: self.config.agent.base_url.clone(),
-            },
+            provider: self.resolve_agent_provider_config(),
             prior_messages,
             prompt,
             attached_files,
@@ -3327,6 +3459,7 @@ impl FolioShell {
                 self.migration_banner_visible = false;
             }
             self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
         }
 
         cx.notify();
@@ -3351,6 +3484,7 @@ impl FolioShell {
                 );
             self.file_tree = FileTree::from_entries(entries);
             self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
         }
         cx.notify();
     }
@@ -3410,7 +3544,6 @@ impl FolioShell {
         };
         let labels = AgentPanelLabels {
             title: self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)),
-            new_thread: self.t(&LocalizedMessage::new(keys::AGENT_NEW_THREAD)),
             send: self.t(&LocalizedMessage::new(keys::AGENT_SEND)),
             restore_checkpoint: self.t(&LocalizedMessage::new(keys::AGENT_RESTORE_CHECKPOINT)),
             model_badge,
@@ -3425,6 +3558,11 @@ impl FolioShell {
             })
             .unwrap_or_default();
 
+        let active_ws = self
+            .workspace
+            .as_ref()
+            .map(folio_workspace::Workspace::root);
+
         let callbacks = Self::build_agent_panel_callbacks(cx);
 
         render_agent_panel(
@@ -3432,6 +3570,7 @@ impl FolioShell {
             &labels,
             &self.agent_prompt_input,
             &workspace_files,
+            active_ws,
             callbacks,
             cx,
         )
@@ -3440,6 +3579,7 @@ impl FolioShell {
     fn build_agent_panel_callbacks(cx: &mut Context<Self>) -> AgentPanelCallbacks {
         let entity = cx.entity();
         let ent_sel = entity.clone();
+        let ent_kind = entity.clone();
         let ent_perm = entity.clone();
         let ent_skill = entity.clone();
         let ent_attach = entity.clone();
@@ -3448,27 +3588,32 @@ impl FolioShell {
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.open = false;
+                this.agent_panel.new_thread_menu_open = false;
+                cx.notify();
+            })),
+            open_settings: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.new_thread_menu_open = false;
+                this.settings_category = SettingsCategory::Agent;
+                this.settings_open = true;
                 cx.notify();
             })),
             toggle_threads: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.threads_open = !this.agent_panel.threads_open;
+                this.agent_panel.new_thread_menu_open = false;
                 cx.notify();
             })),
-            new_thread: Box::new(cx.listener(|this, _, _, cx| {
-                this.agent_panel
-                    .threads
-                    .push(AgentThread::new("New thread"));
-                this.agent_panel.active_thread = this.agent_panel.threads.len().saturating_sub(1);
-                this.agent_panel.threads_open = false;
+            toggle_new_menu: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.new_thread_menu_open = !this.agent_panel.new_thread_menu_open;
                 cx.notify();
             })),
-            select_thread: Box::new(move |idx: usize, _, app| {
+            start_thread_kind: Box::new(move |kind: ThreadKind, _, app| {
+                ent_kind.update(app, |this, cx| {
+                    this.start_new_agent_thread_kind(kind, cx);
+                });
+            }),
+            select_persisted_thread: Box::new(move |id: String, _, app| {
                 ent_sel.update(app, |this, cx| {
-                    if idx < this.agent_panel.threads.len() {
-                        this.agent_panel.active_thread = idx;
-                        this.agent_panel.threads_open = false;
-                        cx.notify();
-                    }
+                    this.select_persisted_agent_thread(&id, cx);
                 });
             }),
             send_or_stop: Box::new(cx.listener(|this, _, window, cx| {
@@ -3525,6 +3670,148 @@ impl FolioShell {
                 });
             }),
         }
+    }
+
+    fn resolve_agent_provider_config(&self) -> ProviderRequestConfig {
+        let kind = match self.config.agent.provider.as_str() {
+            "openai" => AgentProviderKind::OpenAi,
+            "anthropic" => AgentProviderKind::Anthropic,
+            _ => AgentProviderKind::Gemini,
+        };
+        let explicit_key = match kind {
+            AgentProviderKind::Gemini => self
+                .config
+                .agent
+                .gemini_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::OpenAi => self
+                .config
+                .agent
+                .openai_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::Anthropic => self
+                .config
+                .agent
+                .anthropic_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+        };
+        ProviderRequestConfig {
+            kind,
+            model: self.config.agent.model.clone(),
+            api_key: explicit_key,
+            base_url: self.config.agent.base_url.clone(),
+        }
+    }
+
+    fn run_terminal_or_external_thread(
+        &mut self,
+        prompt: String,
+        attached_files: Vec<PathBuf>,
+        thread_kind: &ThreadKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let ws_root = ws.root().to_path_buf();
+        {
+            let thread = self.agent_panel.current_thread_mut();
+            if thread.entries.is_empty() {
+                thread.title = prompt.chars().take(34).collect();
+            }
+            thread.entries.push(AgentChatEntry::User {
+                text: prompt.clone(),
+                files: attached_files,
+            });
+        }
+        let (cmd_line, label) = match thread_kind {
+            ThreadKind::Terminal => (prompt, "sh".to_owned()),
+            ThreadKind::ExternalAgent { command, .. } => {
+                let escaped = prompt.replace('\'', "'\\''");
+                (format!("{command} '{escaped}'"), command.clone())
+            }
+            ThreadKind::FolioAgent => return,
+        };
+        let call_id = format!("cli-{}", now_epoch_secs());
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        self.agent_event_rx = Some(event_rx);
+        self.agent_panel.running = true;
+        std::thread::spawn(move || {
+            let _ = event_tx.send(AgentEvent::ToolStarted {
+                id: call_id.clone(),
+                name: label.clone(),
+                summary: cmd_line.clone(),
+            });
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&cmd_line)
+                .current_dir(&ws_root)
+                .output();
+            match output {
+                Ok(out) => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let _ = event_tx.send(AgentEvent::ToolFinished {
+                        id: call_id,
+                        name: label,
+                        ok: out.status.success(),
+                        output: text.trim().to_owned(),
+                    });
+                }
+                Err(err) => {
+                    let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                }
+            }
+            let _ = event_tx.send(AgentEvent::TurnFinished);
+        });
+        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn select_persisted_agent_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(pos) = self.agent_panel.threads.iter().position(|t| t.id == id) {
+            self.agent_panel.active_thread = pos;
+        } else if let Some(saved) = self
+            .agent_panel
+            .thread_store
+            .threads
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+        {
+            let mut thread = AgentThread::with_kind(saved.workspace_root, saved.title, saved.kind);
+            thread.id = saved.id;
+            for (is_user, text) in saved.messages {
+                if is_user {
+                    thread.entries.push(AgentChatEntry::User {
+                        text,
+                        files: Vec::new(),
+                    });
+                } else {
+                    thread.entries.push(AgentChatEntry::Assistant(text));
+                }
+            }
+            self.agent_panel.threads.push(thread);
+            self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        }
+        self.agent_panel.threads_open = false;
+        cx.notify();
     }
 
     fn render_title_bar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5734,6 +6021,7 @@ impl FolioShell {
             SettingsCategory::Agent => {
                 let provider_label: SharedString = match self.config.agent.provider.as_str() {
                     "openai" => "OpenAI",
+                    "anthropic" => "Claude (Anthropic)",
                     _ => "Gemini",
                 }
                 .into();
@@ -5744,6 +6032,7 @@ impl FolioShell {
                 };
                 div()
                     .v_flex()
+                    .gap_2()
                     .child(render_action_row(
                         self.t(&LocalizedMessage::new(keys::SETTINGS_AGENT_PROVIDER)),
                         Button::new("settings-agent-provider")
@@ -5751,16 +6040,25 @@ impl FolioShell {
                             .small()
                             .label(provider_label)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.config.agent.provider == "openai" {
-                                    "gemini".clone_into(&mut this.config.agent.provider);
-                                    AgentProviderKind::Gemini
-                                        .default_model()
-                                        .clone_into(&mut this.config.agent.model);
-                                } else {
-                                    "openai".clone_into(&mut this.config.agent.provider);
-                                    AgentProviderKind::OpenAi
-                                        .default_model()
-                                        .clone_into(&mut this.config.agent.model);
+                                match this.config.agent.provider.as_str() {
+                                    "gemini" => {
+                                        "openai".clone_into(&mut this.config.agent.provider);
+                                        AgentProviderKind::OpenAi
+                                            .default_model()
+                                            .clone_into(&mut this.config.agent.model);
+                                    }
+                                    "openai" => {
+                                        "anthropic".clone_into(&mut this.config.agent.provider);
+                                        AgentProviderKind::Anthropic
+                                            .default_model()
+                                            .clone_into(&mut this.config.agent.model);
+                                    }
+                                    _ => {
+                                        "gemini".clone_into(&mut this.config.agent.provider);
+                                        AgentProviderKind::Gemini
+                                            .default_model()
+                                            .clone_into(&mut this.config.agent.model);
+                                    }
                                 }
                                 this.persist_config();
                                 cx.notify();
@@ -5780,12 +6078,43 @@ impl FolioShell {
                                 ) {
                                     ("openai", "gpt-4o-mini") => "gpt-4o".to_owned(),
                                     ("openai", _) => "gpt-4o-mini".to_owned(),
+                                    ("anthropic", "claude-sonnet-4-20250514") => {
+                                        "claude-3-5-haiku-latest".to_owned()
+                                    }
+                                    ("anthropic", _) => "claude-sonnet-4-20250514".to_owned(),
                                     (_, "gemini-2.5-flash") => "gemini-2.5-pro".to_owned(),
                                     _ => "gemini-2.5-flash".to_owned(),
                                 };
                                 this.persist_config();
                                 cx.notify();
                             })),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        "Gemini API Key".into(),
+                        div().w(px(260.0)).child(
+                            Input::new(&self.agent_gemini_key_input)
+                                .small()
+                                .mask_toggle(),
+                        ),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        "OpenAI API Key".into(),
+                        div().w(px(260.0)).child(
+                            Input::new(&self.agent_openai_key_input)
+                                .small()
+                                .mask_toggle(),
+                        ),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        "Anthropic API Key".into(),
+                        div().w(px(260.0)).child(
+                            Input::new(&self.agent_anthropic_key_input)
+                                .small()
+                                .mask_toggle(),
+                        ),
                         cx,
                     ))
                     .into_any_element()

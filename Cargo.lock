@@ -2133,6 +2133,7 @@ name = "folio-agent"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
+ "folio-config",
  "folio-core",
  "folio-engine-typst",
  "folio-workspace",

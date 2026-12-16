@@ -263,18 +263,38 @@ impl Default for TerminalConfig {
     }
 }
 
+/// User-configured external CLI/ACP agent entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalAgentConfig {
+    /// Display name shown in the `+` New Thread menu.
+    pub name: String,
+    /// Executable command (e.g., `agy`, `claude`, `codex`).
+    pub command: String,
+    /// Optional default CLI arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
 /// AI Agent panel provider and model preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
-    /// Provider identifier (`gemini` or `openai`).
+    /// Provider identifier (`gemini`, `openai`, or `anthropic`).
     pub provider: String,
     /// Model name (empty uses provider default).
     pub model: String,
-    /// Optional explicit API key (falls back to `GEMINI_API_KEY` / `OPENAI_API_KEY`).
+    /// Legacy single API key fallback.
     pub api_key: Option<String>,
+    /// Google Gemini API key (overrides `api_key` when provider is `gemini`).
+    pub gemini_api_key: Option<String>,
+    /// `OpenAI` API key (overrides `api_key` when provider is `openai`).
+    pub openai_api_key: Option<String>,
+    /// Anthropic Claude API key (overrides `api_key` when provider is `anthropic`).
+    pub anthropic_api_key: Option<String>,
     /// Optional OpenAI-compatible base URL.
     pub base_url: Option<String>,
+    /// Custom external CLI/ACP agents configured by the user.
+    pub external_agents: Vec<ExternalAgentConfig>,
 }
 
 impl Default for AgentConfig {
@@ -283,7 +303,11 @@ impl Default for AgentConfig {
             provider: "gemini".to_owned(),
             model: "gemini-2.5-flash".to_owned(),
             api_key: None,
+            gemini_api_key: None,
+            openai_api_key: None,
+            anthropic_api_key: None,
             base_url: None,
+            external_agents: Vec::new(),
         }
     }
 }

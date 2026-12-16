@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use folio_agent::skills::AgentSkill;
+use folio_agent::threads::{
+    ExternalAgentSpec, ThreadKind, ThreadStore, format_relative_age, now_epoch_secs,
+};
 use folio_agent::tools::CheckpointSnapshot;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
@@ -47,11 +50,17 @@ pub enum AgentChatEntry {
     Error(String),
 }
 
-/// An independent agent conversation thread.
+/// An independent agent conversation or terminal thread.
 #[derive(Debug, Clone)]
 pub struct AgentThread {
+    /// Unique thread identifier.
+    pub id: String,
+    /// Workspace root this thread belongs to.
+    pub workspace_root: PathBuf,
     /// Human-readable thread title.
     pub title: String,
+    /// Execution backend (`FolioAgent`, `Terminal`, or `ExternalAgent`).
+    pub kind: ThreadKind,
     /// Ordered entries in this thread.
     pub entries: Vec<AgentChatEntry>,
     /// Pre-turn file checkpoint for one-click restore.
@@ -62,8 +71,17 @@ impl AgentThread {
     /// Creates a fresh empty thread.
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
+        Self::with_kind(PathBuf::new(), title, ThreadKind::FolioAgent)
+    }
+
+    /// Creates a fresh thread bound to `workspace_root` and `kind`.
+    #[must_use]
+    pub fn with_kind(workspace_root: PathBuf, title: impl Into<String>, kind: ThreadKind) -> Self {
         Self {
+            id: format!("thread-{}", now_epoch_secs()),
+            workspace_root,
             title: title.into(),
+            kind,
             entries: Vec::new(),
             checkpoint: None,
         }
@@ -71,12 +89,19 @@ impl AgentThread {
 }
 
 /// Retained state for the Agent Panel inside `FolioShell`.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct AgentPanelState {
     /// Whether the right-docked Agent Panel is visible.
     pub open: bool,
     /// Whether the Threads drawer is expanded.
     pub threads_open: bool,
+    /// Whether the `+` New Thread menu popover is open.
+    pub new_thread_menu_open: bool,
+    /// Persistent workspace-grouped thread store.
+    pub thread_store: ThreadStore,
+    /// Discovered external CLI/ACP agents.
+    pub external_agents: Vec<ExternalAgentSpec>,
     /// All conversation threads in the current session.
     pub threads: Vec<AgentThread>,
     /// Active thread index into `threads`.
@@ -100,6 +125,9 @@ impl Default for AgentPanelState {
         Self {
             open: false,
             threads_open: false,
+            new_thread_menu_open: false,
+            thread_store: ThreadStore::load_default(),
+            external_agents: Vec::new(),
             threads: vec![AgentThread::new("New thread")],
             active_thread: 0,
             skills: Vec::new(),
@@ -134,8 +162,6 @@ impl AgentPanelState {
 pub struct AgentPanelLabels {
     /// Panel title.
     pub title: SharedString,
-    /// New thread button label.
-    pub new_thread: SharedString,
     /// Send button label.
     pub send: SharedString,
     /// Restore checkpoint button label.
@@ -153,12 +179,16 @@ pub type AgentArgCb<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
 pub struct AgentPanelCallbacks {
     /// Close panel.
     pub close: AgentClickCb,
+    /// Open `Settings → Agent` to configure API keys and custom agents.
+    pub open_settings: AgentClickCb,
     /// Toggle threads drawer.
     pub toggle_threads: AgentClickCb,
-    /// Create a new thread.
-    pub new_thread: AgentClickCb,
-    /// Select an existing thread by index.
-    pub select_thread: AgentArgCb<usize>,
+    /// Toggle the `+` New Thread menu popover.
+    pub toggle_new_menu: AgentClickCb,
+    /// Start a new thread of a given [`ThreadKind`].
+    pub start_thread_kind: AgentArgCb<ThreadKind>,
+    /// Select a persisted thread by its ID.
+    pub select_persisted_thread: AgentArgCb<String>,
     /// Send the current prompt (or stop if running).
     pub send_or_stop: AgentClickCb,
     /// Restore the active thread's checkpoint.
@@ -180,11 +210,14 @@ pub fn render_agent_panel<V: 'static>(
     labels: &AgentPanelLabels,
     prompt_input: &Entity<InputState>,
     workspace_files: &[PathBuf],
+    active_workspace: Option<&std::path::Path>,
     callbacks: AgentPanelCallbacks,
     cx: &Context<V>,
 ) -> AnyElement {
     let active_thread = state.current_thread();
-    let select_thread_rc = Rc::new(callbacks.select_thread);
+    let select_persisted_rc = Rc::new(callbacks.select_persisted_thread);
+    let start_kind_rc = Rc::new(callbacks.start_thread_kind);
+    let open_settings_rc = Rc::new(callbacks.open_settings);
     let respond_perm_rc = Rc::new(callbacks.respond_permission);
     let toggle_skill_rc = Rc::new(callbacks.toggle_skill);
     let attach_file_rc = Rc::new(callbacks.attach_file);
@@ -229,9 +262,16 @@ pub fn render_agent_panel<V: 'static>(
                         .ghost()
                         .xsmall()
                         .icon(IconName::Plus)
-                        .label(labels.new_thread.clone())
-                        .on_click(callbacks.new_thread),
+                        .on_click(callbacks.toggle_new_menu),
                 )
+                .child({
+                    let cb = Rc::clone(&open_settings_rc);
+                    Button::new("agent-open-settings")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Settings)
+                        .on_click(move |ev, win, app| cb(ev, win, app))
+                })
                 .child(
                     Button::new("agent-panel-close")
                         .ghost()
@@ -241,48 +281,24 @@ pub fn render_agent_panel<V: 'static>(
                 ),
         );
 
+    let new_thread_menu = state.new_thread_menu_open.then(|| {
+        render_new_thread_menu(
+            &state.external_agents,
+            &start_kind_rc,
+            &open_settings_rc,
+            cx,
+        )
+    });
+
     let threads_drawer = state.threads_open.then(|| {
-        let mut list = div()
-            .w_full()
-            .v_flex()
-            .gap_1()
-            .p_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background);
-        for (idx, thread) in state.threads.iter().enumerate() {
-            let selected = idx == state.active_thread;
-            let cb = Rc::clone(&select_thread_rc);
-            list = list.child(
-                div()
-                    .id(ElementId::Name(format!("agent-thread-{idx}").into()))
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .bg(if selected {
-                        cx.theme().secondary
-                    } else {
-                        cx.theme().background
-                    })
-                    .text_xs()
-                    .text_color(cx.theme().foreground)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().list_hover))
-                    .on_click(move |_, win, app| cb(idx, win, app))
-                    .child(thread.title.clone())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{}", thread.entries.len())),
-                    ),
-            );
-        }
-        list.into_any_element()
+        render_grouped_threads_drawer(
+            &state.thread_store,
+            active_workspace,
+            active_thread.map(|t| t.id.as_str()),
+            &select_persisted_rc,
+            &start_kind_rc,
+            cx,
+        )
     });
 
     let mut feed = div().w_full().v_flex().gap_2p5().p_3();
@@ -495,6 +511,7 @@ pub fn render_agent_panel<V: 'static>(
         );
 
     div()
+        .relative()
         .size_full()
         .v_flex()
         .bg(cx.theme().sidebar)
@@ -505,7 +522,270 @@ pub fn render_agent_panel<V: 'static>(
         .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(feed))
         .children(checkpoint_bar)
         .child(prompt_box)
+        .children(new_thread_menu)
         .into_any_element()
+}
+
+#[expect(clippy::too_many_lines)]
+fn render_new_thread_menu<V: 'static>(
+    external_agents: &[ExternalAgentSpec],
+    on_start: &Rc<AgentArgCb<ThreadKind>>,
+    on_open_settings: &Rc<AgentClickCb>,
+    cx: &Context<V>,
+) -> AnyElement {
+    let cb_folio = Rc::clone(on_start);
+    let cb_term = Rc::clone(on_start);
+    let cb_settings = Rc::clone(on_open_settings);
+
+    let mut menu = div()
+        .id("agent-new-thread-menu")
+        .absolute()
+        .top(px(40.0))
+        .right(px(8.0))
+        .w(px(232.0))
+        .v_flex()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg()
+        .child(
+            div()
+                .id("agent-new:folio")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().secondary))
+                .on_click(move |_, win, app| cb_folio(ThreadKind::FolioAgent, win, app))
+                .child(Icon::new(LucideIcon::Sparkles).xsmall())
+                .child("Folio Agent"),
+        )
+        .child(
+            div()
+                .id("agent-new:terminal")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().secondary))
+                .on_click(move |_, win, app| cb_term(ThreadKind::Terminal, win, app))
+                .child(Icon::new(LucideIcon::Terminal).xsmall())
+                .child("Terminal"),
+        )
+        .child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
+        .child(
+            div()
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("External Agents"),
+        );
+
+    for (idx, spec) in external_agents.iter().enumerate() {
+        let cb = Rc::clone(on_start);
+        let kind = ThreadKind::ExternalAgent {
+            name: spec.name.clone(),
+            command: spec.command.clone(),
+        };
+        menu = menu.child(
+            div()
+                .id(ElementId::Name(format!("agent-ext-{idx}").into()))
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(if spec.installed {
+                    cx.theme().popover_foreground
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().secondary))
+                .on_click(move |_, win, app| cb(kind.clone(), win, app))
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(LucideIcon::Bot).xsmall())
+                        .child(spec.name.clone()),
+                )
+                .children((!spec.installed).then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("CLI")
+                })),
+        );
+    }
+
+    menu.child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
+        .child(
+            div()
+                .id("agent-add-more")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().secondary))
+                .on_click(move |ev, win, app| cb_settings(ev, win, app))
+                .child(Icon::new(IconName::Plus).xsmall())
+                .child("Add More Agents / Keys"),
+        )
+        .into_any_element()
+}
+
+#[expect(clippy::too_many_lines)]
+fn render_grouped_threads_drawer<V: 'static>(
+    store: &ThreadStore,
+    active_workspace: Option<&std::path::Path>,
+    active_thread_id: Option<&str>,
+    on_select: &Rc<AgentArgCb<String>>,
+    on_new: &Rc<AgentArgCb<ThreadKind>>,
+    cx: &Context<V>,
+) -> AnyElement {
+    let groups = store.grouped_by_workspace(active_workspace);
+    let mut drawer = div()
+        .w_full()
+        .max_h(px(240.0))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_2()
+        .p_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background);
+
+    for (ws_idx, (ws_path, threads)) in groups.into_iter().enumerate() {
+        let ws_name = ws_path.file_name().map_or_else(
+            || ws_path.to_string_lossy().into_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let cb_new = Rc::clone(on_new);
+        let mut group_el = div().w_full().v_flex().gap_0p5().child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(ws_name),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("agent-ws-add-{ws_idx}").into()))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .on_click(move |_, win, app| cb_new(ThreadKind::FolioAgent, win, app)),
+                ),
+        );
+
+        if threads.is_empty() {
+            group_el = group_el.child(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No threads yet"),
+            );
+        } else {
+            for (t_idx, thread) in threads.into_iter().enumerate() {
+                let selected = active_thread_id == Some(thread.id.as_str());
+                let icon = match thread.kind {
+                    ThreadKind::FolioAgent => LucideIcon::Sparkles,
+                    ThreadKind::Terminal | ThreadKind::ExternalAgent { .. } => LucideIcon::Terminal,
+                };
+                let cb = Rc::clone(on_select);
+                let tid = thread.id.clone();
+                group_el = group_el.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("agent-persisted-{ws_idx}-{t_idx}").into(),
+                        ))
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(cx.theme().radius)
+                        .bg(if selected {
+                            cx.theme().secondary
+                        } else {
+                            cx.theme().background
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(cx.theme().list_hover))
+                        .on_click(move |_, win, app| cb(tid.clone(), win, app))
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    Icon::new(icon)
+                                        .xsmall()
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(thread.title.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format_relative_age(thread.updated_epoch_secs)),
+                        ),
+                );
+            }
+        }
+
+        drawer = drawer.child(group_el);
+    }
+
+    drawer.into_any_element()
 }
 
 fn render_empty_agent_state<V: 'static>(

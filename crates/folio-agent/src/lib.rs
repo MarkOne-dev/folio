@@ -5,6 +5,7 @@ pub mod migration;
 pub mod provider;
 pub mod runtime;
 pub mod skills;
+pub mod threads;
 pub mod tools;
 
 use thiserror::Error;

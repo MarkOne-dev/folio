@@ -15,6 +15,8 @@ pub enum AgentProviderKind {
     Gemini,
     /// OpenAI-compatible Chat Completions API (`OPENAI_API_KEY` or custom base URL).
     OpenAi,
+    /// Anthropic Messages API (`ANTHROPIC_API_KEY`).
+    Anthropic,
 }
 
 impl AgentProviderKind {
@@ -24,6 +26,7 @@ impl AgentProviderKind {
         match self {
             Self::Gemini => "gemini-2.5-flash",
             Self::OpenAi => "gpt-4o-mini",
+            Self::Anthropic => "claude-sonnet-4-20250514",
         }
     }
 
@@ -33,6 +36,7 @@ impl AgentProviderKind {
         match self {
             Self::Gemini => "Gemini",
             Self::OpenAi => "OpenAI",
+            Self::Anthropic => "Claude (Anthropic)",
         }
     }
 }
@@ -111,6 +115,7 @@ impl ProviderRequestConfig {
         let env_name = match self.kind {
             AgentProviderKind::Gemini => "GEMINI_API_KEY",
             AgentProviderKind::OpenAi => "OPENAI_API_KEY",
+            AgentProviderKind::Anthropic => "ANTHROPIC_API_KEY",
         };
         std::env::var(env_name)
             .ok()
@@ -146,6 +151,9 @@ pub fn request_provider_step(
         }
         AgentProviderKind::OpenAi => {
             request_openai_step(&client, &api_key, cfg, system_prompt, history)
+        }
+        AgentProviderKind::Anthropic => {
+            request_anthropic_step(&client, &api_key, cfg, system_prompt, history)
         }
     }
 }
@@ -371,5 +379,127 @@ fn parse_openai_response(payload: &Value) -> Result<ProviderStepResponse, AgentE
         }
     }
 
+    Ok(ProviderStepResponse { text, tool_calls })
+}
+
+fn request_anthropic_step(
+    client: &reqwest::blocking::Client,
+    api_key: &str,
+    cfg: &ProviderRequestConfig,
+    system_prompt: &str,
+    history: &[AgentTurnMessage],
+) -> Result<ProviderStepResponse, AgentError> {
+    let model = if cfg.model.trim().is_empty() {
+        AgentProviderKind::Anthropic.default_model()
+    } else {
+        cfg.model.trim()
+    };
+    let messages = build_anthropic_messages(history);
+    let tools: Vec<Value> = tool_definitions()
+        .into_iter()
+        .map(|def| {
+            json!({
+                "name": def["name"],
+                "description": def["description"],
+                "input_schema": def["parameters"],
+            })
+        })
+        .collect();
+
+    let body = json!({
+        "model": model,
+        "max_tokens": 4096,
+        "system": system_prompt,
+        "messages": messages,
+        "tools": tools,
+    });
+
+    let resp = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", api_key)
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+        .send()
+        .map_err(|err| AgentError::Provider(err.to_string()))?;
+    let status = resp.status();
+    let payload: Value = resp
+        .json()
+        .map_err(|err| AgentError::Provider(err.to_string()))?;
+    if !status.is_success() {
+        return Err(AgentError::Provider(format!("HTTP {status}: {payload}")));
+    }
+
+    parse_anthropic_response(&payload)
+}
+
+fn build_anthropic_messages(history: &[AgentTurnMessage]) -> Vec<Value> {
+    let mut messages = Vec::new();
+    for msg in history {
+        match msg {
+            AgentTurnMessage::User(text) => {
+                messages.push(json!({ "role": "user", "content": text }));
+            }
+            AgentTurnMessage::Assistant { text, tool_calls } => {
+                let mut blocks = Vec::new();
+                if !text.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": text }));
+                }
+                for call in tool_calls {
+                    blocks.push(json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": call.args,
+                    }));
+                }
+                messages.push(json!({ "role": "assistant", "content": blocks }));
+            }
+            AgentTurnMessage::ToolResult { id, output, .. } => {
+                messages.push(json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": id,
+                        "content": output,
+                    }]
+                }));
+            }
+        }
+    }
+    messages
+}
+
+fn parse_anthropic_response(payload: &Value) -> Result<ProviderStepResponse, AgentError> {
+    let blocks = payload
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AgentError::Provider(format!("unexpected Anthropic payload: {payload}")))?;
+    let mut text = String::new();
+    let mut tool_calls = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                    text.push_str(t);
+                }
+            }
+            Some("tool_use") => {
+                let id = block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool_use")
+                    .to_owned();
+                if let Some(name) = block.get("name").and_then(Value::as_str) {
+                    let args = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                    tool_calls.push(ProviderToolCall {
+                        id,
+                        name: name.to_owned(),
+                        args,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
     Ok(ProviderStepResponse { text, tool_calls })
 }
