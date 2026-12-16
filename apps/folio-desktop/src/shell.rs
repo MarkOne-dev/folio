@@ -4155,6 +4155,7 @@ impl FolioShell {
         let ent_hover_usage = entity.clone();
         let ent_resume_acp = entity.clone();
         let ent_preview_img = entity.clone();
+        let ent_new_in_ws = entity.clone();
         let ent_voice_play = entity;
 
         AgentPanelCallbacks {
@@ -4186,6 +4187,17 @@ impl FolioShell {
             start_thread_kind: Box::new(move |kind: ThreadKind, win, app| {
                 ent_kind.update(app, |this, cx| {
                     this.start_new_agent_thread_kind(&kind, win, cx);
+                });
+            }),
+            new_thread_in_workspace: Box::new(move |ws_path: PathBuf, _, app| {
+                ent_new_in_ws.update(app, |this, cx| {
+                    let thread =
+                        AgentThread::with_kind(ws_path, "New thread", ThreadKind::FolioAgent);
+                    this.agent_panel.threads.push(thread);
+                    this.agent_panel.active_thread = this.agent_panel.threads.len() - 1;
+                    this.agent_panel.new_thread_menu_open = false;
+                    this.persist_active_agent_thread();
+                    cx.notify();
                 });
             }),
             select_persisted_thread: Box::new(move |id: String, win, app| {
@@ -9493,12 +9505,17 @@ impl Render for FolioShell {
         };
 
         let center_and_agent = if self.agent_panel.open {
-            h_resizable("shell-agent-split")
+            let (split_id, init_width, min_width, max_width) = if self.agent_panel.threads_open {
+                ("shell-agent-split-with-threads", 580.0, 460.0, 820.0)
+            } else {
+                ("shell-agent-split", 360.0, 280.0, 560.0)
+            };
+            h_resizable(split_id)
                 .child(resizable_panel().child(center_with_banner))
                 .child(
                     resizable_panel()
-                        .size(px(360.0))
-                        .size_range(px(280.0)..px(560.0))
+                        .size(px(init_width))
+                        .size_range(px(min_width)..px(max_width))
                         .child(self.render_agent_dock(window, cx)),
                 )
                 .into_any_element()

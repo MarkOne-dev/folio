@@ -348,6 +348,8 @@ pub struct AgentPanelCallbacks {
     pub toggle_new_menu: AgentClickCb,
     /// Start a new thread of a given [`ThreadKind`].
     pub start_thread_kind: AgentArgCb<ThreadKind>,
+    /// Create a new thread scoped to a specific workspace path from the threads sidebar.
+    pub new_thread_in_workspace: AgentArgCb<PathBuf>,
     /// Select a persisted thread by its ID.
     pub select_persisted_thread: AgentArgCb<String>,
     /// Send the current prompt (or stop if running).
@@ -477,6 +479,9 @@ pub fn render_agent_panel<V: 'static>(
     let fork_acp_rc = Rc::new(callbacks.fork_acp_session);
     let open_url_rc = Rc::new(callbacks.open_external_url);
     let resume_acp_rc = Rc::new(callbacks.resume_acp_session);
+    let new_in_ws_rc = Rc::new(callbacks.new_thread_in_workspace);
+    let toggle_threads_rc = Rc::new(callbacks.toggle_threads);
+    let toggle_new_menu_rc = Rc::new(callbacks.toggle_new_menu);
     let preview_img_rc = Rc::new(callbacks.preview_attached_image);
     let voice_play_rc = Rc::new(callbacks.toggle_voice_playback);
     let toggle_voice_rc = Rc::new(callbacks.toggle_voice_recording);
@@ -502,13 +507,14 @@ pub fn render_agent_panel<V: 'static>(
                 .gap_1p5()
                 .min_w_0()
                 .flex_1()
-                .child(
+                .child({
+                    let cb = Rc::clone(&toggle_threads_rc);
                     Button::new("agent-threads-toggle")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Menu)
-                        .on_click(callbacks.toggle_threads),
-                )
+                        .on_click(move |ev, win, app| cb(ev, win, app))
+                })
                 .child(
                     div()
                         .text_sm()
@@ -523,13 +529,14 @@ pub fn render_agent_panel<V: 'static>(
                 .h_flex()
                 .items_center()
                 .gap_1()
-                .child(
+                .child({
+                    let cb = Rc::clone(&toggle_new_menu_rc);
                     Button::new("agent-new-thread")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Plus)
-                        .on_click(callbacks.toggle_new_menu),
-                )
+                        .on_click(move |ev, win, app| cb(ev, win, app))
+                })
                 .child(
                     Button::new("agent-open-settings")
                         .ghost()
@@ -576,15 +583,17 @@ pub fn render_agent_panel<V: 'static>(
         )
     });
 
-    let threads_drawer = state.threads_open.then(|| {
-        render_grouped_threads_drawer(
+    let threads_sidebar = state.threads_open.then(|| {
+        render_threads_sidebar(
             &state.thread_store,
             active_workspace,
             active_thread.map(|t| t.id.as_str()),
             &state.acp_remote_sessions,
             &select_persisted_rc,
-            &start_kind_rc,
+            &new_in_ws_rc,
             &resume_acp_rc,
+            &toggle_threads_rc,
+            &toggle_new_menu_rc,
             cx,
         )
     });
@@ -1513,15 +1522,13 @@ pub fn render_agent_panel<V: 'static>(
                 ),
         );
 
-    let mut root = div()
+    let mut main_col = div()
         .relative()
-        .size_full()
+        .flex_1()
+        .min_w_0()
+        .h_full()
         .v_flex()
-        .bg(cx.theme().sidebar)
-        .border_l_1()
-        .border_color(cx.theme().border)
-        .child(header)
-        .children(threads_drawer);
+        .child(header);
 
     let plan_card = active_thread.filter(|t| !t.acp_plan.is_empty()).map(|t| {
         render_acp_plan_card(
@@ -1533,9 +1540,9 @@ pub fn render_agent_panel<V: 'static>(
     });
 
     if let Some(terminal_view) = pty_terminal {
-        root = root.child(div().flex_1().min_h_0().child(terminal_view));
+        main_col = main_col.child(div().flex_1().min_h_0().child(terminal_view));
     } else {
-        root = root
+        main_col = main_col
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(feed))
             .children(plan_card)
             .children(context_meter)
@@ -1543,8 +1550,16 @@ pub fn render_agent_panel<V: 'static>(
             .child(prompt_box);
     }
 
-    root.children(new_thread_menu)
-        .children(settings_menu)
+    let main_col = main_col.children(new_thread_menu).children(settings_menu);
+
+    div()
+        .size_full()
+        .h_flex()
+        .bg(cx.theme().sidebar)
+        .border_l_1()
+        .border_color(cx.theme().border)
+        .children(threads_sidebar)
+        .child(main_col)
         .into_any_element()
 }
 
@@ -1887,41 +1902,43 @@ fn render_new_thread_menu<V: 'static>(
 }
 
 #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
-fn render_grouped_threads_drawer<V: 'static>(
+fn render_threads_sidebar<V: 'static>(
     store: &ThreadStore,
     active_workspace: Option<&std::path::Path>,
     active_thread_id: Option<&str>,
     acp_remote_sessions: &[AcpSessionSummary],
     on_select: &Rc<AgentArgCb<String>>,
-    on_new: &Rc<AgentArgCb<ThreadKind>>,
+    on_new_in_ws: &Rc<AgentArgCb<PathBuf>>,
     on_resume_acp: &Rc<AgentArgCb<AcpSessionSummary>>,
+    on_toggle_threads: &Rc<AgentClickCb>,
+    on_toggle_new_menu: &Rc<AgentClickCb>,
     cx: &Context<V>,
 ) -> AnyElement {
     let groups = store.grouped_by_workspace(active_workspace);
-    let mut drawer = div()
-        .w_full()
-        .max_h(px(240.0))
+    let mut list = div()
+        .id("agent-threads-sidebar-list")
+        .flex_1()
+        .min_h_0()
         .overflow_y_scrollbar()
         .v_flex()
-        .gap_2()
-        .p_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background);
+        .gap_2p5()
+        .p_2();
 
     for (ws_idx, (ws_path, threads)) in groups.into_iter().enumerate() {
         let ws_name = ws_path.file_name().map_or_else(
             || ws_path.to_string_lossy().into_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let cb_new = Rc::clone(on_new);
+        let cb_new = Rc::clone(on_new_in_ws);
+        let ws_owned = ws_path;
         let mut group_el = div().w_full().v_flex().gap_0p5().child(
             div()
                 .w_full()
                 .h_flex()
                 .items_center()
                 .justify_between()
-                .px_1()
+                .px_1p5()
+                .py_0p5()
                 .child(
                     div()
                         .text_xs()
@@ -1935,17 +1952,21 @@ fn render_grouped_threads_drawer<V: 'static>(
                         .ghost()
                         .xsmall()
                         .icon(IconName::Plus)
-                        .on_click(move |_, win, app| cb_new(ThreadKind::FolioAgent, win, app)),
+                        .on_click(move |_, win, app| cb_new(ws_owned.clone(), win, app)),
                 ),
         );
 
         if threads.is_empty() {
             group_el = group_el.child(
                 div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
                     .px_2()
                     .py_0p5()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
+                    .child("•")
                     .child("No threads yet"),
             );
         } else {
@@ -1982,7 +2003,7 @@ fn render_grouped_threads_drawer<V: 'static>(
                         .bg(if selected {
                             cx.theme().secondary
                         } else {
-                            cx.theme().background
+                            cx.theme().sidebar
                         })
                         .cursor_pointer()
                         .hover(|s| s.bg(cx.theme().list_hover))
@@ -2005,6 +2026,7 @@ fn render_grouped_threads_drawer<V: 'static>(
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format_relative_age(thread.updated_epoch_secs)),
@@ -2013,13 +2035,13 @@ fn render_grouped_threads_drawer<V: 'static>(
             }
         }
 
-        drawer = drawer.child(group_el);
+        list = list.child(group_el);
     }
 
     if !acp_remote_sessions.is_empty() {
         let mut remote_group = div().w_full().v_flex().gap_0p5().child(
             div()
-                .px_2()
+                .px_1p5()
                 .pt_1()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -2058,16 +2080,53 @@ fn render_grouped_threads_drawer<V: 'static>(
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(cx.theme().primary)
                             .child("Resume"),
                     ),
             );
         }
-        drawer = drawer.child(remote_group);
+        list = list.child(remote_group);
     }
 
-    drawer.into_any_element()
+    let cb_collapse = Rc::clone(on_toggle_threads);
+    let cb_new_menu = Rc::clone(on_toggle_new_menu);
+    let bottom_bar = div()
+        .h(px(36.0))
+        .w_full()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            Button::new("agent-threads-sidebar-collapse")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Menu)
+                .on_click(move |ev, win, app| cb_collapse(ev, win, app)),
+        )
+        .child(
+            Button::new("agent-threads-sidebar-new")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Plus)
+                .on_click(move |ev, win, app| cb_new_menu(ev, win, app)),
+        );
+
+    div()
+        .w(px(230.0))
+        .flex_shrink_0()
+        .h_full()
+        .v_flex()
+        .border_r_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().sidebar)
+        .child(list)
+        .child(bottom_bar)
+        .into_any_element()
 }
 
 fn render_empty_agent_state<V: 'static>(
