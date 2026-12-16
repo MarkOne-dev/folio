@@ -59,9 +59,10 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId,
     Entity, Focusable as _, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, Window, div, img, point, px, relative,
+    IntoElement, KeyDownEvent, Keystroke, KeystrokeEvent, ObjectFit, ParentElement as _,
+    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
+    div, img, point, px, relative,
 };
 
 use crate::agent_panel::{
@@ -211,6 +212,7 @@ pub struct FolioShell {
     acp_sessions: HashMap<String, AcpSessionHandle>,
     agent_prompt_input: Entity<TextareaState>,
     _agent_prompt_sub: Subscription,
+    _keystroke_sub: Subscription,
     agent_gemini_key_input: Entity<InputState>,
     _agent_gemini_key_sub: Subscription,
     agent_openai_key_input: Entity<InputState>,
@@ -366,6 +368,17 @@ impl FolioShell {
                 .auto_grow(1, 7)
                 .submit_on_enter(true)
                 .placeholder("Ask anything, @ to mention, / for actions (Shift+Enter for newline)")
+        });
+        let keystroke_sub = cx.observe_keystrokes(|this, event: &KeystrokeEvent, window, cx| {
+            if this.agent_panel.open
+                && this
+                    .agent_prompt_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            {
+                this.try_paste_clipboard_attachments(&event.keystroke, cx);
+            }
         });
         let agent_prompt_sub = cx.subscribe_in(
             &agent_prompt_input,
@@ -565,6 +578,7 @@ impl FolioShell {
             acp_sessions: HashMap::new(),
             agent_prompt_input,
             _agent_prompt_sub: agent_prompt_sub,
+            _keystroke_sub: keystroke_sub,
             agent_gemini_key_input,
             _agent_gemini_key_sub: agent_gemini_key_sub,
             agent_openai_key_input,
@@ -4492,7 +4506,7 @@ impl FolioShell {
                 this.discard_agent_voice_recording(cx);
             })),
             composer_key_down: Box::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if this.try_paste_clipboard_attachments(ev, cx) {
+                if this.try_paste_clipboard_attachments(&ev.keystroke, cx) {
                     cx.stop_propagation();
                 }
             })),
@@ -5649,12 +5663,12 @@ impl FolioShell {
 
     fn try_paste_clipboard_attachments(
         &mut self,
-        ev: &KeyDownEvent,
+        keystroke: &Keystroke,
         cx: &mut Context<Self>,
     ) -> bool {
-        let is_paste = ev.keystroke.key.eq_ignore_ascii_case("v")
-            && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-            && !ev.keystroke.modifiers.alt;
+        let is_paste = keystroke.key.eq_ignore_ascii_case("v")
+            && (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && !keystroke.modifiers.alt;
         if !is_paste {
             return false;
         }
