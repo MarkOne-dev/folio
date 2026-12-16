@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::AgentError;
 use crate::acp_registry::{
-    AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpResolvedCommand, AcpSlashCommand,
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpResolvedCommand, AcpSlashCommand,
 };
 use crate::runtime::AgentEvent;
 
@@ -23,6 +23,7 @@ enum AcpSessionCommand {
     Authenticate(String),
     SetModel(String),
     SetMode(String),
+    SetConfigOption { config_id: String, value: String },
     SendPrompt(String),
     Shutdown,
 }
@@ -82,6 +83,14 @@ impl AcpSessionHandle {
     /// Switches the active ACP mode via `session/set_mode`.
     pub fn set_mode(&self, mode_id: impl Into<String>) {
         let _ = self.cmd_tx.send(AcpSessionCommand::SetMode(mode_id.into()));
+    }
+
+    /// Sets a dynamic ACP config option (`session/set_config_option`).
+    pub fn set_config_option(&self, config_id: impl Into<String>, value: impl Into<String>) {
+        let _ = self.cmd_tx.send(AcpSessionCommand::SetConfigOption {
+            config_id: config_id.into(),
+            value: value.into(),
+        });
     }
 
     /// Sends a user prompt on the active ACP session.
@@ -293,6 +302,32 @@ fn run_acp_actor(
                     );
                 }
             }
+            AcpSessionCommand::SetConfigOption { config_id, value } => {
+                if let Some(sid) = session_id.as_deref() {
+                    let req_id = next_id.fetch_add(1, Ordering::Relaxed);
+                    let _ = send_rpc_line(
+                        &writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "method": "session/set_config_option",
+                            "params": {
+                                "sessionId": sid,
+                                "configId": config_id,
+                                "value": value
+                            }
+                        }),
+                    );
+                    let _ = wait_for_response(
+                        &mut reader,
+                        &writer,
+                        req_id,
+                        event_tx,
+                        permission_rx,
+                        cancelled,
+                    );
+                }
+            }
             AcpSessionCommand::SendPrompt(prompt) => {
                 if session_id.is_none() {
                     session_id = try_create_session(
@@ -405,6 +440,10 @@ fn try_create_session(
                 .pointer("/modes/currentModeId")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            let config_options: Vec<AcpConfigOption> = resp
+                .get("configOptions")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
             if let Some(id) = &sid {
                 let _ = event_tx.send(AgentEvent::AcpReady {
                     session_id: id.clone(),
@@ -412,6 +451,7 @@ fn try_create_session(
                     current_model_id,
                     modes,
                     current_mode_id,
+                    config_options,
                 });
             }
             sid

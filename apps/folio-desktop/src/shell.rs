@@ -3544,6 +3544,7 @@ impl FolioShell {
                     current_model_id,
                     modes,
                     current_mode_id,
+                    config_options,
                     ..
                 } => {
                     let thread = self.agent_panel.current_thread_mut();
@@ -3553,6 +3554,7 @@ impl FolioShell {
                     thread.acp_current_model = current_model_id;
                     thread.acp_modes = modes;
                     thread.acp_current_mode = current_mode_id;
+                    thread.acp_config_options = config_options;
                     self.agent_panel.running = false;
                 }
                 AgentEvent::AcpAuthRequired {
@@ -3982,7 +3984,8 @@ impl FolioShell {
         let ent_expand = entity.clone();
         let ent_slash = entity.clone();
         let ent_copy = entity.clone();
-        let ent_work_group = entity;
+        let ent_work_group = entity.clone();
+        let ent_acp_cfg = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4257,6 +4260,30 @@ impl FolioShell {
                 this.agent_panel.model_picker_open = false;
                 cx.notify();
             })),
+            set_acp_config_option: Box::new(move |config_id: String, value: String, _, app| {
+                ent_acp_cfg.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.set_config_option(config_id.clone(), value.clone());
+                    }
+                    let thread = this.agent_panel.current_thread_mut();
+                    if let Some(opt) = thread
+                        .acp_config_options
+                        .iter_mut()
+                        .find(|o| o.id == config_id)
+                    {
+                        opt.current_value = value;
+                    }
+                    if config_id == "model" {
+                        this.agent_panel.model_picker_open = false;
+                    }
+                    cx.notify();
+                });
+            }),
         }
     }
 

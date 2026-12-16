@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
-use crate::acp_registry::{AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpSlashCommand};
+use crate::acp_registry::{
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpSlashCommand,
+};
 use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
 use crate::skills::{AgentSkill, load_workspace_instructions};
 use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
@@ -33,6 +35,8 @@ pub enum AgentEvent {
         modes: Vec<AcpModeInfo>,
         /// Active mode ID.
         current_mode_id: Option<String>,
+        /// Dynamic config options (`model`, `thought_level`, `mode`) from `session/new`.
+        config_options: Vec<AcpConfigOption>,
     },
     /// External ACP server requires user authentication before `session/new`.
     AcpAuthRequired {

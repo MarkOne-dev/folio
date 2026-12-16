@@ -135,6 +135,33 @@ pub struct AcpSlashCommand {
     pub description: String,
 }
 
+/// Option value inside an ACP [`AcpConfigOption`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpConfigOptionValue {
+    /// Option identifier sent to `session/set_config_option`.
+    pub value: String,
+    /// Display label.
+    pub name: String,
+}
+
+/// Dynamic session configuration option advertised in `session/new` (`configOptions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigOption {
+    /// Option ID (e.g. `model`, `thought_level`, `mode`).
+    pub id: String,
+    /// Human-readable label (e.g. `Model`, `Thinking Level`).
+    pub name: String,
+    /// Optional category (`model`, `thought_level`, `mode`).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Currently selected option value.
+    pub current_value: String,
+    /// Available choices.
+    #[serde(default)]
+    pub options: Vec<AcpConfigOptionValue>,
+}
+
 /// Concrete command + args ready to spawn as an ACP server subprocess.
 #[derive(Debug, Clone)]
 pub struct AcpResolvedCommand {
