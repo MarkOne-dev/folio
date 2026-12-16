@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 use crate::acp_registry::{
-    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpServerCapabilities,
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpServerCapabilities,
     AcpSlashCommand, AcpTierInfo,
 };
 use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
@@ -24,6 +24,8 @@ pub enum AgentEvent {
     ThoughtDelta(String),
     /// Slash commands advertised by an ACP server (`available_commands_update`).
     AcpCommandsUpdated(Vec<AcpSlashCommand>),
+    /// Live execution plan / task checklist streamed via `sessionUpdate: "plan"`.
+    AcpPlanUpdated(Vec<AcpPlanEntry>),
     /// Persistent ACP session initialized and ready for prompts.
     AcpReady {
         /// Server-assigned ACP session ID.

@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AgentError;
 use crate::acp_registry::{
-    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpResolvedCommand,
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpResolvedCommand,
     AcpServerCapabilities, AcpSlashCommand, AcpTierInfo,
 };
 use crate::runtime::AgentEvent;
@@ -918,6 +918,14 @@ fn handle_session_update(params: &Value, event_tx: &Sender<AgentEvent>) {
                 .and_then(|v| serde_json::from_value::<Vec<AcpSlashCommand>>(v.clone()).ok())
             {
                 let _ = event_tx.send(AgentEvent::AcpCommandsUpdated(cmds));
+            }
+        }
+        "plan" => {
+            if let Some(entries) = update
+                .get("entries")
+                .and_then(|v| serde_json::from_value::<Vec<AcpPlanEntry>>(v.clone()).ok())
+            {
+                let _ = event_tx.send(AgentEvent::AcpPlanUpdated(entries));
             }
         }
         "tool_call" => {

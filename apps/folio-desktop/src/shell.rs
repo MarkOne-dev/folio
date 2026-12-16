@@ -47,7 +47,9 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    Editor, EditorState, Input, InputEvent, InputState, TextareaState,
+};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -207,7 +209,7 @@ pub struct FolioShell {
     agent_panel: AgentPanelState,
     pty_sessions: HashMap<String, PtyTerminalSession>,
     acp_sessions: HashMap<String, AcpSessionHandle>,
-    agent_prompt_input: Entity<InputState>,
+    agent_prompt_input: Entity<TextareaState>,
     _agent_prompt_sub: Subscription,
     agent_gemini_key_input: Entity<InputState>,
     _agent_gemini_key_sub: Subscription,
@@ -357,14 +359,19 @@ impl FolioShell {
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
         let agent_prompt_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Ask anything, @ to mention, / for actions")
+            TextareaState::new(window, cx)
+                .auto_grow(1, 7)
+                .submit_on_enter(true)
+                .placeholder("Ask anything, @ to mention, / for actions (Shift+Enter for newline)")
         });
         let agent_prompt_sub = cx.subscribe_in(
             &agent_prompt_input,
             window,
             |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    this.send_agent_prompt(window, cx);
+                InputEvent::PressEnter { shift, .. } => {
+                    if !shift {
+                        this.send_agent_prompt(window, cx);
+                    }
                 }
                 InputEvent::Change => {
                     let val = input.read(cx).value().to_string();
@@ -3572,6 +3579,9 @@ impl FolioShell {
                     )));
                     self.persist_active_agent_thread();
                 }
+                AgentEvent::AcpPlanUpdated(entries) => {
+                    self.agent_panel.current_thread_mut().acp_plan = entries;
+                }
                 AgentEvent::AcpAuthRequired {
                     agent_name,
                     methods,
@@ -4390,6 +4400,11 @@ impl FolioShell {
             open_external_url: Box::new(|url: String, _, app| {
                 app.open_url(&url);
             }),
+            toggle_plan_expand: Box::new(cx.listener(|this, _, _, cx| {
+                let thread = this.agent_panel.current_thread_mut();
+                thread.plan_expanded = !thread.plan_expanded;
+                cx.notify();
+            })),
         }
     }
 

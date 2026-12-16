@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use folio_agent::acp_registry::{
-    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpQuotaSnapshot, AcpRegistryAgent,
-    AcpServerCapabilities, AcpSlashCommand, AcpTierInfo, format_reset_countdown,
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpQuotaSnapshot,
+    AcpRegistryAgent, AcpServerCapabilities, AcpSlashCommand, AcpTierInfo, format_reset_countdown,
 };
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
@@ -18,7 +18,7 @@ use folio_agent::tools::{AgentMode, CheckpointSnapshot};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
@@ -112,6 +112,10 @@ pub struct AgentThread {
     pub acp_tier: Option<AcpTierInfo>,
     /// Server capabilities advertised by `initialize`.
     pub acp_capabilities: AcpServerCapabilities,
+    /// Live execution plan / task checklist from `sessionUpdate: "plan"`.
+    pub acp_plan: Vec<AcpPlanEntry>,
+    /// Whether the live plan checklist card is expanded.
+    pub plan_expanded: bool,
 }
 
 impl AgentThread {
@@ -146,6 +150,8 @@ impl AgentThread {
             acp_session_id: None,
             acp_tier: None,
             acp_capabilities: AcpServerCapabilities::default(),
+            acp_plan: Vec::new(),
+            plan_expanded: true,
         }
     }
 }
@@ -366,6 +372,8 @@ pub struct AgentPanelCallbacks {
     pub fork_acp_session: AgentClickCb,
     /// Open an external URL (e.g. plan upgrade URI).
     pub open_external_url: AgentArgCb<String>,
+    /// Expand or collapse the live ACP task plan card.
+    pub toggle_plan_expand: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -377,7 +385,7 @@ pub struct AgentPanelCallbacks {
 pub fn render_agent_panel<V: 'static>(
     state: &AgentPanelState,
     labels: &AgentPanelLabels,
-    prompt_input: &Entity<InputState>,
+    prompt_input: &Entity<TextareaState>,
     workspace_files: &[PathBuf],
     active_workspace: Option<&std::path::Path>,
     active_provider: AgentProviderKind,
@@ -1109,7 +1117,12 @@ pub fn render_agent_panel<V: 'static>(
                 .border_color(cx.theme().border)
                 .bg(cx.theme().background)
                 .children(has_chips.then_some(chips_row))
-                .child(Input::new(prompt_input).appearance(false))
+                .child(
+                    div()
+                        .w_full()
+                        .max_h(px(160.0))
+                        .child(Textarea::new(prompt_input).appearance(false)),
+                )
                 .child(
                     div()
                         .w_full()
@@ -1145,11 +1158,21 @@ pub fn render_agent_panel<V: 'static>(
         .child(header)
         .children(threads_drawer);
 
+    let plan_card = active_thread.filter(|t| !t.acp_plan.is_empty()).map(|t| {
+        render_acp_plan_card(
+            &t.acp_plan,
+            t.plan_expanded,
+            callbacks.toggle_plan_expand,
+            cx,
+        )
+    });
+
     if let Some(terminal_view) = pty_terminal {
         root = root.child(div().flex_1().min_h_0().child(terminal_view));
     } else {
         root = root
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(feed))
+            .children(plan_card)
             .children(context_meter)
             .children(checkpoint_bar)
             .child(prompt_box);
@@ -1158,6 +1181,108 @@ pub fn render_agent_panel<V: 'static>(
     root.children(new_thread_menu)
         .children(settings_menu)
         .into_any_element()
+}
+
+fn render_acp_plan_card<V: 'static>(
+    entries: &[AcpPlanEntry],
+    expanded: bool,
+    on_toggle: AgentClickCb,
+    cx: &Context<V>,
+) -> AnyElement {
+    let completed = entries.iter().filter(|e| e.status == "completed").count();
+    let total = entries.len();
+    let mut card = div()
+        .id("agent-acp-plan-card")
+        .mx_3()
+        .mb_1()
+        .p_2()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .v_flex()
+        .gap_1()
+        .child(
+            div()
+                .id("agent-acp-plan-header")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .on_click(on_toggle)
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().foreground)
+                        .child(Icon::new(LucideIcon::ListTodo).xsmall())
+                        .child(format!("Tasks ({completed}/{total})")),
+                )
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+                ),
+        );
+
+    if expanded {
+        let mut list = div()
+            .id("agent-acp-plan-list")
+            .w_full()
+            .max_h(px(140.0))
+            .overflow_y_scrollbar()
+            .v_flex()
+            .gap_0p5();
+        for entry in entries {
+            let (icon_el, text_color) = match entry.status.as_str() {
+                "completed" => (
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .text_color(cx.theme().success)
+                        .into_any_element(),
+                    cx.theme().muted_foreground,
+                ),
+                "in_progress" => (
+                    Icon::new(LucideIcon::Sparkles)
+                        .xsmall()
+                        .text_color(cx.theme().primary)
+                        .into_any_element(),
+                    cx.theme().foreground,
+                ),
+                _ => (
+                    div()
+                        .w(px(12.0))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("○")
+                        .into_any_element(),
+                    cx.theme().muted_foreground,
+                ),
+            };
+            list = list.child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_start()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(text_color)
+                    .child(icon_el)
+                    .child(div().flex_1().child(entry.content.clone())),
+            );
+        }
+        card = card.child(list);
+    }
+
+    card.into_any_element()
 }
 
 fn render_settings_dropdown_menu<V: 'static>(

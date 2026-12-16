@@ -135,6 +135,19 @@ pub struct AcpSlashCommand {
     pub description: String,
 }
 
+/// Task entry inside an ACP `sessionUpdate: "plan"` notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpPlanEntry {
+    /// Human-readable task description.
+    pub content: String,
+    /// Relative priority (`high`, `medium`, `low`).
+    #[serde(default)]
+    pub priority: String,
+    /// Task status (`pending`, `in_progress`, `completed`).
+    #[serde(default)]
+    pub status: String,
+}
+
 /// Option value inside an ACP [`AcpConfigOption`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpConfigOptionValue {
