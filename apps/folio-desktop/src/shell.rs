@@ -2875,6 +2875,41 @@ impl FolioShell {
         }
     }
 
+    fn auto_save_mode_label(&self) -> SharedString {
+        match self.config.editor.effective_auto_save_mode() {
+            AutoSaveMode::Off => {
+                self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE_OFF))
+            }
+            AutoSaveMode::AfterDelay => self.t(&LocalizedMessage::new(
+                keys::SETTINGS_EDITOR_AUTO_SAVE_AFTER_DELAY,
+            )),
+            AutoSaveMode::OnFocusChange => self.t(&LocalizedMessage::new(
+                keys::SETTINGS_EDITOR_AUTO_SAVE_ON_FOCUS_CHANGE,
+            )),
+            AutoSaveMode::OnWindowChange => self.t(&LocalizedMessage::new(
+                keys::SETTINGS_EDITOR_AUTO_SAVE_ON_WINDOW_CHANGE,
+            )),
+        }
+    }
+
+    fn cycle_auto_save_mode(&mut self, cx: &mut Context<Self>) {
+        let next = match self.config.editor.effective_auto_save_mode() {
+            AutoSaveMode::Off => AutoSaveMode::AfterDelay,
+            AutoSaveMode::AfterDelay => AutoSaveMode::OnFocusChange,
+            AutoSaveMode::OnFocusChange => AutoSaveMode::OnWindowChange,
+            AutoSaveMode::OnWindowChange => AutoSaveMode::Off,
+        };
+        self.config.editor.auto_save_mode = next;
+        self.config.editor.auto_save = next != AutoSaveMode::Off;
+        if next == AutoSaveMode::Off {
+            self.autosave_task = None;
+        } else {
+            self.save_all_dirty_buffers(cx);
+        }
+        self.persist_config();
+        cx.notify();
+    }
+
     fn save_all_dirty_buffers(&mut self, cx: &mut Context<Self>) {
         self.autosave_task = None;
         let Some(workspace) = &mut self.workspace else {
@@ -4696,20 +4731,7 @@ impl FolioShell {
             }
             SettingsCategory::Editor => {
                 let auto_save_mode = self.config.editor.effective_auto_save_mode();
-                let auto_save_label = match auto_save_mode {
-                    AutoSaveMode::Off => {
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE_OFF))
-                    }
-                    AutoSaveMode::AfterDelay => self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_EDITOR_AUTO_SAVE_AFTER_DELAY,
-                    )),
-                    AutoSaveMode::OnFocusChange => self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_EDITOR_AUTO_SAVE_ON_FOCUS_CHANGE,
-                    )),
-                    AutoSaveMode::OnWindowChange => self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_EDITOR_AUTO_SAVE_ON_WINDOW_CHANGE,
-                    )),
-                };
+                let auto_save_label = self.auto_save_mode_label();
                 let delay_label = format!("{} ms", self.config.editor.auto_save_delay_ms);
                 div()
                     .v_flex()
@@ -4736,21 +4758,7 @@ impl FolioShell {
                             .xsmall()
                             .label(auto_save_label)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let next = match this.config.editor.effective_auto_save_mode() {
-                                    AutoSaveMode::Off => AutoSaveMode::AfterDelay,
-                                    AutoSaveMode::AfterDelay => AutoSaveMode::OnFocusChange,
-                                    AutoSaveMode::OnFocusChange => AutoSaveMode::OnWindowChange,
-                                    AutoSaveMode::OnWindowChange => AutoSaveMode::Off,
-                                };
-                                this.config.editor.auto_save_mode = next;
-                                this.config.editor.auto_save = next != AutoSaveMode::Off;
-                                if next == AutoSaveMode::Off {
-                                    this.autosave_task = None;
-                                } else {
-                                    this.save_all_dirty_buffers(cx);
-                                }
-                                this.persist_config();
-                                cx.notify();
+                                this.cycle_auto_save_mode(cx);
                             })),
                         cx,
                     ))
@@ -5891,6 +5899,39 @@ impl FolioShell {
             "",
             self,
             cx,
+        );
+        let auto_save_title = self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE));
+        let auto_save_value = self.auto_save_mode_label();
+        let auto_save_active = self.config.editor.effective_auto_save_mode() != AutoSaveMode::Off;
+        menu = menu.child(
+            div()
+                .id("app-menu:auto-save")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .child(auto_save_title)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if auto_save_active {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(auto_save_value),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cycle_auto_save_mode(cx);
+                })),
         );
         menu = add_cmd_item(
             menu,
