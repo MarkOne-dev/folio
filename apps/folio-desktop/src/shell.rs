@@ -14,10 +14,10 @@ use folio_core::{
     Severity, WorkspaceFileResolver,
 };
 use folio_engine_typst::{
-    BundleInputFile, BundleItem, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
-    TypstEngine, available_font_families, compile_bundle_items, discover_entry_typ,
-    discover_style_template, export_bundle_items_pdf, parse_entry_typ, parse_style_typ,
-    update_entry_typ, update_style_typ,
+    BundleInputFile, BundleItem, CalloutStyle, HeadingStyle, MarginPreset, PageOrientation,
+    PaperSize, PdfBundleConfig, StyleCapabilities, TypstEngine, available_font_families,
+    compile_bundle_items, discover_entry_typ, discover_style_template, export_bundle_items_pdf,
+    inspect_style_typ, parse_entry_typ, parse_style_typ, update_entry_typ, update_style_typ,
 };
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
@@ -64,8 +64,8 @@ use crate::new_project_modal::{
 };
 use crate::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
 use crate::pdf_studio::{
-    DraggedPdfEntry, PDF_TOC_SENTINEL, PdfBundleEntry, PdfStudioLabels, PdfStudioState,
-    PdfStudioTab, render_pdf_studio,
+    DraggedPdfEntry, PDF_TOC_SENTINEL, PdfBundleEntry, PdfColorTarget, PdfLayoutCallbacks,
+    PdfLayoutSection, PdfStudioLabels, PdfStudioState, PdfStudioTab, render_pdf_studio,
 };
 use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
@@ -189,6 +189,9 @@ pub struct FolioShell {
     terminal_input: Entity<InputState>,
     _terminal_sub: Subscription,
     pdf_studio: PdfStudioState,
+    pdf_color_hex_input: Entity<InputState>,
+    _pdf_color_hex_sub: Subscription,
+    syncing_color_hex: bool,
     font_picker_target: Option<FontPickerTarget>,
     font_filter_input: Entity<InputState>,
     font_filter_query: String,
@@ -320,6 +323,30 @@ impl FolioShell {
                     cx.notify();
                 }
             });
+        let pdf_color_hex_input = cx.new(|cx| InputState::new(window, cx));
+        let pdf_color_hex_sub = cx.subscribe(
+            &pdf_color_hex_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && !this.syncing_color_hex {
+                    let raw = input.read(cx).value().trim().to_owned();
+                    let digits = raw.strip_prefix('#').unwrap_or(&raw);
+                    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        let normalized = format!("#{}", digits.to_ascii_uppercase());
+                        match this.pdf_studio.color_picker_target {
+                            Some(PdfColorTarget::Accent) => {
+                                this.pdf_studio.config.accent_color = normalized;
+                                this.recompile_pdf_studio(cx);
+                            }
+                            Some(PdfColorTarget::Text) => {
+                                this.pdf_studio.config.text_color = normalized;
+                                this.recompile_pdf_studio(cx);
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            },
+        );
         let new_project_parent_dir = std::env::current_dir()
             .or_else(|_| dirs::home_dir().ok_or(()))
             .unwrap_or_else(|()| PathBuf::from("."));
@@ -396,6 +423,9 @@ impl FolioShell {
             terminal_input,
             _terminal_sub: terminal_sub,
             pdf_studio: PdfStudioState::new(),
+            pdf_color_hex_input,
+            _pdf_color_hex_sub: pdf_color_hex_sub,
+            syncing_color_hex: false,
             font_picker_target: None,
             font_filter_input,
             font_filter_query: String::new(),
@@ -1827,6 +1857,15 @@ impl FolioShell {
 
         self.pdf_studio.entries = ordered;
         self.pdf_studio.style_template.clone_from(&style_template);
+        self.pdf_studio.style_caps = style_template
+            .as_deref()
+            .and_then(|rel| {
+                let id = DocumentId::from_path(rel);
+                ws.buffer(&id)
+                    .map(folio_workspace::DocumentBuffer::text)
+                    .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok())
+            })
+            .map_or_else(StyleCapabilities::all, |src| inspect_style_typ(&src));
         self.pdf_studio.entry_typ = entry_typ;
         let mut config =
             Self::bundle_config_from_manifest(ws, &manifest, style_template.as_deref());
@@ -2011,6 +2050,13 @@ impl FolioShell {
             include_toc: manifest.include_toc,
             font_family: manifest.font_family.clone(),
             font_size_tenths: manifest.font_size_tenths,
+            leading_hundredths: manifest.leading_hundredths,
+            justify: manifest.justify,
+            accent_color: manifest.accent_color.clone(),
+            text_color: manifest.text_color.clone(),
+            heading_style: HeadingStyle::parse(&manifest.heading_style),
+            callout_style: CalloutStyle::parse(&manifest.callout_style),
+            show_header: manifest.show_header,
         };
         if let Some(style_rel) = style_template {
             let style_id = DocumentId::from_path(style_rel);
@@ -2141,8 +2187,22 @@ impl FolioShell {
                 .style_template
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            leading_hundredths: self.pdf_studio.config.leading_hundredths,
+            justify: self.pdf_studio.config.justify,
+            accent_color: self.pdf_studio.config.accent_color.clone(),
+            text_color: self.pdf_studio.config.text_color.clone(),
+            heading_style: self.pdf_studio.config.heading_style.as_str().to_owned(),
+            callout_style: self.pdf_studio.config.callout_style.as_str().to_owned(),
+            show_header: self.pdf_studio.config.show_header,
         };
         let _ = cfg.save_for_workspace(ws.root());
+        self.sync_pdf_studio_templates();
+    }
+
+    fn sync_pdf_studio_templates(&mut self) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
 
         if let Some(style_rel) = &self.pdf_studio.style_template {
             let style_abs = ws.root().join(style_rel);
@@ -2616,6 +2676,7 @@ impl FolioShell {
                             .map(folio_workspace::DocumentBuffer::text)
                             .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok());
                         if let Some(src) = style_src {
+                            self.pdf_studio.style_caps = inspect_style_typ(&src);
                             parse_style_typ(&src, &mut self.pdf_studio.config);
                         }
                     }
@@ -5334,10 +5395,126 @@ impl FolioShell {
                 no_typst_files_hint: self.t(&LocalizedMessage::new(keys::PDF_NO_TYPST_FILES)),
                 create_main_typ_label: self
                     .t(&LocalizedMessage::new(keys::PDF_ACTION_CREATE_MAIN_TYP)),
+                section_page: self.t(&LocalizedMessage::new(keys::PDF_SECTION_PAGE)),
+                section_typography: self.t(&LocalizedMessage::new(keys::PDF_SECTION_TYPOGRAPHY)),
+                section_colors: self.t(&LocalizedMessage::new(keys::PDF_SECTION_COLORS)),
+                section_design: self.t(&LocalizedMessage::new(keys::PDF_SECTION_DESIGN)),
+                leading_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_LEADING)),
+                justify_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_JUSTIFY)),
+                accent_color_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_ACCENT_COLOR)),
+                text_color_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_TEXT_COLOR)),
+                heading_style_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_HEADING_STYLE)),
+                callout_style_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_CALLOUT_STYLE)),
+                header_label: self.t(&LocalizedMessage::new(keys::PDF_OPTION_HEADER)),
+                swatches_label: self.t(&LocalizedMessage::new(keys::PDF_COLOR_SWATCHES)),
             };
             let entity = cx.entity();
             let entity_for_tab = entity.clone();
             let entity_for_pages = entity.clone();
+            let ent_sec = entity.clone();
+            let ent_color_open = entity.clone();
+            let ent_color_close = entity.clone();
+            let ent_color_hex = entity.clone();
+            let ent_heading = entity.clone();
+            let ent_callout = entity.clone();
+            let layout_callbacks = PdfLayoutCallbacks {
+                toggle_section: Box::new(move |sec: PdfLayoutSection, _, app| {
+                    ent_sec.update(app, |this, cx| {
+                        match sec {
+                            PdfLayoutSection::Page => {
+                                this.pdf_studio.sections.page = !this.pdf_studio.sections.page;
+                            }
+                            PdfLayoutSection::Typography => {
+                                this.pdf_studio.sections.typography =
+                                    !this.pdf_studio.sections.typography;
+                            }
+                            PdfLayoutSection::Colors => {
+                                this.pdf_studio.sections.colors = !this.pdf_studio.sections.colors;
+                            }
+                            PdfLayoutSection::Design => {
+                                this.pdf_studio.sections.design = !this.pdf_studio.sections.design;
+                            }
+                        }
+                        cx.notify();
+                    });
+                }),
+                cycle_leading: Box::new(cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.config.leading_hundredths =
+                        match this.pdf_studio.config.leading_hundredths {
+                            0..=55 => 65,
+                            56..=75 => 85,
+                            76..=95 => 105,
+                            _ => 50,
+                        };
+                    this.recompile_pdf_studio(cx);
+                })),
+                toggle_justify: Box::new(cx.listener(|this, checked: &bool, _, cx| {
+                    this.pdf_studio.config.justify = *checked;
+                    this.recompile_pdf_studio(cx);
+                })),
+                toggle_header: Box::new(cx.listener(|this, checked: &bool, _, cx| {
+                    this.pdf_studio.config.show_header = *checked;
+                    this.recompile_pdf_studio(cx);
+                })),
+                open_color_picker: Box::new(move |target: PdfColorTarget, win, app| {
+                    ent_color_open.update(app, |this, cx| {
+                        if this.pdf_studio.color_picker_target == Some(target) {
+                            this.pdf_studio.color_picker_target = None;
+                        } else {
+                            this.pdf_studio.color_picker_target = Some(target);
+                            let hex = match target {
+                                PdfColorTarget::Accent => {
+                                    this.pdf_studio.config.accent_color.clone()
+                                }
+                                PdfColorTarget::Text => this.pdf_studio.config.text_color.clone(),
+                            };
+                            this.syncing_color_hex = true;
+                            this.pdf_color_hex_input.update(cx, |state, cx| {
+                                state.set_value(&hex, win, cx);
+                            });
+                            this.syncing_color_hex = false;
+                        }
+                        cx.notify();
+                    });
+                }),
+                close_color_picker: Box::new(move |_, _, app| {
+                    ent_color_close.update(app, |this, cx| {
+                        this.pdf_studio.color_picker_target = None;
+                        cx.notify();
+                    });
+                }),
+                select_hex_color: Box::new(move |hex: String, win, app| {
+                    ent_color_hex.update(app, |this, cx| {
+                        match this.pdf_studio.color_picker_target {
+                            Some(PdfColorTarget::Accent) => {
+                                this.pdf_studio.config.accent_color.clone_from(&hex);
+                            }
+                            Some(PdfColorTarget::Text) => {
+                                this.pdf_studio.config.text_color.clone_from(&hex);
+                            }
+                            None => {}
+                        }
+                        this.syncing_color_hex = true;
+                        this.pdf_color_hex_input.update(cx, |state, cx| {
+                            state.set_value(&hex, win, cx);
+                        });
+                        this.syncing_color_hex = false;
+                        this.recompile_pdf_studio(cx);
+                    });
+                }),
+                select_heading_style: Box::new(move |style: HeadingStyle, _, app| {
+                    ent_heading.update(app, |this, cx| {
+                        this.pdf_studio.config.heading_style = style;
+                        this.recompile_pdf_studio(cx);
+                    });
+                }),
+                select_callout_style: Box::new(move |style: CalloutStyle, _, app| {
+                    ent_callout.update(app, |this, cx| {
+                        this.pdf_studio.config.callout_style = style;
+                        this.recompile_pdf_studio(cx);
+                    });
+                }),
+            };
             return render_pdf_studio(
                 &self.pdf_studio,
                 &labels,
@@ -5419,6 +5596,8 @@ impl FolioShell {
                     });
                 },
                 cx.listener(Self::create_main_typ_for_pdf_studio),
+                &self.pdf_color_hex_input,
+                layout_callbacks,
                 cx,
                 move |idx| {
                     let ent_toggle = entity.clone();

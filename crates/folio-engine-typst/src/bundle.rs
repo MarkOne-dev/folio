@@ -80,7 +80,84 @@ impl MarginPreset {
     }
 }
 
+/// Visual heading preset for Typst PDF builds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeadingStyle {
+    /// Unnumbered clean headings.
+    Clean,
+    /// Hierarchical numbering (`1.1 Title`).
+    #[default]
+    Numbered,
+    /// Accent underline rule beneath headings.
+    Underlined,
+    /// Editorial uppercase/accent tracking style.
+    Editorial,
+}
+
+impl HeadingStyle {
+    /// Stable serialized key.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Numbered => "numbered",
+            Self::Underlined => "underlined",
+            Self::Editorial => "editorial",
+        }
+    }
+
+    /// Parses a heading style key, defaulting to [`HeadingStyle::Numbered`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "clean" => Self::Clean,
+            "underlined" => Self::Underlined,
+            "editorial" => Self::Editorial,
+            _ => Self::Numbered,
+        }
+    }
+}
+
+/// Visual box/callout preset for Typst PDF builds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CalloutStyle {
+    /// Thick accent bar on the left side.
+    #[default]
+    LeftBar,
+    /// Soft tinted fill using the accent color.
+    SoftTint,
+    /// Clean 1pt border box.
+    Bordered,
+    /// Classic academic top and bottom horizontal rules.
+    ClassicRule,
+}
+
+impl CalloutStyle {
+    /// Stable serialized key.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LeftBar => "left_bar",
+            Self::SoftTint => "soft_tint",
+            Self::Bordered => "bordered",
+            Self::ClassicRule => "classic_rule",
+        }
+    }
+
+    /// Parses a callout style key, defaulting to [`CalloutStyle::LeftBar`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "soft_tint" => Self::SoftTint,
+            "bordered" => Self::Bordered,
+            "classic_rule" => Self::ClassicRule,
+            _ => Self::LeftBar,
+        }
+    }
+}
+
 /// Layout and assembly configuration for a multi-file PDF build.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdfBundleConfig {
     /// Target paper size.
@@ -99,6 +176,20 @@ pub struct PdfBundleConfig {
     pub font_family: Option<String>,
     /// Base text size in tenths of a point (e.g., `105` = `10.5pt`).
     pub font_size_tenths: u16,
+    /// Paragraph line leading in hundredths of `em` (e.g., `65` = `0.65em`).
+    pub leading_hundredths: u16,
+    /// Justify paragraph text.
+    pub justify: bool,
+    /// Hex accent color (e.g., `#2563EB`).
+    pub accent_color: String,
+    /// Hex body text color (e.g., `#18181B`).
+    pub text_color: String,
+    /// Heading visual preset.
+    pub heading_style: HeadingStyle,
+    /// Callout/box visual preset.
+    pub callout_style: CalloutStyle,
+    /// Render a subtle running header on content pages.
+    pub show_header: bool,
 }
 
 impl Default for PdfBundleConfig {
@@ -112,6 +203,13 @@ impl Default for PdfBundleConfig {
             include_toc: false,
             font_family: None,
             font_size_tenths: 105,
+            leading_hundredths: 65,
+            justify: false,
+            accent_color: "#2563EB".to_owned(),
+            text_color: "#18181B".to_owned(),
+            heading_style: HeadingStyle::Numbered,
+            callout_style: CalloutStyle::LeftBar,
+            show_header: false,
         }
     }
 }
@@ -160,27 +258,7 @@ fn compose_bundle_items_with_resolver(
     resolver: Option<&dyn WorkspaceFileResolver>,
 ) -> String {
     let mut out = String::new();
-    let flipped = config.orientation == PageOrientation::Landscape;
-    let numbering = if config.show_page_numbers {
-        "\"1 / 1\""
-    } else {
-        "none"
-    };
-
-    let size_pt = f32::from(config.font_size_tenths.clamp(70, 200)) / 10.0;
-    let _ = writeln!(
-        out,
-        "#set page(paper: \"{}\", flipped: {flipped}, margin: {}, numbering: {numbering})",
-        config.paper.typst_name(),
-        config.margin.typst_margin(),
-    );
-    if let Some(family) = config.font_family.as_deref().filter(|s| !s.is_empty()) {
-        let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
-        let _ = writeln!(out, "#set text(font: \"{escaped}\", size: {size_pt}pt)");
-    } else {
-        let _ = writeln!(out, "#set text(size: {size_pt}pt)");
-    }
-    out.push_str("#set heading(numbering: none)\n\n");
+    emit_bundle_preamble(&mut out, config);
 
     let has_explicit_toc = items.iter().any(|item| match item {
         BundleItem::TableOfContents => true,
@@ -221,6 +299,75 @@ fn compose_bundle_items_with_resolver(
     }
 
     out
+}
+
+fn emit_bundle_preamble(out: &mut String, config: &PdfBundleConfig) {
+    let flipped = config.orientation == PageOrientation::Landscape;
+    let numbering = if config.show_page_numbers {
+        "\"1 / 1\""
+    } else {
+        "none"
+    };
+
+    let size_pt = f32::from(config.font_size_tenths.clamp(70, 200)) / 10.0;
+    let leading_em = f32::from(config.leading_hundredths.clamp(40, 150)) / 100.0;
+    let header_arg = if config.show_header {
+        ", header: align(right)[#text(size: 8.5pt, fill: luma(130))[Folio Document]]"
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        out,
+        "#set page(paper: \"{}\", flipped: {flipped}, margin: {}, numbering: {numbering}{header_arg})",
+        config.paper.typst_name(),
+        config.margin.typst_margin(),
+    );
+    let text_fill = sanitize_hex_color(&config.text_color, "#18181B");
+    let accent_fill = sanitize_hex_color(&config.accent_color, "#2563EB");
+    if let Some(family) = config.font_family.as_deref().filter(|s| !s.is_empty()) {
+        let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = writeln!(
+            out,
+            "#set text(font: \"{escaped}\", size: {size_pt}pt, fill: rgb(\"{text_fill}\"))"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "#set text(size: {size_pt}pt, fill: rgb(\"{text_fill}\"))"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "#set par(leading: {leading_em:.2}em, justify: {})",
+        config.justify
+    );
+    match config.heading_style {
+        HeadingStyle::Clean => {
+            out.push_str("#set heading(numbering: none)\n");
+        }
+        HeadingStyle::Numbered => {
+            out.push_str("#set heading(numbering: \"1.1\")\n");
+            let _ = writeln!(
+                out,
+                "#show heading: it => block(below: 0.7em)[#text(fill: rgb(\"{accent_fill}\"))[#it]]"
+            );
+        }
+        HeadingStyle::Underlined => {
+            out.push_str("#set heading(numbering: \"1.1\")\n");
+            let _ = writeln!(
+                out,
+                "#show heading.where(level: 1): it => block(below: 0.8em)[#text(fill: rgb(\"{accent_fill}\"))[#it]#v(-0.4em)#line(length: 100%, stroke: 0.75pt + rgb(\"{accent_fill}\"))]"
+            );
+        }
+        HeadingStyle::Editorial => {
+            out.push_str("#set heading(numbering: none)\n");
+            let _ = writeln!(
+                out,
+                "#show heading.where(level: 1): it => block(below: 0.9em)[#text(tracking: 0.06em, fill: rgb(\"{accent_fill}\"))[#upper(it.body)]]"
+            );
+        }
+    }
+    out.push('\n');
 }
 
 /// Compiled Typst [`PagedDocument`] retained for lazy on-demand page rasterization.
@@ -786,6 +933,16 @@ fn emit_typst_image(
     } else {
         let escaped = format_inline_typst(src);
         let _ = writeln!(out, "#emph[Missing image: {escaped}]");
+    }
+}
+
+fn sanitize_hex_color<'a>(raw: &'a str, fallback: &'static str) -> &'a str {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or("");
+    if (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        trimmed
+    } else {
+        fallback
     }
 }
 

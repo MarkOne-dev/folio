@@ -380,6 +380,34 @@ pub mod keys {
     /// Action button to scaffold a starter `main.typ` file.
     pub const PDF_ACTION_CREATE_MAIN_TYP: MessageKey =
         MessageKey::from_static("pdf.action.create_main_typ");
+    /// Collapsible section title: Page setup.
+    pub const PDF_SECTION_PAGE: MessageKey = MessageKey::from_static("pdf.section.page");
+    /// Collapsible section title: Typography.
+    pub const PDF_SECTION_TYPOGRAPHY: MessageKey =
+        MessageKey::from_static("pdf.section.typography");
+    /// Collapsible section title: Colors.
+    pub const PDF_SECTION_COLORS: MessageKey = MessageKey::from_static("pdf.section.colors");
+    /// Collapsible section title: Design & blocks.
+    pub const PDF_SECTION_DESIGN: MessageKey = MessageKey::from_static("pdf.section.design");
+    /// Option label: paragraph line leading.
+    pub const PDF_OPTION_LEADING: MessageKey = MessageKey::from_static("pdf.option.leading");
+    /// Option label: justify paragraphs.
+    pub const PDF_OPTION_JUSTIFY: MessageKey = MessageKey::from_static("pdf.option.justify");
+    /// Option label: accent color.
+    pub const PDF_OPTION_ACCENT_COLOR: MessageKey =
+        MessageKey::from_static("pdf.option.accent_color");
+    /// Option label: body text color.
+    pub const PDF_OPTION_TEXT_COLOR: MessageKey = MessageKey::from_static("pdf.option.text_color");
+    /// Option label: heading visual preset.
+    pub const PDF_OPTION_HEADING_STYLE: MessageKey =
+        MessageKey::from_static("pdf.option.heading_style");
+    /// Option label: callout/box visual preset.
+    pub const PDF_OPTION_CALLOUT_STYLE: MessageKey =
+        MessageKey::from_static("pdf.option.callout_style");
+    /// Option label: running header.
+    pub const PDF_OPTION_HEADER: MessageKey = MessageKey::from_static("pdf.option.header");
+    /// Color popover section: Swatches.
+    pub const PDF_COLOR_SWATCHES: MessageKey = MessageKey::from_static("pdf.color.swatches");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -650,6 +678,18 @@ pub fn english() -> InMemoryCatalog {
             "Typst compiles .typ source files. Markdown (.md) is for repository reading and live preview.",
         )
         .with_message(keys::PDF_ACTION_CREATE_MAIN_TYP, "Create main.typ")
+        .with_message(keys::PDF_SECTION_PAGE, "Page")
+        .with_message(keys::PDF_SECTION_TYPOGRAPHY, "Typography")
+        .with_message(keys::PDF_SECTION_COLORS, "Colors")
+        .with_message(keys::PDF_SECTION_DESIGN, "Design & Blocks")
+        .with_message(keys::PDF_OPTION_LEADING, "Line spacing")
+        .with_message(keys::PDF_OPTION_JUSTIFY, "Justify text")
+        .with_message(keys::PDF_OPTION_ACCENT_COLOR, "Accent")
+        .with_message(keys::PDF_OPTION_TEXT_COLOR, "Body text")
+        .with_message(keys::PDF_OPTION_HEADING_STYLE, "Headings")
+        .with_message(keys::PDF_OPTION_CALLOUT_STYLE, "Callout boxes")
+        .with_message(keys::PDF_OPTION_HEADER, "Running header")
+        .with_message(keys::PDF_COLOR_SWATCHES, "Swatches")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -965,4 +1005,16 @@ pub fn spanish() -> InMemoryCatalog {
             "Typst compila archivos .typ. Los archivos Markdown (.md) son para lectura y vista previa en vivo.",
         )
         .with_message(keys::PDF_ACTION_CREATE_MAIN_TYP, "Crear main.typ")
+        .with_message(keys::PDF_SECTION_PAGE, "Página")
+        .with_message(keys::PDF_SECTION_TYPOGRAPHY, "Tipografía")
+        .with_message(keys::PDF_SECTION_COLORS, "Colores")
+        .with_message(keys::PDF_SECTION_DESIGN, "Diseño y bloques")
+        .with_message(keys::PDF_OPTION_LEADING, "Interlineado")
+        .with_message(keys::PDF_OPTION_JUSTIFY, "Texto justificado")
+        .with_message(keys::PDF_OPTION_ACCENT_COLOR, "Acento")
+        .with_message(keys::PDF_OPTION_TEXT_COLOR, "Texto base")
+        .with_message(keys::PDF_OPTION_HEADING_STYLE, "Títulos")
+        .with_message(keys::PDF_OPTION_CALLOUT_STYLE, "Cuadros")
+        .with_message(keys::PDF_OPTION_HEADER, "Encabezado")
+        .with_message(keys::PDF_COLOR_SWATCHES, "Paleta")
 }
