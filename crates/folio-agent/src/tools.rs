@@ -33,6 +33,15 @@ impl CheckpointSnapshot {
         self.entries.len()
     }
 
+    /// Returns the original file contents before this turn's edits, if recorded.
+    #[must_use]
+    pub fn original_content(&self, rel: &Path) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(p, _)| p == rel)
+            .and_then(|(_, orig)| orig.as_deref())
+    }
+
     fn record_before_edit(&mut self, workspace_root: &Path, rel: &Path) {
         let key = rel.to_path_buf();
         if !self.seen.insert(key.clone()) {
@@ -72,6 +81,45 @@ pub fn restore_checkpoint(
         restored += 1;
     }
     Ok(restored)
+}
+
+/// Execution permission mode for the native Folio agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AgentMode {
+    /// Autonomous mode with full workspace read/write/compile/command tools.
+    #[default]
+    Write,
+    /// Read-only Q&A mode (`list_files`, `read_file`, `search_text`, `compile_typst`).
+    Ask,
+}
+
+impl AgentMode {
+    /// Short display label for the UI mode pill.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Write => "Write",
+            Self::Ask => "Ask",
+        }
+    }
+}
+
+/// JSON tool definitions filtered by [`AgentMode`].
+#[must_use]
+pub fn tool_definitions_for_mode(mode: AgentMode) -> Vec<Value> {
+    let all = tool_definitions();
+    match mode {
+        AgentMode::Write => all,
+        AgentMode::Ask => all
+            .into_iter()
+            .filter(|def| {
+                matches!(
+                    def.get("name").and_then(Value::as_str),
+                    Some("list_files" | "read_file" | "search_text" | "compile_typst")
+                )
+            })
+            .collect(),
+    }
 }
 
 /// JSON tool definitions shared across LLM providers.

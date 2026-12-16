@@ -291,6 +291,8 @@ pub struct AgentConfig {
     pub openai_api_key: Option<String>,
     /// Anthropic Claude API key (overrides `api_key` when provider is `anthropic`).
     pub anthropic_api_key: Option<String>,
+    /// `OpenRouter` API key (overrides `api_key` when provider is `open_router`).
+    pub openrouter_api_key: Option<String>,
     /// Optional OpenAI-compatible base URL.
     pub base_url: Option<String>,
     /// Custom external CLI/ACP agents configured by the user.
@@ -306,6 +308,7 @@ impl Default for AgentConfig {
             gemini_api_key: None,
             openai_api_key: None,
             anthropic_api_key: None,
+            openrouter_api_key: None,
             base_url: None,
             external_agents: Vec::new(),
         }

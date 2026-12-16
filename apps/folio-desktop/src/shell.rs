@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use folio_agent::migration::inspect_workspace_structure;
-use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig};
+use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
 use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
 use folio_agent::skills::{discover_skills, scaffold_migration_skill};
 use folio_agent::threads::{PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs};
-use folio_agent::tools::restore_checkpoint;
+use folio_agent::tools::{AgentMode, restore_checkpoint};
 use folio_analyzer::default_analyzer;
 use folio_config::{
     AutoSaveMode, DiffModePreference, FolioConfig, LocalePreference, PdfProjectConfig,
@@ -203,6 +203,9 @@ pub struct FolioShell {
     _agent_openai_key_sub: Subscription,
     agent_anthropic_key_input: Entity<InputState>,
     _agent_anthropic_key_sub: Subscription,
+    agent_openrouter_key_input: Entity<InputState>,
+    _agent_openrouter_key_sub: Subscription,
+    agent_connection_status: Option<String>,
     agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
     agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
     agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -404,6 +407,23 @@ impl FolioShell {
                 }
             },
         );
+        let init_openrouter_key = config.agent.openrouter_api_key.clone().unwrap_or_default();
+        let agent_openrouter_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("OPENROUTER_API_KEY")
+                .masked(true)
+                .default_value(init_openrouter_key)
+        });
+        let agent_openrouter_key_sub = cx.subscribe(
+            &agent_openrouter_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.openrouter_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -505,6 +525,9 @@ impl FolioShell {
             _agent_openai_key_sub: agent_openai_key_sub,
             agent_anthropic_key_input,
             _agent_anthropic_key_sub: agent_anthropic_key_sub,
+            agent_openrouter_key_input,
+            _agent_openrouter_key_sub: agent_openrouter_key_sub,
+            agent_connection_status: None,
             agent_event_rx: None,
             agent_perm_tx: None,
             agent_cancel: None,
@@ -3375,12 +3398,19 @@ impl FolioShell {
             return;
         }
 
+        let extra_context = self.build_agent_extra_context(cx);
+        self.agent_panel.attach_diagnostics = false;
+        self.agent_panel.attach_selection = false;
+        self.agent_panel.model_picker_open = false;
+
         let req = AgentTurnRequest {
             workspace_root: ws.root().to_path_buf(),
             provider: self.resolve_agent_provider_config(),
+            mode: self.agent_panel.mode,
             prior_messages,
             prompt,
             attached_files,
+            extra_context,
             active_skill,
             available_skills: self.agent_panel.skills.clone(),
         };
@@ -3411,6 +3441,7 @@ impl FolioShell {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines)]
     fn poll_agent_events(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(rx) = &self.agent_event_rx else {
             return false;
@@ -3423,11 +3454,21 @@ impl FolioShell {
         let mut finished = false;
         for ev in events {
             match ev {
-                AgentEvent::AssistantText(text) => {
-                    self.agent_panel
-                        .current_thread_mut()
-                        .entries
-                        .push(AgentChatEntry::Assistant(text));
+                AgentEvent::AssistantDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::Assistant(existing)) = entries.last_mut() {
+                        existing.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::Assistant(delta));
+                    }
+                }
+                AgentEvent::TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.input_tokens = thread.input_tokens.saturating_add(input_tokens);
+                    thread.output_tokens = thread.output_tokens.saturating_add(output_tokens);
                 }
                 AgentEvent::ToolStarted { id, name, summary } => {
                     self.agent_panel
@@ -3439,9 +3480,16 @@ impl FolioShell {
                             summary,
                             ok: None,
                             output: String::new(),
+                            diff: None,
                         });
                 }
-                AgentEvent::ToolFinished { id, ok, output, .. } => {
+                AgentEvent::ToolFinished {
+                    id,
+                    ok,
+                    output,
+                    file_diff,
+                    ..
+                } => {
                     self.agent_panel.pending_permission = None;
                     for entry in self
                         .agent_panel
@@ -3454,12 +3502,14 @@ impl FolioShell {
                             id: cid,
                             ok: cok,
                             output: cout,
+                            diff: cdiff,
                             ..
                         } = entry
                             && cid == &id
                         {
                             *cok = Some(ok);
                             *cout = output;
+                            *cdiff = file_diff;
                             break;
                         }
                     }
@@ -3626,6 +3676,12 @@ impl FolioShell {
             .as_ref()
             .map(folio_workspace::Workspace::root);
 
+        let active_provider = AgentProviderKind::from_id(&self.config.agent.provider);
+        let active_model = if self.config.agent.model.trim().is_empty() {
+            active_provider.default_model().to_owned()
+        } else {
+            self.config.agent.model.clone()
+        };
         let callbacks = Self::build_agent_panel_callbacks(cx);
 
         render_agent_panel(
@@ -3634,12 +3690,15 @@ impl FolioShell {
             &self.agent_prompt_input,
             &workspace_files,
             active_ws,
+            active_provider,
+            &active_model,
             pty_terminal,
             callbacks,
             cx,
         )
     }
 
+    #[expect(clippy::too_many_lines)]
     fn build_agent_panel_callbacks(cx: &mut Context<Self>) -> AgentPanelCallbacks {
         let entity = cx.entity();
         let ent_sel = entity.clone();
@@ -3647,7 +3706,9 @@ impl FolioShell {
         let ent_perm = entity.clone();
         let ent_skill = entity.clone();
         let ent_attach = entity.clone();
-        let ent_remove = entity;
+        let ent_remove = entity.clone();
+        let ent_pick_model = entity.clone();
+        let ent_diff = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -3733,15 +3794,190 @@ impl FolioShell {
                     }
                 });
             }),
+            toggle_mode: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.mode = match this.agent_panel.mode {
+                    AgentMode::Write => AgentMode::Ask,
+                    AgentMode::Ask => AgentMode::Write,
+                };
+                cx.notify();
+            })),
+            toggle_model_picker: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.model_picker_open = !this.agent_panel.model_picker_open;
+                if this.agent_panel.model_picker_open
+                    && matches!(
+                        AgentProviderKind::from_id(&this.config.agent.provider),
+                        AgentProviderKind::Ollama
+                    )
+                {
+                    this.refresh_agent_discovered_models(cx);
+                }
+                cx.notify();
+            })),
+            select_provider_model: Box::new(move |provider, model, _, app| {
+                ent_pick_model.update(app, |this, cx| {
+                    provider.id().clone_into(&mut this.config.agent.provider);
+                    this.config.agent.model = model;
+                    this.agent_panel.model_picker_open = false;
+                    this.agent_panel.discovered_models.clear();
+                    this.persist_config();
+                    cx.notify();
+                });
+            }),
+            toggle_diagnostics_ctx: Box::new(cx.listener(|this, _, window, cx| {
+                this.agent_panel.attach_diagnostics = !this.agent_panel.attach_diagnostics;
+                this.agent_panel.mention_query = None;
+                let current = this.agent_prompt_input.read(cx).value().to_string();
+                if let Some(at_pos) = current.rfind('@') {
+                    let trimmed = current[..at_pos].to_owned();
+                    this.agent_prompt_input.update(cx, |state, cx| {
+                        state.set_value(&trimmed, window, cx);
+                    });
+                }
+                cx.notify();
+            })),
+            toggle_selection_ctx: Box::new(cx.listener(|this, _, window, cx| {
+                this.agent_panel.attach_selection = !this.agent_panel.attach_selection;
+                this.agent_panel.mention_query = None;
+                let current = this.agent_prompt_input.read(cx).value().to_string();
+                if let Some(at_pos) = current.rfind('@') {
+                    let trimmed = current[..at_pos].to_owned();
+                    this.agent_prompt_input.update(cx, |state, cx| {
+                        state.set_value(&trimmed, window, cx);
+                    });
+                }
+                cx.notify();
+            })),
+            open_tool_diff: Box::new(move |rel, before, after, _, app| {
+                ent_diff.update(app, |this, cx| {
+                    this.open_agent_tool_diff(&rel, &before, &after, cx);
+                });
+            }),
+            compact_thread: Box::new(cx.listener(|this, _, _, cx| {
+                this.compact_active_agent_thread(cx);
+            })),
         }
     }
 
+    fn build_agent_extra_context(&self, cx: &Context<Self>) -> Option<String> {
+        let mut sections = Vec::new();
+        if self.agent_panel.attach_diagnostics {
+            if self.diagnostics.is_empty() {
+                sections.push("### Attached @diagnostics\nNo compiler diagnostics.".to_owned());
+            } else {
+                use std::fmt::Write as _;
+                let mut text = String::from("### Attached @diagnostics\n");
+                for d in self.diagnostics.iter().take(20) {
+                    let msg = self.t(d.message());
+                    let _ = writeln!(text, "- {:?} ({:?}): {}", d.source(), d.severity(), msg);
+                }
+                sections.push(text);
+            }
+        }
+        if self.agent_panel.attach_selection
+            && let Some(editor) = self.focused_editor()
+        {
+            let content = editor.read(cx).value().to_string();
+            let excerpt: String = content.chars().take(2500).collect();
+            let label = self
+                .active_doc()
+                .map_or_else(|| "active editor".to_owned(), |d| d.as_str().to_owned());
+            sections.push(format!(
+                "### Attached @selection ({label})\n```\n{excerpt}\n```"
+            ));
+        }
+        if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
+        }
+    }
+
+    fn open_agent_tool_diff(
+        &mut self,
+        rel: &Path,
+        before: &str,
+        after: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let patch = build_simple_unified_diff(rel, before, after);
+        let files = DiffFile::parse(&patch).unwrap_or_default();
+        self.diff_state.update(cx, |state, cx| {
+            state.set_files(files, cx);
+        });
+        self.selected_commit = None;
+        self.settings_open = false;
+        self.active_diff = Some(ActiveDiff {
+            path: rel.to_path_buf(),
+            staged: false,
+            label: format!("Agent edit: {}", rel.display()).into(),
+        });
+        cx.notify();
+    }
+
+    fn compact_active_agent_thread(&mut self, cx: &mut Context<Self>) {
+        use std::fmt::Write as _;
+        let thread = self.agent_panel.current_thread_mut();
+        if thread.entries.len() <= 2 {
+            return;
+        }
+        let mut summary = String::from("Compacted thread summary:\n");
+        for entry in &thread.entries {
+            match entry {
+                AgentChatEntry::User { text, .. } => {
+                    let short: String = text.chars().take(120).collect();
+                    let _ = writeln!(summary, "- User: {short}");
+                }
+                AgentChatEntry::Assistant(text) => {
+                    let short: String = text.chars().take(160).collect();
+                    let _ = writeln!(summary, "- Assistant: {short}");
+                }
+                AgentChatEntry::ToolCall {
+                    name, summary: s, ..
+                } => {
+                    let _ = writeln!(summary, "- Tool {name}: {s}");
+                }
+                AgentChatEntry::Error(_) => {}
+            }
+        }
+        thread.entries = vec![AgentChatEntry::Assistant(summary)];
+        thread.input_tokens = 0;
+        thread.output_tokens = 0;
+        cx.notify();
+    }
+
+    fn refresh_agent_discovered_models(&mut self, cx: &mut Context<Self>) {
+        let cfg = self.resolve_agent_provider_config();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(discover_provider_models(&cfg));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(res) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    match res {
+                        Ok(models) => {
+                            let count = models.len();
+                            shell.agent_panel.discovered_models = models;
+                            shell.agent_connection_status =
+                                Some(format!("Connected ({count} models)"));
+                        }
+                        Err(err) => {
+                            shell.agent_connection_status = Some(format!("Error: {err}"));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn resolve_agent_provider_config(&self) -> ProviderRequestConfig {
-        let kind = match self.config.agent.provider.as_str() {
-            "openai" => AgentProviderKind::OpenAi,
-            "anthropic" => AgentProviderKind::Anthropic,
-            _ => AgentProviderKind::Gemini,
-        };
+        let kind = AgentProviderKind::from_id(&self.config.agent.provider);
         let explicit_key = match kind {
             AgentProviderKind::Gemini => self
                 .config
@@ -3761,6 +3997,13 @@ impl FolioShell {
                 .anthropic_api_key
                 .clone()
                 .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::OpenRouter => self
+                .config
+                .agent
+                .openrouter_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::Ollama => None,
         };
         ProviderRequestConfig {
             kind,
@@ -6054,6 +6297,18 @@ impl FolioShell {
                                             .default_model()
                                             .clone_into(&mut this.config.agent.model);
                                     }
+                                    "anthropic" => {
+                                        "open_router".clone_into(&mut this.config.agent.provider);
+                                        AgentProviderKind::OpenRouter
+                                            .default_model()
+                                            .clone_into(&mut this.config.agent.model);
+                                    }
+                                    "open_router" => {
+                                        "ollama".clone_into(&mut this.config.agent.provider);
+                                        AgentProviderKind::Ollama
+                                            .default_model()
+                                            .clone_into(&mut this.config.agent.model);
+                                    }
                                     _ => {
                                         "gemini".clone_into(&mut this.config.agent.provider);
                                         AgentProviderKind::Gemini
@@ -6061,6 +6316,7 @@ impl FolioShell {
                                             .clone_into(&mut this.config.agent.model);
                                     }
                                 }
+                                this.agent_connection_status = None;
                                 this.persist_config();
                                 cx.notify();
                             })),
@@ -6073,22 +6329,46 @@ impl FolioShell {
                             .small()
                             .label(model_label)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.agent.model = match (
-                                    this.config.agent.provider.as_str(),
-                                    this.config.agent.model.as_str(),
-                                ) {
-                                    ("openai", "gpt-4o-mini") => "gpt-4o".to_owned(),
-                                    ("openai", _) => "gpt-4o-mini".to_owned(),
-                                    ("anthropic", "claude-sonnet-4-20250514") => {
-                                        "claude-3-5-haiku-latest".to_owned()
-                                    }
-                                    ("anthropic", _) => "claude-sonnet-4-20250514".to_owned(),
-                                    (_, "gemini-2.5-flash") => "gemini-2.5-pro".to_owned(),
-                                    _ => "gemini-2.5-flash".to_owned(),
-                                };
+                                let kind = AgentProviderKind::from_id(&this.config.agent.provider);
+                                let presets = kind.preset_models();
+                                let cur = this.config.agent.model.as_str();
+                                let next_idx = presets
+                                    .iter()
+                                    .position(|m| *m == cur)
+                                    .map_or(0, |i| (i + 1) % presets.len());
+                                presets[next_idx].clone_into(&mut this.config.agent.model);
                                 this.persist_config();
                                 cx.notify();
                             })),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        "Connection".into(),
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .children(self.agent_connection_status.as_ref().map(|status| {
+                                div()
+                                    .text_xs()
+                                    .text_color(if status.starts_with("Error") {
+                                        cx.theme().danger
+                                    } else {
+                                        cx.theme().success
+                                    })
+                                    .child(status.clone())
+                            }))
+                            .child(
+                                Button::new("settings-agent-test-conn")
+                                    .outline()
+                                    .small()
+                                    .label("Test & Discover")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.agent_connection_status = Some("Checking…".to_owned());
+                                        this.refresh_agent_discovered_models(cx);
+                                        cx.notify();
+                                    })),
+                            ),
                         cx,
                     ))
                     .child(render_action_row(
@@ -6113,6 +6393,15 @@ impl FolioShell {
                         "Anthropic API Key".into(),
                         div().w(px(260.0)).child(
                             Input::new(&self.agent_anthropic_key_input)
+                                .small()
+                                .mask_toggle(),
+                        ),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        "OpenRouter API Key".into(),
+                        div().w(px(260.0)).child(
+                            Input::new(&self.agent_openrouter_key_input)
                                 .small()
                                 .mask_toggle(),
                         ),
@@ -7604,4 +7893,24 @@ fn extract_at_mention_query(input: &str) -> Option<String> {
         return None;
     }
     Some(query.to_owned())
+}
+
+fn build_simple_unified_diff(rel: &Path, before: &str, after: &str) -> String {
+    use std::fmt::Write as _;
+
+    let before_lines: Vec<&str> = before.lines().collect();
+    let after_lines: Vec<&str> = after.lines().collect();
+    let path_str = rel.to_string_lossy();
+    let mut patch = format!(
+        "diff --git a/{path_str} b/{path_str}\n--- a/{path_str}\n+++ b/{path_str}\n@@ -1,{} +1,{} @@\n",
+        before_lines.len().max(1),
+        after_lines.len().max(1)
+    );
+    for line in before_lines {
+        let _ = writeln!(patch, "-{line}");
+    }
+    for line in after_lines {
+        let _ = writeln!(patch, "+{line}");
+    }
+    patch
 }

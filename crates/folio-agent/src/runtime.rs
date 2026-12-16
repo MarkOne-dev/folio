@@ -7,15 +7,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
-use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step};
+use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
 use crate::skills::{AgentSkill, load_workspace_instructions};
-use crate::tools::{CheckpointSnapshot, execute_tool};
+use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
 
 /// Events emitted by a running agent turn to the UI thread.
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
-    /// Assistant prose text emitted in this step.
-    AssistantText(String),
+    /// Incremental streamed text chunk from the assistant.
+    AssistantDelta(String),
+    /// Token usage reported for the completed provider step.
+    TokenUsage {
+        /// Prompt/input tokens.
+        input_tokens: u64,
+        /// Completion/output tokens.
+        output_tokens: u64,
+    },
     /// A tool call started executing.
     ToolStarted {
         /// Unique call identifier.
@@ -35,6 +42,8 @@ pub enum AgentEvent {
         ok: bool,
         /// Truncated output or error summary.
         output: String,
+        /// Optional `(relative_path, before, after)` diff for `write_file`/`edit_file`.
+        file_diff: Option<(PathBuf, String, String)>,
     },
     /// Waiting for user approval before executing a shell command.
     PermissionRequired {
@@ -58,12 +67,16 @@ pub struct AgentTurnRequest {
     pub workspace_root: PathBuf,
     /// Provider configuration.
     pub provider: ProviderRequestConfig,
+    /// Permission mode (`Write` vs read-only `Ask`).
+    pub mode: AgentMode,
     /// Prior conversation turns (user + assistant).
     pub prior_messages: Vec<(bool, String)>,
     /// Current user prompt.
     pub prompt: String,
     /// Workspace-relative files attached via `@file` mentions.
     pub attached_files: Vec<PathBuf>,
+    /// Optional extra context (e.g. `@diagnostics` or `@selection`).
+    pub extra_context: Option<String>,
     /// Optional active skill explicitly selected for this turn.
     pub active_skill: Option<AgentSkill>,
     /// All discovered skills (used for metadata discovery).
@@ -104,7 +117,15 @@ pub fn run_agent_turn(
             return;
         }
 
-        let response = match request_provider_step(&req.provider, &system_prompt, &history) {
+        let response = match request_provider_step_streaming(
+            &req.provider,
+            req.mode,
+            &system_prompt,
+            &history,
+            &mut |delta| {
+                let _ = event_tx.send(AgentEvent::AssistantDelta(delta.to_owned()));
+            },
+        ) {
             Ok(resp) => resp,
             Err(err) => {
                 let _ = event_tx.send(AgentEvent::Error(err.to_string()));
@@ -112,8 +133,11 @@ pub fn run_agent_turn(
             }
         };
 
-        if !response.text.trim().is_empty() {
-            let _ = event_tx.send(AgentEvent::AssistantText(response.text.clone()));
+        if response.input_tokens > 0 || response.output_tokens > 0 {
+            let _ = event_tx.send(AgentEvent::TokenUsage {
+                input_tokens: response.input_tokens,
+                output_tokens: response.output_tokens,
+            });
         }
 
         if response.tool_calls.is_empty() {
@@ -177,6 +201,7 @@ fn execute_turn_tool(
                 name: call.name.clone(),
                 ok: false,
                 output: msg.clone(),
+                file_diff: None,
             });
             return AgentTurnMessage::ToolResult {
                 id: call.id,
@@ -187,6 +212,15 @@ fn execute_turn_tool(
     }
 
     let prev_count = checkpoint.file_count();
+    let edit_rel = matches!(call.name.as_str(), "write_file" | "edit_file")
+        .then(|| call.args.get("path").and_then(serde_json::Value::as_str))
+        .flatten()
+        .map(PathBuf::from);
+    let before_text = edit_rel
+        .as_ref()
+        .and_then(|rel| fs::read_to_string(workspace_root.join(rel)).ok())
+        .unwrap_or_default();
+
     let result = execute_tool(workspace_root, &call.name, &call.args, checkpoint);
     if checkpoint.file_count() > prev_count {
         let _ = event_tx.send(AgentEvent::CheckpointUpdated(checkpoint.clone()));
@@ -195,11 +229,20 @@ fn execute_turn_tool(
         Ok(out) => (true, out),
         Err(err) => (false, err),
     };
+    let file_diff = if ok
+        && let Some(rel) = edit_rel
+        && let Ok(after_text) = fs::read_to_string(workspace_root.join(&rel))
+    {
+        Some((rel, before_text, after_text))
+    } else {
+        None
+    };
     let _ = event_tx.send(AgentEvent::ToolFinished {
         id: call.id.clone(),
         name: call.name.clone(),
         ok,
         output: truncate_preview(&output, 500),
+        file_diff,
     });
     AgentTurnMessage::ToolResult {
         id: call.id,
@@ -214,6 +257,13 @@ fn build_system_prompt(req: &AgentTurnRequest) -> String {
          Use the provided workspace tools to inspect files, make targeted edits, and verify Typst compilation with `compile_typst`.\n\
          Be concise, preserve existing prose, and only state verified file paths and tool outputs.\n",
     );
+
+    if req.mode == AgentMode::Ask {
+        prompt.push_str(
+            "\n## Mode: Ask (Read-Only)\n\
+             You are in read-only Ask mode: inspect files, explain, and propose plans without modifying files or running shell commands.\n",
+        );
+    }
 
     if let Some(instructions) = load_workspace_instructions(&req.workspace_root) {
         prompt.push_str("\n## Workspace Instructions (AGENTS.md)\n");
@@ -234,9 +284,6 @@ fn build_system_prompt(req: &AgentTurnRequest) -> String {
 }
 
 fn build_user_payload(req: &AgentTurnRequest) -> String {
-    if req.attached_files.is_empty() {
-        return req.prompt.clone();
-    }
     let mut out = String::new();
     for rel in &req.attached_files {
         if let Ok(content) = fs::read_to_string(req.workspace_root.join(rel)) {
@@ -247,6 +294,14 @@ fn build_user_payload(req: &AgentTurnRequest) -> String {
                 truncate_preview(&content, 4000)
             );
         }
+    }
+    if let Some(extra) = req
+        .extra_context
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        out.push_str(extra);
+        out.push_str("\n\n");
     }
     out.push_str(&req.prompt);
     out

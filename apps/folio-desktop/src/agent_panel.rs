@@ -4,11 +4,12 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
 use folio_agent::threads::{
     ExternalAgentSpec, ThreadKind, ThreadStore, format_relative_age, now_epoch_secs,
 };
-use folio_agent::tools::CheckpointSnapshot;
+use folio_agent::tools::{AgentMode, CheckpointSnapshot};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -45,6 +46,8 @@ pub enum AgentChatEntry {
         ok: Option<bool>,
         /// Output or error preview.
         output: String,
+        /// Optional `(relative_path, before, after)` diff for clickable diff review.
+        diff: Option<(PathBuf, String, String)>,
     },
     /// Error banner for failed requests or missing API keys.
     Error(String),
@@ -65,6 +68,10 @@ pub struct AgentThread {
     pub entries: Vec<AgentChatEntry>,
     /// Pre-turn file checkpoint for one-click restore.
     pub checkpoint: Option<CheckpointSnapshot>,
+    /// Cumulative prompt/input tokens used in this thread.
+    pub input_tokens: u64,
+    /// Cumulative completion/output tokens used in this thread.
+    pub output_tokens: u64,
 }
 
 impl AgentThread {
@@ -84,6 +91,8 @@ impl AgentThread {
             kind,
             entries: Vec::new(),
             checkpoint: None,
+            input_tokens: 0,
+            output_tokens: 0,
         }
     }
 }
@@ -116,6 +125,16 @@ pub struct AgentPanelState {
     pub mention_query: Option<String>,
     /// Pending shell command permission `(call_id, command)`.
     pub pending_permission: Option<(String, String)>,
+    /// Active permission mode (`Write` vs read-only `Ask`).
+    pub mode: AgentMode,
+    /// Whether the inline provider/model picker popover is open.
+    pub model_picker_open: bool,
+    /// Models discovered from the active provider (e.g. Ollama local tags).
+    pub discovered_models: Vec<String>,
+    /// Whether `@diagnostics` is attached to the next prompt.
+    pub attach_diagnostics: bool,
+    /// Whether `@selection` is attached to the next prompt.
+    pub attach_selection: bool,
     /// `true` while a background turn is executing.
     pub running: bool,
 }
@@ -135,6 +154,11 @@ impl Default for AgentPanelState {
             attached_files: Vec::new(),
             mention_query: None,
             pending_permission: None,
+            mode: AgentMode::Write,
+            model_picker_open: false,
+            discovered_models: Vec::new(),
+            attach_diagnostics: false,
+            attach_selection: false,
             running: false,
         }
     }
@@ -174,6 +198,11 @@ pub struct AgentPanelLabels {
 pub type AgentClickCb = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// Typed index/path callback for Agent Panel actions.
 pub type AgentArgCb<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
+/// Typed provider+model selection callback.
+pub type AgentModelSelectCb =
+    Box<dyn Fn(AgentProviderKind, String, &mut Window, &mut App) + 'static>;
+/// Typed diff-open callback for tool call cards.
+pub type AgentDiffCb = Box<dyn Fn(PathBuf, String, String, &mut Window, &mut App) + 'static>;
 
 /// Callbacks wired from `FolioShell` into [`render_agent_panel`].
 pub struct AgentPanelCallbacks {
@@ -201,6 +230,20 @@ pub struct AgentPanelCallbacks {
     pub attach_file: AgentArgCb<PathBuf>,
     /// Remove an attached file chip by index.
     pub remove_attached_file: AgentArgCb<usize>,
+    /// Toggle between `Write` and read-only `Ask` modes.
+    pub toggle_mode: AgentClickCb,
+    /// Toggle the inline provider/model picker popover.
+    pub toggle_model_picker: AgentClickCb,
+    /// Switch active provider and model `(provider, model)`.
+    pub select_provider_model: AgentModelSelectCb,
+    /// Toggle `@diagnostics` context attachment.
+    pub toggle_diagnostics_ctx: AgentClickCb,
+    /// Toggle `@selection` context attachment.
+    pub toggle_selection_ctx: AgentClickCb,
+    /// Open a diff review pane for a `write_file` / `edit_file` tool card.
+    pub open_tool_diff: AgentDiffCb,
+    /// Compact long conversation history into a summary.
+    pub compact_thread: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -211,6 +254,8 @@ pub fn render_agent_panel<V: 'static>(
     prompt_input: &Entity<InputState>,
     workspace_files: &[PathBuf],
     active_workspace: Option<&std::path::Path>,
+    active_provider: AgentProviderKind,
+    active_model: &str,
     pty_terminal: Option<AnyElement>,
     callbacks: AgentPanelCallbacks,
     cx: &Context<V>,
@@ -223,6 +268,10 @@ pub fn render_agent_panel<V: 'static>(
     let toggle_skill_rc = Rc::new(callbacks.toggle_skill);
     let attach_file_rc = Rc::new(callbacks.attach_file);
     let remove_file_rc = Rc::new(callbacks.remove_attached_file);
+    let select_model_rc = Rc::new(callbacks.select_provider_model);
+    let toggle_diag_rc = Rc::new(callbacks.toggle_diagnostics_ctx);
+    let toggle_sel_rc = Rc::new(callbacks.toggle_selection_ctx);
+    let open_diff_rc = Rc::new(callbacks.open_tool_diff);
 
     let header = div()
         .w_full()
@@ -312,7 +361,7 @@ pub fn render_agent_panel<V: 'static>(
             ));
         } else {
             for (idx, entry) in thread.entries.iter().enumerate() {
-                feed = feed.child(render_chat_entry(idx, entry, cx));
+                feed = feed.child(render_chat_entry(idx, entry, &open_diff_rc, cx));
             }
         }
     }
@@ -396,10 +445,26 @@ pub fn render_agent_panel<V: 'static>(
                 )
         });
 
-    let mention_popover = state
-        .mention_query
-        .as_ref()
-        .map(|query| render_mention_popover(query, workspace_files, &attach_file_rc, cx));
+    let mention_popover = state.mention_query.as_ref().map(|query| {
+        render_mention_popover(
+            query,
+            workspace_files,
+            &attach_file_rc,
+            &toggle_diag_rc,
+            &toggle_sel_rc,
+            cx,
+        )
+    });
+
+    let model_picker_popover = state.model_picker_open.then(|| {
+        render_model_picker_popover(
+            active_provider,
+            active_model,
+            &state.discovered_models,
+            &select_model_rc,
+            cx,
+        )
+    });
 
     let mut chips_row = div().w_full().h_flex().flex_wrap().gap_1();
     if let Some(skill_name) = &state.active_skill {
@@ -424,6 +489,48 @@ pub fn render_agent_panel<V: 'static>(
                 .child(Icon::new(LucideIcon::Sparkles).xsmall())
                 .child(skill_name.clone())
                 .child("×"),
+        );
+    }
+    if state.attach_diagnostics {
+        let cb = Rc::clone(&toggle_diag_rc);
+        chips_row = chips_row.child(
+            div()
+                .id("agent-attach-diagnostics")
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().warning)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .on_click(move |ev, win, app| cb(ev, win, app))
+                .child("@diagnostics ×"),
+        );
+    }
+    if state.attach_selection {
+        let cb = Rc::clone(&toggle_sel_rc);
+        chips_row = chips_row.child(
+            div()
+                .id("agent-attach-selection")
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().primary)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .on_click(move |ev, win, app| cb(ev, win, app))
+                .child("@selection ×"),
         );
     }
     for (idx, path) in state.attached_files.iter().enumerate() {
@@ -452,9 +559,16 @@ pub fn render_agent_panel<V: 'static>(
         );
     }
 
-    let has_chips = state.active_skill.is_some() || !state.attached_files.is_empty();
+    let has_chips = state.active_skill.is_some()
+        || state.attach_diagnostics
+        || state.attach_selection
+        || !state.attached_files.is_empty();
     let migration_skill_name = "folio-project-migration".to_owned();
     let skill_btn_cb = Rc::clone(&toggle_skill_rc);
+
+    let context_meter = active_thread
+        .filter(|t| t.input_tokens > 0 || t.output_tokens > 0)
+        .map(|t| render_context_meter(t, active_provider, callbacks.compact_thread, cx));
 
     let prompt_box = div()
         .w_full()
@@ -466,6 +580,7 @@ pub fn render_agent_panel<V: 'static>(
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
         .children(mention_popover)
+        .children(model_picker_popover)
         .children(has_chips.then_some(chips_row))
         .child(Input::new(prompt_input))
         .child(
@@ -474,27 +589,36 @@ pub fn render_agent_panel<V: 'static>(
                 .h_flex()
                 .items_center()
                 .justify_between()
-                .gap_2()
+                .gap_1p5()
                 .child(
                     div()
                         .h_flex()
                         .items_center()
                         .gap_1()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            Button::new("agent-mode-toggle")
+                                .outline()
+                                .xsmall()
+                                .label(state.mode.label())
+                                .on_click(callbacks.toggle_mode),
+                        )
+                        .child(
+                            Button::new("agent-model-picker-btn")
+                                .ghost()
+                                .xsmall()
+                                .label(format!("{} ▾", labels.model_badge))
+                                .on_click(callbacks.toggle_model_picker),
+                        )
                         .child(
                             Button::new("agent-toggle-migration-skill")
                                 .ghost()
                                 .xsmall()
                                 .icon(LucideIcon::Sparkles)
-                                .label("Skill")
                                 .on_click(move |_, win, app| {
                                     skill_btn_cb(migration_skill_name.clone(), win, app);
                                 }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(labels.model_badge.clone()),
                         ),
                 )
                 .child(
@@ -526,6 +650,7 @@ pub fn render_agent_panel<V: 'static>(
     } else {
         root = root
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(feed))
+            .children(context_meter)
             .children(checkpoint_bar)
             .child(prompt_box);
     }
@@ -852,9 +977,11 @@ fn render_empty_agent_state<V: 'static>(
         .child(skill_list)
 }
 
+#[expect(clippy::too_many_lines)]
 fn render_chat_entry<V: 'static>(
     idx: usize,
     entry: &AgentChatEntry,
+    on_open_diff: &Rc<AgentDiffCb>,
     cx: &Context<V>,
 ) -> gpui_kit::AnyElement {
     match entry {
@@ -896,6 +1023,7 @@ fn render_chat_entry<V: 'static>(
             summary,
             ok,
             output,
+            diff,
             ..
         } => {
             let (status_label, status_color) = match ok {
@@ -903,6 +1031,16 @@ fn render_chat_entry<V: 'static>(
                 Some(true) => ("Done", cx.theme().success),
                 Some(false) => ("Error", cx.theme().danger),
             };
+            let diff_btn = diff.clone().map(|(rel, before, after)| {
+                let cb = Rc::clone(on_open_diff);
+                Button::new(ElementId::Name(format!("agent-diff-{idx}").into()))
+                    .ghost()
+                    .xsmall()
+                    .label("Diff")
+                    .on_click(move |_, win, app| {
+                        cb(rel.clone(), before.clone(), after.clone(), win, app);
+                    })
+            });
             div()
                 .id(ElementId::Name(format!("agent-msg-{idx}").into()))
                 .w_full()
@@ -925,17 +1063,28 @@ fn render_chat_entry<V: 'static>(
                                 .h_flex()
                                 .items_center()
                                 .gap_1p5()
+                                .min_w_0()
+                                .flex_1()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(cx.theme().foreground)
                                 .child(Icon::new(LucideIcon::Wrench).xsmall())
-                                .child(if summary.is_empty() {
+                                .child(div().truncate().child(if summary.is_empty() {
                                     name.clone()
                                 } else {
                                     format!("{name} · {summary}")
-                                }),
+                                })),
                         )
-                        .child(div().text_xs().text_color(status_color).child(status_label)),
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .children(diff_btn)
+                                .child(
+                                    div().text_xs().text_color(status_color).child(status_label),
+                                ),
+                        ),
                 )
                 .children((!output.is_empty()).then(|| {
                     div()
@@ -963,6 +1112,8 @@ fn render_mention_popover<V: 'static>(
     query: &str,
     workspace_files: &[PathBuf],
     on_attach: &Rc<AgentArgCb<PathBuf>>,
+    on_toggle_diag: &Rc<AgentClickCb>,
+    on_toggle_sel: &Rc<AgentClickCb>,
     cx: &Context<V>,
 ) -> impl IntoElement {
     let needle = query.to_ascii_lowercase();
@@ -984,6 +1135,42 @@ fn render_mention_popover<V: 'static>(
         .border_color(cx.theme().border)
         .bg(cx.theme().popover)
         .shadow_md();
+
+    if needle.is_empty() || "diagnostics".contains(&needle) {
+        let cb = Rc::clone(on_toggle_diag);
+        box_el = box_el.child(
+            div()
+                .id("agent-mention-diag")
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().secondary))
+                .on_click(move |ev, win, app| cb(ev, win, app))
+                .child("@diagnostics — Typst compiler errors & warnings"),
+        );
+    }
+    if needle.is_empty() || "selection".contains(&needle) {
+        let cb = Rc::clone(on_toggle_sel);
+        box_el = box_el.child(
+            div()
+                .id("agent-mention-sel")
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().secondary))
+                .on_click(move |ev, win, app| cb(ev, win, app))
+                .child("@selection — Active editor selection / excerpt"),
+        );
+    }
+
     for (idx, path) in matches.into_iter().enumerate() {
         let owned = path.clone();
         let cb = Rc::clone(on_attach);
@@ -1003,4 +1190,158 @@ fn render_mention_popover<V: 'static>(
         );
     }
     box_el
+}
+
+fn render_context_meter<V: 'static>(
+    thread: &AgentThread,
+    provider: AgentProviderKind,
+    on_compact: AgentClickCb,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let total = thread.input_tokens + thread.output_tokens;
+    let limit = provider.context_window_tokens().max(1);
+    #[expect(clippy::cast_precision_loss)]
+    let pct = ((total as f32 / limit as f32) * 100.0).clamp(1.0, 100.0);
+
+    div()
+        .w_full()
+        .px_3()
+        .py_1()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .h(px(4.0))
+                        .rounded_full()
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px((pct / 100.0) * 64.0))
+                                .rounded_full()
+                                .bg(if pct > 80.0 {
+                                    cx.theme().warning
+                                } else {
+                                    cx.theme().primary
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "↑{} ↓{} ({:.0}%)",
+                            thread.input_tokens, thread.output_tokens, pct
+                        )),
+                ),
+        )
+        .child(
+            Button::new("agent-compact-thread")
+                .ghost()
+                .xsmall()
+                .label("Compact")
+                .on_click(on_compact),
+        )
+}
+
+fn render_model_picker_popover<V: 'static>(
+    active_provider: AgentProviderKind,
+    active_model: &str,
+    discovered_models: &[String],
+    on_select: &Rc<AgentModelSelectCb>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let mut pop = div()
+        .id("agent-model-picker-popover")
+        .w_full()
+        .max_h(px(260.0))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_1()
+        .p_2()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg();
+
+    for (p_idx, provider) in AgentProviderKind::ALL.iter().enumerate() {
+        let is_active_provider = *provider == active_provider;
+        pop = pop.child(
+            div()
+                .px_1p5()
+                .pt_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if is_active_provider {
+                    cx.theme().primary
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(provider.display_name()),
+        );
+
+        let models: Vec<String> = if is_active_provider && !discovered_models.is_empty() {
+            discovered_models.iter().take(6).cloned().collect()
+        } else {
+            provider
+                .preset_models()
+                .iter()
+                .map(|m| (*m).to_owned())
+                .collect()
+        };
+
+        for (m_idx, model_name) in models.into_iter().enumerate() {
+            let selected = is_active_provider
+                && (active_model == model_name
+                    || (active_model.trim().is_empty() && model_name == provider.default_model()));
+            let cb = Rc::clone(on_select);
+            let prov = *provider;
+            let m_owned = model_name.clone();
+            pop = pop.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("agent-pick-model-{p_idx}-{m_idx}").into(),
+                    ))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(if selected {
+                        cx.theme().secondary
+                    } else {
+                        cx.theme().popover
+                    })
+                    .text_xs()
+                    .text_color(cx.theme().popover_foreground)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .on_click(move |_, win, app| cb(prov, m_owned.clone(), win, app))
+                    .child(model_name)
+                    .children(selected.then(|| {
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .text_color(cx.theme().primary)
+                    })),
+            );
+        }
+    }
+
+    pop
 }
