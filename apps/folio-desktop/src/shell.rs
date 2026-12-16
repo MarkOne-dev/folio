@@ -17,8 +17,8 @@ use folio_agent::threads::{PersistedThread, ThreadKind, detect_external_agents, 
 use folio_agent::tools::{AgentMode, restore_checkpoint};
 use folio_analyzer::default_analyzer;
 use folio_config::{
-    AutoSaveMode, DiffModePreference, DockSide, FolioConfig, LocalePreference, McpServerConfig,
-    PdfProjectConfig, PreviewModePreference, ThemePreference,
+    AutoSaveMode, DiffModePreference, DockSide, ExternalAgentConfig, FolioConfig, LocalePreference,
+    McpServerConfig, PdfProjectConfig, PreviewModePreference, ThemePreference,
 };
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
@@ -227,6 +227,8 @@ pub struct FolioShell {
     _acp_filter_sub: Subscription,
     acp_mcp_name_input: Entity<InputState>,
     acp_mcp_target_input: Entity<InputState>,
+    custom_cli_name_input: Entity<InputState>,
+    custom_cli_cmd_input: Entity<InputState>,
     voice_recorder: Option<crate::audio::VoiceRecorderHandle>,
     voice_player: Option<crate::audio::VoicePlayerHandle>,
     acp_registry_filter: String,
@@ -519,6 +521,10 @@ impl FolioShell {
         let acp_mcp_target_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://... or command (e.g. npx ...)")
         });
+        let custom_cli_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. Goose)"));
+        let custom_cli_cmd_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Command (e.g. goose)"));
         let acp_filter_sub = cx.subscribe(
             &acp_registry_filter_input,
             |this, input, event: &InputEvent, cx| {
@@ -638,6 +644,8 @@ impl FolioShell {
             _acp_filter_sub: acp_filter_sub,
             acp_mcp_name_input,
             acp_mcp_target_input,
+            custom_cli_name_input,
+            custom_cli_cmd_input,
             voice_recorder: None,
             voice_player: None,
             acp_registry_filter: String::new(),
@@ -5779,6 +5787,129 @@ impl FolioShell {
                             ),
                     ),
             )
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child({
+                let mut cli_rows = div().w_full().v_flex().gap_1();
+                for (idx, ext) in self.config.agent.external_agents.iter().enumerate() {
+                    cli_rows = cli_rows.child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().background)
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().foreground)
+                                            .child(ext.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(ext.command.clone()),
+                                    ),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(format!("cli-agent-del-{idx}").into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if idx < this.config.agent.external_agents.len() {
+                                            this.config.agent.external_agents.remove(idx);
+                                            this.agent_panel.external_agents =
+                                                detect_external_agents(
+                                                    &this.config.agent.external_agents,
+                                                );
+                                            this.persist_config();
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    );
+                }
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("Custom CLI Agents"),
+                    )
+                    .child(cli_rows)
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(140.0))
+                                    .child(Input::new(&self.custom_cli_name_input)),
+                            )
+                            .child(div().flex_1().child(Input::new(&self.custom_cli_cmd_input)))
+                            .child(
+                                Button::new("acp-add-cli-btn")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label("Add")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let name = this
+                                            .custom_cli_name_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        let command = this
+                                            .custom_cli_cmd_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        if name.is_empty() || command.is_empty() {
+                                            return;
+                                        }
+                                        this.config.agent.external_agents.push(
+                                            ExternalAgentConfig {
+                                                name,
+                                                command,
+                                                args: Vec::new(),
+                                            },
+                                        );
+                                        this.agent_panel.external_agents = detect_external_agents(
+                                            &this.config.agent.external_agents,
+                                        );
+                                        this.custom_cli_name_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.custom_cli_cmd_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+            })
     }
 
     fn pick_acp_additional_directory(cx: &mut Context<Self>) {
@@ -7687,6 +7818,7 @@ impl FolioShell {
                             Editor::new(&pe.editor)
                                 .bordered(false)
                                 .h(relative(1.0))
+                                .text_size(px(f32::from(self.config.editor.font_size_px)))
                                 .into_any_element()
                         } else {
                             div().size_full().into_any_element()
@@ -8000,6 +8132,7 @@ impl FolioShell {
                 let auto_save_mode = self.config.editor.effective_auto_save_mode();
                 let auto_save_label = self.auto_save_mode_label();
                 let delay_label = format!("{} ms", self.config.editor.auto_save_delay_ms);
+                let editor_font_label = format!("{} px", self.config.editor.font_size_px);
                 div()
                     .v_flex()
                     .child(render_toggle_row(
@@ -8016,6 +8149,39 @@ impl FolioShell {
                             this.persist_config();
                             cx.notify();
                         }),
+                        cx,
+                    ))
+                    .child(render_toggle_row(
+                        "settings-editor-line-numbers",
+                        "Show line numbers".into(),
+                        self.config.editor.show_line_numbers,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.config.editor.show_line_numbers = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        "Font size".into(),
+                        Button::new("settings-editor-font-size")
+                            .outline()
+                            .xsmall()
+                            .label(editor_font_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.editor.font_size_px =
+                                    match this.config.editor.font_size_px {
+                                        0..=12 => 13,
+                                        13 => 14,
+                                        14 => 15,
+                                        15 => 16,
+                                        16..=17 => 18,
+                                        18..=19 => 20,
+                                        _ => 12,
+                                    };
+                                this.persist_config();
+                                cx.notify();
+                            })),
                         cx,
                     ))
                     .child(render_action_row(
