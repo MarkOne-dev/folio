@@ -192,7 +192,23 @@ fn common_pdf_config(files: &[&str], style_template: &str) -> String {
 }
 
 fn common_style_typ() -> String {
-    "#let project(title: \"\", body) = {\n  set page(paper: \"a4\", margin: 2.2cm, numbering: \"1 / 1\")\n  set text(size: 11pt)\n  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n  v(1em)\n  body\n}\n".to_owned()
+    concat!(
+        "#let project(title: \"\", body) = {\n",
+        "  set page(paper: \"a4\", margin: 2.2cm, numbering: \"1 / 1\")\n",
+        "  set text(size: 11pt, fill: rgb(\"#18181B\"))\n",
+        "  set par(leading: 0.65em, justify: false)\n",
+        "  // folio:theme:start\n",
+        "  // folio-theme: accent=#2563EB, heading=numbered, callout=left_bar\n",
+        "  set heading(numbering: \"1.1\")\n",
+        "  show heading: it => block(below: 0.7em)[#text(fill: rgb(\"#2563EB\"))[#it]]\n",
+        "  // folio:theme:end\n",
+        "  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n",
+        "  v(1em)\n",
+        "  body\n",
+        "}\n\n",
+        "#let callout(title: none, body) = block(width: 100%, inset: (left: 10pt, y: 8pt, right: 8pt), stroke: (left: 2.5pt + rgb(\"#2563EB\")))[#if title != none [*#title*\\ ] #body]\n",
+    )
+    .to_owned()
 }
 
 /// Pure Typst (`.typ`) project template optimized for PDF and formal reports.

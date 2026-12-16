@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use folio_engine_typst::{
     CalloutStyle, CompiledPdfDocument, HeadingStyle, MarginPreset, PageOrientation, PaperSize,
-    PdfBundleConfig,
+    PdfBundleConfig, StyleCapabilities,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
@@ -113,6 +113,8 @@ pub struct PdfStudioState {
     pub config: PdfBundleConfig,
     /// Workspace-relative path to the active `style.typ` template, if discovered.
     pub style_template: Option<PathBuf>,
+    /// Detected capabilities inside `style_template` (controls which UI sections appear).
+    pub style_caps: StyleCapabilities,
     /// Workspace-relative path to the managed `main.typ` entry file, if active.
     pub entry_typ: Option<PathBuf>,
     /// Preview zoom percentage (`75`, `100`, `125`, `150`).
@@ -589,15 +591,9 @@ pub fn render_pdf_studio<V: 'static>(
                 cx,
             );
 
-            let typography_section = render_layout_section(
-                "pdf-sec-typo",
-                labels.section_typography.clone(),
-                state.sections.typography,
-                {
-                    let cb = Rc::clone(&on_toggle_sec);
-                    move |_, win, app| cb(PdfLayoutSection::Typography, win, app)
-                },
-                vec![
+            let mut typography_rows = Vec::new();
+            if state.style_caps.has_text {
+                typography_rows.push(
                     layout_choice_row(
                         "pdf-font-family",
                         labels.font_family_label.clone(),
@@ -606,6 +602,8 @@ pub fn render_pdf_studio<V: 'static>(
                         cx,
                     )
                     .into_any_element(),
+                );
+                typography_rows.push(
                     layout_choice_row(
                         "pdf-font-size",
                         labels.font_size_label.clone(),
@@ -614,6 +612,10 @@ pub fn render_pdf_studio<V: 'static>(
                         cx,
                     )
                     .into_any_element(),
+                );
+            }
+            if state.style_caps.has_par {
+                typography_rows.push(
                     layout_choice_row(
                         "pdf-leading",
                         labels.leading_label.clone(),
@@ -622,6 +624,8 @@ pub fn render_pdf_studio<V: 'static>(
                         cx,
                     )
                     .into_any_element(),
+                );
+                typography_rows.push(
                     layout_toggle_row(
                         "pdf-justify",
                         labels.justify_label.clone(),
@@ -630,85 +634,99 @@ pub fn render_pdf_studio<V: 'static>(
                         cx,
                     )
                     .into_any_element(),
-                ],
-                cx,
-            );
+                );
+            }
 
-            let colors_section = render_layout_section(
-                "pdf-sec-colors",
-                labels.section_colors.clone(),
-                state.sections.colors,
-                {
-                    let cb = Rc::clone(&on_toggle_sec);
-                    move |_, win, app| cb(PdfLayoutSection::Colors, win, app)
-                },
-                vec![
-                    render_color_row(
-                        "pdf-color-accent",
-                        labels.accent_color_label.clone(),
-                        &state.config.accent_color,
-                        state.color_picker_target == Some(PdfColorTarget::Accent),
-                        {
-                            let cb = Rc::clone(&on_open_color);
-                            move |_, win, app| cb(PdfColorTarget::Accent, win, app)
-                        },
-                        cx,
-                    )
-                    .into_any_element(),
-                    render_color_row(
-                        "pdf-color-text",
-                        labels.text_color_label.clone(),
-                        &state.config.text_color,
-                        state.color_picker_target == Some(PdfColorTarget::Text),
-                        {
-                            let cb = Rc::clone(&on_open_color);
-                            move |_, win, app| cb(PdfColorTarget::Text, win, app)
-                        },
-                        cx,
-                    )
-                    .into_any_element(),
-                ],
-                cx,
-            );
+            let mut layout_col = div().v_flex().gap_2p5();
+            if state.style_caps.has_page {
+                layout_col = layout_col.child(page_section);
+            }
+            if !typography_rows.is_empty() {
+                let typography_section = render_layout_section(
+                    "pdf-sec-typo",
+                    labels.section_typography.clone(),
+                    state.sections.typography,
+                    {
+                        let cb = Rc::clone(&on_toggle_sec);
+                        move |_, win, app| cb(PdfLayoutSection::Typography, win, app)
+                    },
+                    typography_rows,
+                    cx,
+                );
+                layout_col = layout_col.child(typography_section);
+            }
 
-            let accent_hsla = hex_to_hsla(&state.config.accent_color);
-            let design_section = render_layout_section(
-                "pdf-sec-design",
-                labels.section_design.clone(),
-                state.sections.design,
-                {
-                    let cb = Rc::clone(&on_toggle_sec);
-                    move |_, win, app| cb(PdfLayoutSection::Design, win, app)
-                },
-                vec![
-                    render_heading_preset_cards(
-                        labels.heading_style_label.clone(),
-                        state.config.heading_style,
-                        accent_hsla,
-                        &on_heading,
-                        cx,
-                    )
-                    .into_any_element(),
-                    render_callout_preset_cards(
-                        labels.callout_style_label.clone(),
-                        state.config.callout_style,
-                        accent_hsla,
-                        &on_callout,
-                        cx,
-                    )
-                    .into_any_element(),
-                ],
-                cx,
-            );
+            if state.style_caps.has_theme {
+                let colors_section = render_layout_section(
+                    "pdf-sec-colors",
+                    labels.section_colors.clone(),
+                    state.sections.colors,
+                    {
+                        let cb = Rc::clone(&on_toggle_sec);
+                        move |_, win, app| cb(PdfLayoutSection::Colors, win, app)
+                    },
+                    vec![
+                        render_color_row(
+                            "pdf-color-accent",
+                            labels.accent_color_label.clone(),
+                            &state.config.accent_color,
+                            state.color_picker_target == Some(PdfColorTarget::Accent),
+                            {
+                                let cb = Rc::clone(&on_open_color);
+                                move |_, win, app| cb(PdfColorTarget::Accent, win, app)
+                            },
+                            cx,
+                        )
+                        .into_any_element(),
+                        render_color_row(
+                            "pdf-color-text",
+                            labels.text_color_label.clone(),
+                            &state.config.text_color,
+                            state.color_picker_target == Some(PdfColorTarget::Text),
+                            {
+                                let cb = Rc::clone(&on_open_color);
+                                move |_, win, app| cb(PdfColorTarget::Text, win, app)
+                            },
+                            cx,
+                        )
+                        .into_any_element(),
+                    ],
+                    cx,
+                );
 
-            div()
-                .v_flex()
-                .gap_2p5()
-                .child(page_section)
-                .child(typography_section)
-                .child(colors_section)
-                .child(design_section)
-                .into_any_element()
+                let accent_hsla = hex_to_hsla(&state.config.accent_color);
+                let design_section = render_layout_section(
+                    "pdf-sec-design",
+                    labels.section_design.clone(),
+                    state.sections.design,
+                    {
+                        let cb = Rc::clone(&on_toggle_sec);
+                        move |_, win, app| cb(PdfLayoutSection::Design, win, app)
+                    },
+                    vec![
+                        render_heading_preset_cards(
+                            labels.heading_style_label.clone(),
+                            state.config.heading_style,
+                            accent_hsla,
+                            &on_heading,
+                            cx,
+                        )
+                        .into_any_element(),
+                        render_callout_preset_cards(
+                            labels.callout_style_label.clone(),
+                            state.config.callout_style,
+                            accent_hsla,
+                            &on_callout,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ],
+                    cx,
+                );
+                layout_col = layout_col.child(colors_section).child(design_section);
+            }
+
+            layout_col.into_any_element()
         }
     };
 

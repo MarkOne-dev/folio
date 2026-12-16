@@ -15,9 +15,9 @@ use folio_core::{
 };
 use folio_engine_typst::{
     BundleInputFile, BundleItem, CalloutStyle, HeadingStyle, MarginPreset, PageOrientation,
-    PaperSize, PdfBundleConfig, TypstEngine, available_font_families, compile_bundle_items,
-    discover_entry_typ, discover_style_template, export_bundle_items_pdf, parse_entry_typ,
-    parse_style_typ, update_entry_typ, update_style_typ,
+    PaperSize, PdfBundleConfig, StyleCapabilities, TypstEngine, available_font_families,
+    compile_bundle_items, discover_entry_typ, discover_style_template, export_bundle_items_pdf,
+    inspect_style_typ, parse_entry_typ, parse_style_typ, update_entry_typ, update_style_typ,
 };
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
@@ -1857,6 +1857,15 @@ impl FolioShell {
 
         self.pdf_studio.entries = ordered;
         self.pdf_studio.style_template.clone_from(&style_template);
+        self.pdf_studio.style_caps = style_template
+            .as_deref()
+            .and_then(|rel| {
+                let id = DocumentId::from_path(rel);
+                ws.buffer(&id)
+                    .map(folio_workspace::DocumentBuffer::text)
+                    .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok())
+            })
+            .map_or_else(StyleCapabilities::all, |src| inspect_style_typ(&src));
         self.pdf_studio.entry_typ = entry_typ;
         let mut config =
             Self::bundle_config_from_manifest(ws, &manifest, style_template.as_deref());
@@ -2667,6 +2676,7 @@ impl FolioShell {
                             .map(folio_workspace::DocumentBuffer::text)
                             .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok());
                         if let Some(src) = style_src {
+                            self.pdf_studio.style_caps = inspect_style_typ(&src);
                             parse_style_typ(&src, &mut self.pdf_studio.config);
                         }
                     }

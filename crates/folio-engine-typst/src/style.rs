@@ -161,6 +161,46 @@ fn normalize_rel_path(path: &Path) -> PathBuf {
     parts.into_iter().collect()
 }
 
+/// Capabilities detected inside a project's `style.typ` template.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StyleCapabilities {
+    /// Whether `set page(...)` is present.
+    pub has_page: bool,
+    /// Whether `set text(...)` is present.
+    pub has_text: bool,
+    /// Whether `set par(...)` is present.
+    pub has_par: bool,
+    /// Whether Folio theme metadata (`// folio-theme:`) is present.
+    pub has_theme: bool,
+}
+
+impl StyleCapabilities {
+    /// All layout capabilities enabled (used when no custom `style.typ` restricts them).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            has_page: true,
+            has_text: true,
+            has_par: true,
+            has_theme: true,
+        }
+    }
+}
+
+/// Inspects `style.typ` to determine which layout sections/rules it declares.
+#[must_use]
+pub fn inspect_style_typ(src: &str) -> StyleCapabilities {
+    StyleCapabilities {
+        has_page: find_set_call(src, "page").is_some(),
+        has_text: find_set_call(src, "text").is_some(),
+        has_par: find_set_call(src, "par").is_some(),
+        has_theme: src
+            .lines()
+            .any(|line| line.trim().starts_with("// folio-theme:")),
+    }
+}
+
 /// Finds the workspace-relative path to the active Typst style template, if one exists.
 #[must_use]
 pub fn discover_style_template(workspace_root: &Path, configured: Option<&str>) -> Option<PathBuf> {
@@ -297,47 +337,56 @@ fn parse_style_text_args(args: &str, config: &mut PdfBundleConfig) {
     }
 }
 
-/// Updates `set page(...)`, `set text(...)`, `set par(...)`, and Folio theme rules in `src`
-/// to match `config`, preserving other user rules.
+/// Updates existing directives in `src` to match `config` without injecting missing sections.
 #[must_use]
 pub fn update_style_typ(src: &str, config: &PdfBundleConfig) -> String {
     let mut out = src.to_owned();
 
-    let page_args_updates = build_page_args(config);
     if let Some((start, end, args)) = find_set_call(&out, "page") {
+        let page_args_updates = build_page_args(config);
         let updated = rewrite_arg_list(args, &page_args_updates, &["flipped", "header"]);
         out.replace_range(start..end, &updated);
-    } else {
-        let line = format!(
-            "set page({})",
-            rewrite_arg_list("", &page_args_updates, &[])
-        );
-        out = insert_directive(&out, &line);
     }
 
-    let text_args_updates = build_text_args(config);
     if let Some((start, end, args)) = find_set_call(&out, "text") {
+        let include_fill = split_top_level_args(args)
+            .iter()
+            .any(|(k, _)| k.as_deref() == Some("fill"))
+            || inspect_style_typ(&out).has_theme;
+        let text_args_updates = build_text_args(config, include_fill);
         let updated = rewrite_arg_list(args, &text_args_updates, &["font"]);
         out.replace_range(start..end, &updated);
-    } else {
+    }
+
+    if let Some((start, end, args)) = find_set_call(&out, "par") {
+        let par_args_updates = build_par_args(config);
+        let updated = rewrite_arg_list(args, &par_args_updates, &[]);
+        out.replace_range(start..end, &updated);
+    }
+
+    if inspect_style_typ(&out).has_theme {
+        out = upsert_theme_block(&out, config);
+    }
+    out
+}
+
+/// Explicitly enables Folio's full typography, color, heading, and callout theme in `src`.
+#[must_use]
+pub fn enable_folio_theme_in_style_typ(src: &str, config: &PdfBundleConfig) -> String {
+    let mut out = update_style_typ(src, config);
+    if find_set_call(&out, "par").is_none() {
         let line = format!(
-            "set text({})",
-            rewrite_arg_list("", &text_args_updates, &[])
+            "set par({})",
+            rewrite_arg_list("", &build_par_args(config), &[])
         );
         out = insert_directive(&out, &line);
     }
-
-    let par_args_updates = build_par_args(config);
-    if let Some((start, end, args)) = find_set_call(&out, "par") {
-        let updated = rewrite_arg_list(args, &par_args_updates, &[]);
+    if let Some((start, end, args)) = find_set_call(&out, "text") {
+        let text_args_updates = build_text_args(config, true);
+        let updated = rewrite_arg_list(args, &text_args_updates, &["font"]);
         out.replace_range(start..end, &updated);
-    } else {
-        let line = format!("set par({})", rewrite_arg_list("", &par_args_updates, &[]));
-        out = insert_directive(&out, &line);
     }
-
-    out = upsert_theme_block(&out, config);
-    out
+    upsert_theme_block(&out, config)
 }
 
 fn build_page_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
@@ -359,7 +408,10 @@ fn build_page_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String
     ]
 }
 
-fn build_text_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
+fn build_text_args(
+    config: &PdfBundleConfig,
+    include_fill: bool,
+) -> Vec<(&'static str, Option<String>)> {
     let font = config
         .font_family
         .as_deref()
@@ -375,12 +427,13 @@ fn build_text_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String
     } else {
         format!("{}.{}pt", size_tenths / 10, size_tenths % 10)
     };
-    let fill = normalize_hex_literal(&config.text_color).unwrap_or_else(|| "#18181B".to_owned());
-    vec![
-        ("font", font),
-        ("size", Some(size)),
-        ("fill", Some(format!("rgb(\"{fill}\")"))),
-    ]
+    let mut args = vec![("font", font), ("size", Some(size))];
+    if include_fill {
+        let fill =
+            normalize_hex_literal(&config.text_color).unwrap_or_else(|| "#18181B".to_owned());
+        args.push(("fill", Some(format!("rgb(\"{fill}\")"))));
+    }
+    args
 }
 
 fn build_par_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
@@ -765,8 +818,16 @@ mod tests {
         assert!(updated.contains("numbering: none"));
         assert!(updated.contains("font: \"Inter\""));
         assert!(updated.contains("size: 10.5pt"));
+        // Does not inject par or theme block into a minimal style.typ without them.
+        assert!(!updated.contains("folio-theme:"));
+        assert!(!updated.contains("set par("));
         // Preserves title heading rule untouched.
         assert!(updated.contains("#text(size: 20pt, weight: \"bold\")[#title]"));
+
+        let themed = enable_folio_theme_in_style_typ(&updated, &cfg);
+        assert!(themed.contains("folio-theme: accent=#2563EB"));
+        assert!(themed.contains("set par(leading: 0.65em, justify: false)"));
+        assert!(themed.contains("#let callout("));
 
         let mut reparsed = PdfBundleConfig::default();
         assert!(parse_style_typ(&updated, &mut reparsed));
