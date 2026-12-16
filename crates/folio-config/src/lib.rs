@@ -54,8 +54,10 @@ pub enum LocalePreference {
 pub struct GeneralConfig {
     /// Active UI language.
     pub locale: LocalePreference,
-    /// Active UI theme.
+    /// Active UI theme mode (`light` or `dark`).
     pub theme: ThemePreference,
+    /// Optional named theme loaded from `ThemeRegistry` (e.g. `Catppuccin Mocha`, `Tokyo Night`).
+    pub theme_name: Option<String>,
     /// Optional interface font family (`None` = system/theme default).
     pub ui_font_family: Option<String>,
     /// Base UI font size in logical pixels (maps to GPUI `rem_size`).
@@ -71,6 +73,7 @@ impl Default for GeneralConfig {
         Self {
             locale: LocalePreference::default(),
             theme: ThemePreference::default(),
+            theme_name: None,
             ui_font_family: None,
             ui_font_size_px: 16,
             ui_font_weight: 400,
