@@ -191,8 +191,12 @@ pub struct AgentPanelState {
     pub attached_files: Vec<PathBuf>,
     /// Active `@mention` filter query when typing `@...`.
     pub mention_query: Option<String>,
+    /// Currently highlighted index in the `@mention` popover.
+    pub mention_selected_idx: usize,
     /// Active `/` slash command filter query when typing `/...`.
     pub slash_query: Option<String>,
+    /// Currently highlighted index in the `/` slash command popover.
+    pub slash_selected_idx: usize,
     /// Pending shell command permission `(call_id, command)`.
     pub pending_permission: Option<(String, String)>,
     /// Active permission mode (`Write` vs read-only `Ask`).
@@ -256,7 +260,9 @@ impl Default for AgentPanelState {
             active_skill: None,
             attached_files: Vec::new(),
             mention_query: None,
+            mention_selected_idx: 0,
             slash_query: None,
+            slash_selected_idx: 0,
             pending_permission: None,
             mode: AgentMode::Write,
             model_picker_open: false,
@@ -819,6 +825,7 @@ pub fn render_agent_panel<V: 'static>(
     let mention_popover = state.mention_query.as_ref().map(|query| {
         render_mention_popover(
             query,
+            state.mention_selected_idx,
             workspace_files,
             &state.skills,
             &attach_file_rc,
@@ -832,7 +839,7 @@ pub fn render_agent_panel<V: 'static>(
 
     let slash_popover = state.slash_query.as_ref().map(|query| {
         let acp_cmds = active_thread.map_or(&[][..], |t| t.acp_commands.as_slice());
-        render_slash_popover(query, acp_cmds, &run_slash_rc, cx)
+        render_slash_popover(query, state.slash_selected_idx, acp_cmds, &run_slash_rc, cx)
     });
 
     let acp_agent_name = active_thread.and_then(|t| match &t.kind {
@@ -2559,9 +2566,188 @@ fn render_running_indicator<V: 'static>(
         }))
 }
 
+/// Kind of entry displayed in the `@` mention popover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionItemKind {
+    /// `@diagnostics` compiler errors & warnings.
+    Diagnostics,
+    /// `@selection` active editor excerpt.
+    Selection,
+    /// `@git` working-tree git diff.
+    Git,
+    /// `@skill:<name>` workspace or built-in skill.
+    Skill(String),
+    /// Workspace file path.
+    File(PathBuf),
+}
+
+/// Single-line row entry for the `@` mention popover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionItem {
+    /// Entry kind for dispatch on click / Enter / Tab.
+    pub kind: MentionItemKind,
+    /// Group header (`"Browse"`, `"Rules & Skills"`, `"Files"`).
+    pub section: &'static str,
+    /// Primary bold label.
+    pub title: String,
+    /// Compact 1-line muted subtitle.
+    pub subtitle: String,
+}
+
+fn match_rank(text: &str, needle: &str) -> Option<u8> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower == needle {
+        Some(0)
+    } else if lower.starts_with(needle) {
+        Some(1)
+    } else if lower.contains(needle) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Returns filtered and ranked `@` mention entries so index `0` is the best match.
+pub fn filtered_mention_items(
+    query: &str,
+    workspace_files: &[PathBuf],
+    skills: &[AgentSkill],
+) -> Vec<MentionItem> {
+    let needle = query.trim().to_ascii_lowercase();
+    let mut ranked: Vec<(u8, u8, MentionItem)> = Vec::new();
+
+    let builtins = [
+        (
+            "diagnostics",
+            "Compiler errors & warnings",
+            MentionItemKind::Diagnostics,
+        ),
+        (
+            "selection",
+            "Active editor excerpt",
+            MentionItemKind::Selection,
+        ),
+        ("git", "Working-tree git diff", MentionItemKind::Git),
+    ];
+    for (title, subtitle, kind) in builtins {
+        if let Some(rank) = match_rank(title, &needle) {
+            ranked.push((
+                rank,
+                0,
+                MentionItem {
+                    kind,
+                    section: "Browse",
+                    title: title.to_owned(),
+                    subtitle: subtitle.to_owned(),
+                },
+            ));
+        }
+    }
+
+    for skill in skills {
+        let rank = match_rank(&skill.name, &needle)
+            .or_else(|| match_rank(&skill.description, &needle).map(|r| r.saturating_add(1)));
+        if let Some(rank) = rank {
+            let one_line = skill
+                .description
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            ranked.push((
+                rank,
+                1,
+                MentionItem {
+                    kind: MentionItemKind::Skill(skill.name.clone()),
+                    section: "Rules & Skills",
+                    title: skill.name.clone(),
+                    subtitle: one_line,
+                },
+            ));
+        }
+    }
+
+    let mut file_matches: Vec<(u8, &PathBuf)> = workspace_files
+        .iter()
+        .filter_map(|path| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            let full = path.to_string_lossy();
+            let rank =
+                match_rank(&name, &needle).or_else(|| match_rank(&full, &needle).map(|r| r + 1));
+            rank.map(|r| (r, path))
+        })
+        .collect();
+    file_matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    for (rank, path) in file_matches.into_iter().take(8) {
+        let title = path.file_name().map_or_else(
+            || path.to_string_lossy().into_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let subtitle = path.to_string_lossy().into_owned();
+        ranked.push((
+            rank,
+            2,
+            MentionItem {
+                kind: MentionItemKind::File(path.clone()),
+                section: "Files",
+                title,
+                subtitle,
+            },
+        ));
+    }
+
+    if !needle.is_empty() {
+        ranked.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.title.cmp(&b.2.title))
+        });
+    }
+
+    ranked.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// Built-in and ACP slash commands filtered and ranked for the `/` popover.
+pub fn filtered_slash_commands<'a>(
+    query: &str,
+    acp_commands: &'a [AcpSlashCommand],
+) -> Vec<(&'a str, &'a str, bool)> {
+    const BUILTINS: [(&str, &str); 5] = [
+        ("compact", "Compact thread history into summary"),
+        ("clear", "Clear messages in current thread"),
+        ("new", "Start a new conversation thread"),
+        ("write", "Switch to Write mode (autonomous edits)"),
+        ("ask", "Switch to Ask mode (read-only)"),
+    ];
+    let needle = query.trim().to_ascii_lowercase();
+    let mut ranked: Vec<(u8, (&'a str, &'a str, bool))> = Vec::new();
+    for cmd in acp_commands {
+        if let Some(rank) = match_rank(&cmd.name, &needle) {
+            ranked.push((rank, (cmd.name.as_str(), cmd.description.as_str(), true)));
+        }
+    }
+    for (name, desc) in BUILTINS {
+        if let Some(rank) = match_rank(name, &needle) {
+            ranked.push((rank, (name, desc, false)));
+        }
+    }
+    if !needle.is_empty() {
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.cmp(b.1.0)));
+    }
+    ranked.into_iter().map(|(_, item)| item).collect()
+}
+
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn render_mention_popover<V: 'static>(
     query: &str,
+    selected_idx: usize,
     workspace_files: &[PathBuf],
     skills: &[AgentSkill],
     on_attach: &Rc<AgentArgCb<PathBuf>>,
@@ -2571,18 +2757,13 @@ fn render_mention_popover<V: 'static>(
     on_toggle_skill: &Rc<AgentArgCb<String>>,
     cx: &Context<V>,
 ) -> impl IntoElement {
-    let needle = query.to_ascii_lowercase();
-    let mut matches: Vec<&PathBuf> = workspace_files
-        .iter()
-        .filter(|p| needle.is_empty() || p.to_string_lossy().to_ascii_lowercase().contains(&needle))
-        .take(5)
-        .collect();
-    matches.sort();
+    let items = filtered_mention_items(query, workspace_files, skills);
+    let active_idx = selected_idx.min(items.len().saturating_sub(1));
 
     let mut box_el = div()
         .id("agent-mention-popover")
         .w_full()
-        .max_h(px(220.0))
+        .max_h(px(260.0))
         .overflow_y_scrollbar()
         .v_flex()
         .gap_0p5()
@@ -2593,113 +2774,121 @@ fn render_mention_popover<V: 'static>(
         .bg(cx.theme().popover)
         .shadow_md();
 
-    if needle.is_empty() || "diagnostics".contains(&needle) {
-        let cb = Rc::clone(on_toggle_diag);
-        box_el = box_el.child(
+    if items.is_empty() {
+        return box_el.child(
             div()
-                .id("agent-mention-diag")
-                .w_full()
                 .px_2()
-                .py_1()
-                .rounded(cx.theme().radius)
+                .py_1p5()
                 .text_xs()
-                .text_color(cx.theme().popover_foreground)
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().secondary))
-                .on_click(move |ev, win, app| cb(ev, win, app))
-                .child("@diagnostics — Compiler errors & warnings"),
+                .text_color(cx.theme().muted_foreground)
+                .child("No matching context, skills, or files"),
         );
-    }
-    if needle.is_empty() || "selection".contains(&needle) {
-        let cb = Rc::clone(on_toggle_sel);
-        box_el = box_el.child(
-            div()
-                .id("agent-mention-sel")
-                .w_full()
-                .px_2()
-                .py_1()
-                .rounded(cx.theme().radius)
-                .text_xs()
-                .text_color(cx.theme().popover_foreground)
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().secondary))
-                .on_click(move |ev, win, app| cb(ev, win, app))
-                .child("@selection — Active editor excerpt"),
-        );
-    }
-    if needle.is_empty() || "git".contains(&needle) {
-        let cb = Rc::clone(on_toggle_git);
-        box_el = box_el.child(
-            div()
-                .id("agent-mention-git")
-                .w_full()
-                .px_2()
-                .py_1()
-                .rounded(cx.theme().radius)
-                .text_xs()
-                .text_color(cx.theme().popover_foreground)
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().secondary))
-                .on_click(move |ev, win, app| cb(ev, win, app))
-                .child("@git — Working-tree git diff"),
-        );
-    }
-    for (idx, skill) in skills.iter().enumerate() {
-        if needle.is_empty() || skill.name.to_ascii_lowercase().contains(&needle) {
-            let cb = Rc::clone(on_toggle_skill);
-            let sname = skill.name.clone();
-            box_el = box_el.child(
-                div()
-                    .id(ElementId::Name(format!("agent-mention-skill-{idx}").into()))
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .text_xs()
-                    .text_color(cx.theme().popover_foreground)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().secondary))
-                    .on_click(move |_, win, app| cb(sname.clone(), win, app))
-                    .child(format!("@skill:{} — {}", skill.name, skill.description)),
-            );
-        }
     }
 
-    for (idx, path) in matches.into_iter().enumerate() {
-        let owned = path.clone();
-        let cb = Rc::clone(on_attach);
-        box_el = box_el.child(
-            div()
-                .id(ElementId::Name(format!("agent-mention-{idx}").into()))
-                .w_full()
-                .px_2()
-                .py_1()
-                .rounded(cx.theme().radius)
-                .text_xs()
-                .text_color(cx.theme().popover_foreground)
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().secondary))
-                .on_click(move |_, win, app| cb(owned.clone(), win, app))
-                .child(path.to_string_lossy().into_owned()),
-        );
+    let mut current_section: Option<&'static str> = None;
+    for (idx, item) in items.into_iter().enumerate() {
+        if current_section != Some(item.section) {
+            current_section = Some(item.section);
+            box_el = box_el.child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .pb_0p5()
+                    .text_color(cx.theme().muted_foreground)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.0))
+                    .child(item.section),
+            );
+        }
+
+        let icon = match &item.kind {
+            MentionItemKind::Diagnostics => LucideIcon::Bug,
+            MentionItemKind::Selection | MentionItemKind::File(_) => LucideIcon::FileText,
+            MentionItemKind::Git => LucideIcon::GitBranch,
+            MentionItemKind::Skill(_) => LucideIcon::Sparkles,
+        };
+        let is_selected = idx == active_idx;
+
+        let mut row = div()
+            .id(ElementId::Name(format!("agent-mention-item-{idx}").into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .text_xs()
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().secondary))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(if is_selected {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(Icon::new(icon).xsmall()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().popover_foreground)
+                    .child(item.title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(item.subtitle),
+            );
+        if is_selected {
+            row = row.bg(cx.theme().secondary);
+        }
+
+        row = match item.kind {
+            MentionItemKind::Diagnostics => {
+                let cb = Rc::clone(on_toggle_diag);
+                row.on_click(move |ev, win, app| cb(ev, win, app))
+            }
+            MentionItemKind::Selection => {
+                let cb = Rc::clone(on_toggle_sel);
+                row.on_click(move |ev, win, app| cb(ev, win, app))
+            }
+            MentionItemKind::Git => {
+                let cb = Rc::clone(on_toggle_git);
+                row.on_click(move |ev, win, app| cb(ev, win, app))
+            }
+            MentionItemKind::Skill(name) => {
+                let cb = Rc::clone(on_toggle_skill);
+                row.on_click(move |_, win, app| cb(name.clone(), win, app))
+            }
+            MentionItemKind::File(path) => {
+                let cb = Rc::clone(on_attach);
+                row.on_click(move |_, win, app| cb(path.clone(), win, app))
+            }
+        };
+
+        box_el = box_el.child(row);
     }
     box_el
 }
 
 fn render_slash_popover<V: 'static>(
     query: &str,
+    selected_idx: usize,
     acp_commands: &[AcpSlashCommand],
     on_run_slash: &Rc<AgentArgCb<String>>,
     cx: &Context<V>,
 ) -> impl IntoElement {
-    let needle = query.to_ascii_lowercase();
-    let builtins: [(&str, &str); 5] = [
-        ("compact", "Compact thread history into summary"),
-        ("clear", "Clear messages in current thread"),
-        ("new", "Start a new conversation thread"),
-        ("write", "Switch to Write mode (autonomous edits)"),
-        ("ask", "Switch to Ask mode (read-only)"),
-    ];
+    let items = filtered_slash_commands(query, acp_commands);
+    let active_idx = selected_idx.min(items.len().saturating_sub(1));
 
     let mut box_el = div()
         .id("agent-slash-popover")
@@ -2715,74 +2904,60 @@ fn render_slash_popover<V: 'static>(
         .bg(cx.theme().popover)
         .shadow_md();
 
-    for (idx, cmd) in acp_commands.iter().enumerate() {
-        if needle.is_empty() || cmd.name.to_ascii_lowercase().contains(&needle) {
-            let cb = Rc::clone(on_run_slash);
-            let name_owned = cmd.name.clone();
-            box_el = box_el.child(
-                div()
-                    .id(ElementId::Name(format!("agent-slash-acp-{idx}").into()))
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().secondary))
-                    .on_click(move |_, win, app| cb(name_owned.clone(), win, app))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().primary)
-                            .child(format!("/{}", cmd.name)),
-                    )
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(cmd.description.clone()),
-                    ),
-            );
-        }
+    if items.is_empty() {
+        return box_el.child(
+            div()
+                .px_2()
+                .py_1p5()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("No matching commands"),
+        );
     }
 
-    for (idx, (name, desc)) in builtins.iter().enumerate() {
-        if needle.is_empty() || name.contains(&needle) {
-            let cb = Rc::clone(on_run_slash);
-            let name_owned = (*name).to_owned();
-            box_el = box_el.child(
+    for (idx, (name, desc, is_acp)) in items.into_iter().enumerate() {
+        let cb = Rc::clone(on_run_slash);
+        let name_owned = name.to_owned();
+        let is_selected = idx == active_idx;
+        let mut row = div()
+            .id(ElementId::Name(format!("agent-slash-item-{idx}").into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .text_xs()
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().secondary))
+            .on_click(move |_, win, app| cb(name_owned.clone(), win, app))
+            .child(
                 div()
-                    .id(ElementId::Name(format!("agent-slash-builtin-{idx}").into()))
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().secondary))
-                    .on_click(move |_, win, app| cb(name_owned.clone(), win, app))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
-                            .child(format!("/{name}")),
-                    )
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(*desc),
-                    ),
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if is_acp {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().foreground
+                    })
+                    .child(format!("/{name}")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(desc.to_owned()),
             );
+        if is_selected {
+            row = row.bg(cx.theme().secondary);
         }
+        box_el = box_el.child(row);
     }
 
     box_el

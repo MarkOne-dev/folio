@@ -67,7 +67,7 @@ use gpui_kit::{
 
 use crate::agent_panel::{
     AgentChatEntry, AgentPanelCallbacks, AgentPanelLabels, AgentPanelState, AgentThread,
-    render_agent_panel,
+    MentionItemKind, filtered_mention_items, filtered_slash_commands, render_agent_panel,
 };
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
@@ -386,6 +386,30 @@ impl FolioShell {
                     .focus_handle(cx)
                     .is_focused(window)
             {
+                if this.agent_panel.mention_query.is_some()
+                    || this.agent_panel.slash_query.is_some()
+                {
+                    let key = event.keystroke.key.as_str();
+                    if key.eq_ignore_ascii_case("escape") {
+                        this.agent_panel.mention_query = None;
+                        this.agent_panel.slash_query = None;
+                        cx.notify();
+                        return;
+                    } else if key.eq_ignore_ascii_case("down") {
+                        this.move_popover_selection(1, cx);
+                        return;
+                    } else if key.eq_ignore_ascii_case("up") {
+                        this.move_popover_selection(-1, cx);
+                        return;
+                    } else if key.eq_ignore_ascii_case("tab") {
+                        if this.agent_panel.mention_query.is_some() {
+                            this.confirm_mention_selection(window, cx);
+                        } else {
+                            this.confirm_slash_selection(window, cx);
+                        }
+                        return;
+                    }
+                }
                 this.try_paste_clipboard_attachments(&event.keystroke, cx);
             }
         });
@@ -395,13 +419,25 @@ impl FolioShell {
             |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { shift, .. } => {
                     if !shift {
+                        if this.agent_panel.mention_query.is_some()
+                            && this.confirm_mention_selection(window, cx)
+                        {
+                            return;
+                        }
+                        if this.agent_panel.slash_query.is_some()
+                            && this.confirm_slash_selection(window, cx)
+                        {
+                            return;
+                        }
                         this.send_agent_prompt(window, cx);
                     }
                 }
                 InputEvent::Change => {
                     let val = input.read(cx).value().to_string();
                     this.agent_panel.mention_query = extract_at_mention_query(&val);
+                    this.agent_panel.mention_selected_idx = 0;
                     this.agent_panel.slash_query = extract_slash_query(&val);
+                    this.agent_panel.slash_selected_idx = 0;
                     cx.notify();
                 }
                 _ => {}
@@ -4378,6 +4414,7 @@ impl FolioShell {
                     this.agent_panel.mention_query = None;
                 } else {
                     this.agent_panel.mention_query = Some(String::new());
+                    this.agent_panel.mention_selected_idx = 0;
                 }
                 this.agent_panel.slash_query = None;
                 this.agent_panel.model_picker_open = false;
@@ -5767,6 +5804,141 @@ impl FolioShell {
             .detach();
         }
         cx.notify();
+    }
+
+    fn agent_workspace_files(&self) -> Vec<PathBuf> {
+        self.workspace
+            .as_ref()
+            .map(|ws| {
+                ws.entries()
+                    .map(|e| e.relative_path().to_path_buf())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn clear_at_mention_suffix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.agent_prompt_input.read(cx).value().to_string();
+        if let Some(at_pos) = current.rfind('@') {
+            let trimmed = current[..at_pos].to_owned();
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value(&trimmed, window, cx);
+            });
+        }
+    }
+
+    fn move_popover_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let step = |cur: usize, len: usize| -> usize {
+            let cur = cur.min(len - 1);
+            if delta >= 0 {
+                (cur + delta.unsigned_abs()) % len
+            } else {
+                (cur + len - (delta.unsigned_abs() % len)) % len
+            }
+        };
+        if let Some(query) = self.agent_panel.mention_query.as_deref() {
+            let files = self.agent_workspace_files();
+            let len = filtered_mention_items(query, &files, &self.agent_panel.skills).len();
+            if len > 0 {
+                self.agent_panel.mention_selected_idx =
+                    step(self.agent_panel.mention_selected_idx, len);
+                cx.notify();
+            }
+        } else if let Some(query) = self.agent_panel.slash_query.as_deref() {
+            let acp_cmds = self
+                .agent_panel
+                .current_thread()
+                .map_or(&[][..], |t| t.acp_commands.as_slice());
+            let len = filtered_slash_commands(query, acp_cmds).len();
+            if len > 0 {
+                self.agent_panel.slash_selected_idx =
+                    step(self.agent_panel.slash_selected_idx, len);
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_mention_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(query) = self.agent_panel.mention_query.clone() else {
+            return false;
+        };
+        let files = self.agent_workspace_files();
+        let items = filtered_mention_items(&query, &files, &self.agent_panel.skills);
+        let Some(item) = items
+            .get(
+                self.agent_panel
+                    .mention_selected_idx
+                    .min(items.len().saturating_sub(1)),
+            )
+            .cloned()
+        else {
+            return false;
+        };
+
+        match item.kind {
+            MentionItemKind::Diagnostics => {
+                self.agent_panel.attach_diagnostics = !self.agent_panel.attach_diagnostics;
+            }
+            MentionItemKind::Selection => {
+                self.agent_panel.attach_selection = !self.agent_panel.attach_selection;
+            }
+            MentionItemKind::Git => {
+                self.agent_panel.attach_git = !self.agent_panel.attach_git;
+            }
+            MentionItemKind::Skill(name) => {
+                self.agent_panel.active_skill =
+                    if self.agent_panel.active_skill.as_deref() == Some(name.as_str()) {
+                        None
+                    } else {
+                        Some(name)
+                    };
+            }
+            MentionItemKind::File(path) => {
+                if !self.agent_panel.attached_files.contains(&path) {
+                    self.agent_panel.attached_files.push(path);
+                }
+            }
+        }
+        self.agent_panel.mention_query = None;
+        self.agent_panel.mention_selected_idx = 0;
+        self.clear_at_mention_suffix(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn confirm_slash_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(query) = self.agent_panel.slash_query.clone() else {
+            return false;
+        };
+        let cmd_name = {
+            let acp_cmds = self
+                .agent_panel
+                .current_thread()
+                .map_or(&[][..], |t| t.acp_commands.as_slice());
+            let items = filtered_slash_commands(&query, acp_cmds);
+            let Some((name, _, _)) = items.get(
+                self.agent_panel
+                    .slash_selected_idx
+                    .min(items.len().saturating_sub(1)),
+            ) else {
+                return false;
+            };
+            (*name).to_owned()
+        };
+
+        self.agent_panel.slash_query = None;
+        self.agent_panel.slash_selected_idx = 0;
+        if self.try_handle_local_slash_command(&cmd_name, window, cx) {
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        } else {
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value(format!("/{cmd_name} "), window, cx);
+            });
+        }
+        cx.notify();
+        true
     }
 
     fn try_paste_clipboard_attachments(
