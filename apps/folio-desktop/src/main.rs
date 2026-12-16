@@ -4,6 +4,7 @@ mod agent_panel;
 mod audio;
 mod avatars;
 mod command_palette;
+mod diagnostics;
 mod diagnostics_panel;
 mod file_tree;
 mod git_panel;

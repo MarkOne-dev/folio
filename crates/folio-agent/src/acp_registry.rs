@@ -55,6 +55,160 @@ pub struct AcpRegistryAgent {
     pub distribution: AcpDistribution,
 }
 
+/// Operating system and CPU architecture support derived from an ACP agent's distribution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools)]
+pub struct AcpPlatformSupport {
+    /// Supports Linux targets.
+    pub linux: bool,
+    /// Supports macOS targets.
+    pub macos: bool,
+    /// Supports Windows targets.
+    pub windows: bool,
+    /// Supports 64-bit x86 (`x86_64` / `x64`) CPUs.
+    pub x64: bool,
+    /// Supports 64-bit ARM (`aarch64` / `arm64`) CPUs.
+    pub arm64: bool,
+    /// Cross-platform via `npx` or `uvx`.
+    pub universal: bool,
+}
+
+/// Compatibility check result for installing an ACP agent on the current host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcpCompatibility {
+    /// Agent can be installed on this host.
+    Supported,
+    /// Agent has no binary for this OS/architecture and no fallback package runner.
+    UnsupportedPlatform {
+        /// Human-readable reason explaining the required platform.
+        reason: String,
+    },
+    /// Agent requires `npx` or `uvx` on `PATH` to run.
+    MissingTool {
+        /// Required CLI binary name.
+        tool: &'static str,
+    },
+}
+
+fn acp_tool_on_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        #[cfg(windows)]
+        let win_match = [".exe", ".cmd", ".bat"]
+            .iter()
+            .any(|ext| dir.join(format!("{bin}{ext}")).is_file());
+        #[cfg(not(windows))]
+        let win_match = false;
+        dir.join(bin).is_file() || win_match
+    })
+}
+
+impl AcpRegistryAgent {
+    /// Lists the available distribution channels (`Binary`, `npx`, `uvx`).
+    #[must_use]
+    pub fn distribution_channels(&self) -> Vec<&'static str> {
+        let mut channels = Vec::new();
+        if !self.distribution.binary.is_empty() {
+            channels.push("Binary");
+        }
+        if self.distribution.npx.is_some() {
+            channels.push("npx");
+        }
+        if self.distribution.uvx.is_some() {
+            channels.push("uvx");
+        }
+        channels
+    }
+
+    /// Summarizes supported operating systems and architectures for display in the UI.
+    #[must_use]
+    pub fn platform_support(&self) -> AcpPlatformSupport {
+        let mut support = AcpPlatformSupport::default();
+        if self.distribution.npx.is_some() || self.distribution.uvx.is_some() {
+            support.linux = true;
+            support.macos = true;
+            support.windows = true;
+            support.x64 = true;
+            support.arm64 = true;
+            support.universal = true;
+        }
+        for key in self.distribution.binary.keys() {
+            let low = key.to_ascii_lowercase();
+            if low.starts_with("linux") {
+                support.linux = true;
+            } else if low.starts_with("darwin") {
+                support.macos = true;
+            } else if low.starts_with("win") {
+                support.windows = true;
+            }
+            if low.contains("x86_64") || low.contains("x64") {
+                support.x64 = true;
+            }
+            if low.contains("aarch64") || low.contains("arm64") {
+                support.arm64 = true;
+            }
+        }
+        support
+    }
+
+    /// Checks whether this agent can be installed on the current OS/architecture and toolchain.
+    #[must_use]
+    pub fn check_compatibility(&self) -> AcpCompatibility {
+        if self.distribution.binary.contains_key(current_target_key()) {
+            return AcpCompatibility::Supported;
+        }
+        if self.distribution.npx.is_some() {
+            if acp_tool_on_path("npx") {
+                return AcpCompatibility::Supported;
+            }
+            if self.distribution.uvx.is_some() && acp_tool_on_path("uvx") {
+                return AcpCompatibility::Supported;
+            }
+            return AcpCompatibility::MissingTool { tool: "npx" };
+        }
+        if self.distribution.uvx.is_some() {
+            if acp_tool_on_path("uvx") {
+                return AcpCompatibility::Supported;
+            }
+            return AcpCompatibility::MissingTool { tool: "uvx" };
+        }
+
+        let support = self.platform_support();
+        let mut os_list = Vec::new();
+        if support.linux {
+            os_list.push("Linux");
+        }
+        if support.macos {
+            os_list.push("macOS");
+        }
+        if support.windows {
+            os_list.push("Windows");
+        }
+        let mut arch_list = Vec::new();
+        if support.x64 {
+            arch_list.push("x64");
+        }
+        if support.arm64 {
+            arch_list.push("arm64");
+        }
+        let os_desc = if os_list.is_empty() {
+            "other OS".to_owned()
+        } else {
+            os_list.join("/")
+        };
+        let arch_desc = if arch_list.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", arch_list.join("/"))
+        };
+        AcpCompatibility::UnsupportedPlatform {
+            reason: format!("Requires {os_desc}{arch_desc}"),
+        }
+    }
+}
+
 /// Supported distribution targets for an ACP agent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AcpDistribution {
@@ -492,6 +646,21 @@ pub fn resolve_installed_acp_command(agent: &AcpRegistryAgent) -> Option<AcpReso
 pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand, AgentError> {
     if let Some(existing) = resolve_installed_acp_command(agent) {
         return Ok(existing);
+    }
+    match agent.check_compatibility() {
+        AcpCompatibility::Supported => {}
+        AcpCompatibility::UnsupportedPlatform { reason } => {
+            return Err(AgentError::Config(format!(
+                "{} is not compatible with this system: {reason}",
+                agent.name
+            )));
+        }
+        AcpCompatibility::MissingTool { tool } => {
+            return Err(AgentError::Config(format!(
+                "{} requires `{tool}` on PATH to run",
+                agent.name
+            )));
+        }
     }
 
     let target = current_target_key();

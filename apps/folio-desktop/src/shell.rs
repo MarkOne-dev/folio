@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use folio_agent::acp::{AcpSessionHandle, AcpSessionOptions};
 use folio_agent::acp_registry::{
-    AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry, fetch_antigravity_usage,
-    install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
+    AcpCompatibility, AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry,
+    fetch_antigravity_usage, install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
 };
 use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
 use folio_agent::lsp_registry::{
-    LspRegistryPackage, discover_installed_lsp_names, fetch_lsp_registry, install_lsp_package,
-    load_cached_lsp_registry, preferred_lsp_names_for_extension, resolve_lsp_command,
-    uninstall_lsp_package,
+    LspCompatibility, LspRegistryPackage, discover_installed_lsp_names, fetch_lsp_registry,
+    install_lsp_package, load_cached_lsp_registry, preferred_lsp_names_for_extension,
+    resolve_lsp_command, uninstall_lsp_package,
 };
 use folio_agent::migration::inspect_workspace_structure;
 use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
@@ -78,13 +78,15 @@ use crate::agent_panel::{
 };
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
+use crate::diagnostics::{UnifiedDiagnostic, unify_diagnostics};
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::git_panel::{
     ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
     lane_color, render_commit_detail, render_graph_lanes, status_letter,
 };
-use crate::lsp_editor::{FolioLspEditorProvider, sync_lsp_diagnostics_to_editor};
+use crate::icons::FolioIcon;
+use crate::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
 use crate::new_project_modal::{
     NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
 };
@@ -107,6 +109,7 @@ use crate::syntax_theme::apply_folio_highlight_theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgentSettingsTab {
+    General,
     Providers,
     AcpRegistry,
 }
@@ -246,6 +249,11 @@ pub struct FolioShell {
     _lsp_filter_sub: Subscription,
     lsp_only_installed: Option<bool>,
     lsp_registry_status: Option<String>,
+    lsp_refreshing: bool,
+    installing_lsp_names: BTreeSet<String>,
+    lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    lsp_anim_tick: u64,
+    lsp_anim_task: Option<Task<()>>,
     lsp_clients: HashMap<String, LspClientHandle>,
     lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
     lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,
@@ -260,6 +268,9 @@ pub struct FolioShell {
     acp_registry_filter: String,
     acp_registry_only_installed: Option<bool>,
     acp_registry_status: Option<String>,
+    acp_refreshing: bool,
+    installing_acp_ids: BTreeSet<String>,
+    acp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
     agent_settings_tab: AgentSettingsTab,
     agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
     agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
@@ -711,6 +722,11 @@ impl FolioShell {
             _lsp_filter_sub: lsp_filter_sub,
             lsp_only_installed: None,
             lsp_registry_status: None,
+            lsp_refreshing: false,
+            installing_lsp_names: BTreeSet::new(),
+            lsp_recent_reactions: HashMap::new(),
+            lsp_anim_tick: 0,
+            lsp_anim_task: None,
             lsp_clients: HashMap::new(),
             lsp_event_tx,
             lsp_event_rx,
@@ -730,6 +746,9 @@ impl FolioShell {
             acp_registry_filter: String::new(),
             acp_registry_only_installed: None,
             acp_registry_status: None,
+            acp_refreshing: false,
+            installing_acp_ids: BTreeSet::new(),
+            acp_recent_reactions: HashMap::new(),
             agent_settings_tab: AgentSettingsTab::Providers,
             agent_event_rx: None,
             agent_perm_tx: None,
@@ -868,6 +887,7 @@ impl FolioShell {
                 if active.as_ref() == Some(&document_id) {
                     self.preview = content;
                     self.diagnostics = diagnostics;
+                    self.sync_all_editor_diagnostics(cx);
                     cx.notify();
                 } else {
                     cx.notify();
@@ -894,6 +914,7 @@ impl FolioShell {
                 if active.as_ref() == Some(&document_id) {
                     self.diagnostics.clear();
                     self.preview = PreviewContent::Empty;
+                    self.sync_all_editor_diagnostics(cx);
                     cx.notify();
                 }
             }
@@ -969,6 +990,7 @@ impl FolioShell {
                 .collect();
             if is_active {
                 self.diagnostics = diags;
+                self.sync_all_editor_diagnostics(cx);
             }
             if preview_enabled {
                 for url in urls {
@@ -3229,6 +3251,7 @@ impl FolioShell {
                     if let Some(path) = abs_path {
                         self.notify_lsp_document(&path, &text_clone, false, cx);
                     }
+                    self.sync_all_editor_diagnostics(cx);
                 }
             }
         }
@@ -4880,14 +4903,24 @@ impl FolioShell {
     fn build_agent_extra_context(&self, cx: &Context<Self>) -> Option<String> {
         let mut sections = Vec::new();
         if self.agent_panel.attach_diagnostics {
-            if self.diagnostics.is_empty() {
+            let unified = self.unified_diagnostics();
+            if unified.is_empty() {
                 sections.push("### Attached @diagnostics\nNo compiler diagnostics.".to_owned());
             } else {
                 use std::fmt::Write as _;
                 let mut text = String::from("### Attached @diagnostics\n");
-                for d in self.diagnostics.iter().take(20) {
-                    let msg = self.t(d.message());
-                    let _ = writeln!(text, "- {:?} ({:?}): {}", d.source(), d.severity(), msg);
+                for d in unified.iter().take(20) {
+                    let _ = writeln!(
+                        text,
+                        "- {}:{}:{} [{:?} / {}] ({:?}): {}",
+                        d.doc_id,
+                        d.start_line,
+                        d.start_col,
+                        d.source,
+                        d.code,
+                        d.severity,
+                        d.message
+                    );
                 }
                 sections.push(text);
             }
@@ -5069,6 +5102,7 @@ impl FolioShell {
                 .await;
             if let Ok(res) = result {
                 let _ = this.update(cx, |shell, cx| {
+                    shell.acp_refreshing = false;
                     match res {
                         Ok((agents, installed)) => {
                             shell.agent_panel.acp_registry = agents;
@@ -5087,8 +5121,33 @@ impl FolioShell {
     }
 
     fn install_acp_registry_agent(&mut self, agent: AcpRegistryAgent, cx: &mut Context<Self>) {
-        self.acp_registry_status = Some(format!("Installing {}…", agent.name));
         let agent_id = agent.id.clone();
+        if self.installing_acp_ids.contains(&agent_id) {
+            return;
+        }
+        match agent.check_compatibility() {
+            AcpCompatibility::Supported => {}
+            AcpCompatibility::UnsupportedPlatform { reason } => {
+                self.acp_registry_status = Some(format!("{}: {reason}", agent.name));
+                self.acp_recent_reactions
+                    .insert(agent_id, (false, Some(reason), std::time::Instant::now()));
+                self.ensure_lsp_animation_ticker(cx);
+                cx.notify();
+                return;
+            }
+            AcpCompatibility::MissingTool { tool } => {
+                let reason = format!("Requires `{tool}` on PATH");
+                self.acp_registry_status = Some(format!("{}: {reason}", agent.name));
+                self.acp_recent_reactions
+                    .insert(agent_id, (false, Some(reason), std::time::Instant::now()));
+                self.ensure_lsp_animation_ticker(cx);
+                cx.notify();
+                return;
+            }
+        }
+        self.installing_acp_ids.insert(agent_id.clone());
+        self.acp_registry_status = Some(format!("Installing {}…", agent.name));
+        self.ensure_lsp_animation_ticker(cx);
         let agent_name = agent.name.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -5101,15 +5160,24 @@ impl FolioShell {
                 .await;
             if let Ok(res) = result {
                 let _ = this.update(cx, |shell, cx| {
+                    shell.installing_acp_ids.remove(&agent_id);
                     match res {
                         Ok(_) => {
-                            shell.agent_panel.installed_acp_ids.insert(agent_id);
+                            shell.agent_panel.installed_acp_ids.insert(agent_id.clone());
                             shell.acp_registry_status = Some(format!("Installed {agent_name}"));
+                            shell
+                                .acp_recent_reactions
+                                .insert(agent_id, (true, None, std::time::Instant::now()));
                         }
                         Err(err) => {
-                            shell.acp_registry_status = Some(format!("Install error: {err}"));
+                            let msg = err.to_string();
+                            shell.acp_registry_status = Some(format!("Install error: {msg}"));
+                            shell
+                                .acp_recent_reactions
+                                .insert(agent_id, (false, Some(msg), std::time::Instant::now()));
                         }
                     }
+                    shell.ensure_lsp_animation_ticker(cx);
                     cx.notify();
                 });
             }
@@ -5122,10 +5190,16 @@ impl FolioShell {
         let _ = remove_acp_agent(id);
         self.agent_panel.installed_acp_ids.remove(id);
         self.acp_registry_status = Some(format!("Removed {id}"));
+        self.acp_recent_reactions.insert(
+            id.to_owned(),
+            (true, Some("Removed".to_owned()), std::time::Instant::now()),
+        );
+        self.ensure_lsp_animation_ticker(cx);
         cx.notify();
     }
 
     fn render_agent_settings_tabbed(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_general = self.agent_settings_tab == AgentSettingsTab::General;
         let is_providers = self.agent_settings_tab == AgentSettingsTab::Providers;
         let is_acp = self.agent_settings_tab == AgentSettingsTab::AcpRegistry;
 
@@ -5138,6 +5212,19 @@ impl FolioShell {
             .bg(cx.theme().secondary)
             .border_1()
             .border_color(cx.theme().border)
+            .child(
+                if is_general {
+                    Button::new("agent-tab-general").primary()
+                } else {
+                    Button::new("agent-tab-general").ghost()
+                }
+                .xsmall()
+                .label("General")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.agent_settings_tab = AgentSettingsTab::General;
+                    cx.notify();
+                })),
+            )
             .child(
                 if is_providers {
                     Button::new("agent-tab-providers").primary()
@@ -5168,10 +5255,14 @@ impl FolioShell {
                 })),
             );
 
-        let content = if is_providers {
-            self.render_llm_providers_settings(cx).into_any_element()
-        } else {
-            self.render_acp_registry_settings(cx).into_any_element()
+        let content = match self.agent_settings_tab {
+            AgentSettingsTab::General => self.render_acp_options_card(cx).into_any_element(),
+            AgentSettingsTab::Providers => {
+                self.render_llm_providers_settings(cx).into_any_element()
+            }
+            AgentSettingsTab::AcpRegistry => {
+                self.render_acp_registry_settings(cx).into_any_element()
+            }
         };
 
         div()
@@ -5399,10 +5490,357 @@ impl FolioShell {
     }
 
     #[expect(clippy::too_many_lines)]
+    fn render_acp_agent_card(
+        &self,
+        idx: usize,
+        agent: &AcpRegistryAgent,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+        let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
+        let is_installing = self.installing_acp_ids.contains(&agent.id);
+        let compat = agent.check_compatibility();
+        let reaction = self.acp_recent_reactions.get(&agent.id);
+        let frame_idx =
+            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
+        let spinner = SPINNER_FRAMES[frame_idx];
+
+        let (border_color, card_bg) = if is_installing {
+            let pulse = if self.lsp_anim_tick % 2 == 0 {
+                0.75
+            } else {
+                0.45
+            };
+            (
+                cx.theme().primary.opacity(pulse),
+                cx.theme().primary.opacity(0.06),
+            )
+        } else if let Some((ok, _, ts)) = reaction {
+            let elapsed = ts.elapsed().as_secs_f32();
+            let fade = (1.0 - (elapsed / 2.4)).clamp(0.15, 1.0);
+            if *ok {
+                (
+                    cx.theme().success.opacity(0.8 * fade),
+                    cx.theme().success.opacity(0.08 * fade),
+                )
+            } else {
+                (
+                    cx.theme().danger.opacity(0.85 * fade),
+                    cx.theme().danger.opacity(0.08 * fade),
+                )
+            }
+        } else {
+            (cx.theme().border, cx.theme().secondary)
+        };
+
+        let mut title_row = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(crate::icons::acp_agent_icon_element(&agent.id, 16.0, cx))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(agent.name.clone()),
+            );
+
+        if !agent.version.trim().is_empty() {
+            let ver = if agent.version.starts_with('v') {
+                agent.version.clone()
+            } else {
+                format!("v{}", agent.version)
+            };
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ver),
+            );
+        }
+
+        for ch in agent.distribution_channels() {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().primary.opacity(0.12))
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().primary)
+                    .child(ch),
+            );
+        }
+
+        if let Some(license) = agent.license.as_deref().filter(|l| !l.trim().is_empty()) {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(license.to_owned()),
+            );
+        }
+
+        let support = agent.platform_support();
+        let mut meta_row = div().h_flex().items_center().gap_2().flex_wrap();
+        let mut os_icons = div().h_flex().items_center().gap_1();
+        if support.linux {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::Linux)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        if support.macos {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::MacOs)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        if support.windows {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::Windows)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        meta_row = meta_row.child(os_icons);
+
+        let arch_label = match (support.x64, support.arm64, support.universal) {
+            (_, _, true) => "Universal (x64 / arm64)",
+            (true, true, false) => "x64 · arm64",
+            (true, false, false) => "x64",
+            (false, true, false) => "arm64",
+            (false, false, false) => "Platform-specific",
+        };
+        meta_row = meta_row.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(cx.theme().muted_foreground)
+                .child(arch_label),
+        );
+
+        if let Some(website) = agent.website.clone().filter(|u| !u.trim().is_empty()) {
+            meta_row = meta_row.child(
+                Button::new(ElementId::Name(format!("acp-web-{idx}").into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::ExternalLink)
+                    .label("Website")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.open_url(&website);
+                    })),
+            );
+        }
+        if let Some(repo) = agent.repository.clone().filter(|u| !u.trim().is_empty()) {
+            meta_row = meta_row.child(
+                Button::new(ElementId::Name(format!("acp-repo-{idx}").into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::GitBranch)
+                    .label("Repo")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.open_url(&repo);
+                    })),
+            );
+        }
+
+        if let Some((ok, Some(note), _)) = reaction {
+            let color = if *ok {
+                cx.theme().success
+            } else {
+                cx.theme().danger
+            };
+            meta_row = meta_row.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(color)
+                    .child(note.clone()),
+            );
+        } else if !installed {
+            match &compat {
+                AcpCompatibility::Supported => {}
+                AcpCompatibility::UnsupportedPlatform { reason } => {
+                    meta_row = meta_row.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().warning.opacity(0.14))
+                            .text_size(px(10.0))
+                            .text_color(cx.theme().warning)
+                            .child(reason.clone()),
+                    );
+                }
+                AcpCompatibility::MissingTool { tool } => {
+                    meta_row = meta_row.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().warning.opacity(0.14))
+                            .text_size(px(10.0))
+                            .text_color(cx.theme().warning)
+                            .child(format!("Requires `{tool}` on PATH")),
+                    );
+                }
+            }
+        }
+
+        let agent_owned = agent.clone();
+        let id_remove = agent.id.clone();
+        let kind_open = ThreadKind::AcpAgent {
+            id: agent.id.clone(),
+            name: agent.name.clone(),
+        };
+
+        let action_el = if is_installing {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .px_2p5()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().primary.opacity(0.14))
+                .text_xs()
+                .text_color(cx.theme().primary)
+                .child(spinner)
+                .child("Installing…")
+                .into_any_element()
+        } else if installed {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().success.opacity(0.14))
+                        .text_size(px(10.0))
+                        .text_color(cx.theme().success)
+                        .child("● Installed"),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("acp-open-{idx}").into()))
+                        .primary()
+                        .xsmall()
+                        .label("Open")
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            this.settings_open = false;
+                            this.agent_panel.open = true;
+                            this.start_new_agent_thread_kind(&kind_open, win, cx);
+                        })),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("acp-remove-{idx}").into()))
+                        .outline()
+                        .xsmall()
+                        .label("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_acp_registry_agent(&id_remove, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            match compat {
+                AcpCompatibility::Supported => {
+                    Button::new(ElementId::Name(format!("acp-install-{idx}").into()))
+                        .primary()
+                        .xsmall()
+                        .label("Install")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.install_acp_registry_agent(agent_owned.clone(), cx);
+                        }))
+                        .into_any_element()
+                }
+                AcpCompatibility::UnsupportedPlatform { .. } => {
+                    Button::new(ElementId::Name(format!("acp-incompatible-{idx}").into()))
+                        .outline()
+                        .xsmall()
+                        .disabled(true)
+                        .label("Incompatible")
+                        .into_any_element()
+                }
+                AcpCompatibility::MissingTool { tool } => {
+                    Button::new(ElementId::Name(format!("acp-missing-tool-{idx}").into()))
+                        .outline()
+                        .xsmall()
+                        .disabled(true)
+                        .label(format!("Needs {tool}"))
+                        .into_any_element()
+                }
+            }
+        };
+
+        div()
+            .id(ElementId::Name(format!("acp-reg-row-{idx}").into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_3()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(border_color)
+            .bg(card_bg)
+            .hover(|s| {
+                s.bg(cx.theme().accent.opacity(0.32))
+                    .border_color(cx.theme().primary.opacity(0.45))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(title_row)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(agent.description.clone()),
+                    )
+                    .child(meta_row),
+            )
+            .child(action_el)
+    }
+
+    #[expect(clippy::too_many_lines)]
     fn render_acp_registry_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
         let total_count = self.agent_panel.acp_registry.len();
         let installed_count = self.agent_panel.installed_acp_ids.len();
         let needle = self.acp_registry_filter.trim().to_ascii_lowercase();
+        let frame_idx =
+            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
+        let spinner = SPINNER_FRAMES[frame_idx];
         let filtered: Vec<&AcpRegistryAgent> = self
             .agent_panel
             .acp_registry
@@ -5422,13 +5860,7 @@ impl FolioShell {
             .take(50)
             .collect();
 
-        let mut list = div()
-            .id("acp-registry-list")
-            .w_full()
-            .max_h(px(420.0))
-            .overflow_y_scrollbar()
-            .v_flex()
-            .gap_2();
+        let mut list = div().w_full().v_flex().gap_2();
 
         if filtered.is_empty() {
             list = list.child(
@@ -5444,114 +5876,30 @@ impl FolioShell {
             );
         } else {
             for (idx, agent) in filtered.into_iter().enumerate() {
-                let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
-                let agent_owned = agent.clone();
-                let id_remove = agent.id.clone();
-                let kind_open = ThreadKind::AcpAgent {
-                    id: agent.id.clone(),
-                    name: agent.name.clone(),
-                };
-
-                list = list.child(
-                    div()
-                        .id(ElementId::Name(format!("acp-reg-row-{idx}").into()))
-                        .w_full()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .px_3p5()
-                        .py_2p5()
-                        .rounded(cx.theme().radius_lg)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().secondary)
-                        .child(
-                            div()
-                                .v_flex()
-                                .gap_1()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(crate::icons::acp_agent_icon_element(
-                                            &agent.id, 16.0, cx,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(cx.theme().foreground)
-                                                .child(agent.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!("v{}", agent.version)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!("ID: {}", agent.id)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(agent.description.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .children(installed.then(|| {
-                                    Button::new(ElementId::Name(format!("acp-open-{idx}").into()))
-                                        .primary()
-                                        .small()
-                                        .label("Open")
-                                        .on_click(cx.listener(move |this, _, win, cx| {
-                                            this.settings_open = false;
-                                            this.agent_panel.open = true;
-                                            this.start_new_agent_thread_kind(&kind_open, win, cx);
-                                        }))
-                                }))
-                                .child(if installed {
-                                    Button::new(ElementId::Name(format!("acp-remove-{idx}").into()))
-                                        .outline()
-                                        .small()
-                                        .label("Remove")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.remove_acp_registry_agent(&id_remove, cx);
-                                        }))
-                                } else {
-                                    Button::new(ElementId::Name(
-                                        format!("acp-install-{idx}").into(),
-                                    ))
-                                    .primary()
-                                    .small()
-                                    .label("Install")
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.install_acp_registry_agent(
-                                                agent_owned.clone(),
-                                                cx,
-                                            );
-                                        },
-                                    ))
-                                }),
-                        ),
-                );
+                list = list.child(self.render_acp_agent_card(idx, agent, cx));
             }
         }
+
+        let refresh_btn = if self.acp_refreshing {
+            Button::new("acp-registry-refresh")
+                .outline()
+                .xsmall()
+                .disabled(true)
+                .label(format!("{spinner} Refreshing…"))
+        } else {
+            Button::new("acp-registry-refresh")
+                .outline()
+                .xsmall()
+                .icon(LucideIcon::RefreshCw)
+                .label("Refresh")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.acp_refreshing = true;
+                    this.acp_registry_status = Some("Syncing registry…".to_owned());
+                    this.ensure_lsp_animation_ticker(cx);
+                    Self::refresh_acp_registry(cx);
+                    cx.notify();
+                }))
+        };
 
         div()
             .w_full()
@@ -5571,22 +5919,21 @@ impl FolioShell {
                                 "{total_count} official ACP agents · {installed_count} installed"
                             )),
                     )
-                    .child(
-                        Button::new("acp-registry-refresh")
-                            .outline()
-                            .small()
-                            .label("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.acp_registry_status = Some("Syncing registry…".to_owned());
-                                Self::refresh_acp_registry(cx);
-                                cx.notify();
-                            })),
-                    ),
+                    .child(refresh_btn),
             )
             .children(self.acp_registry_status.as_ref().map(|status| {
+                let is_busy = self.acp_refreshing || !self.installing_acp_ids.is_empty();
                 div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().primary.opacity(0.08))
                     .text_xs()
                     .text_color(cx.theme().primary)
+                    .children(is_busy.then_some(spinner))
                     .child(status.clone())
             }))
             .child(
@@ -5652,7 +5999,6 @@ impl FolioShell {
                             ),
                     ),
             )
-            .child(self.render_acp_options_card(cx))
             .child(list)
     }
 
@@ -9584,8 +9930,53 @@ impl FolioShell {
         col
     }
 
+    fn ensure_lsp_animation_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.lsp_anim_task.is_some() {
+            return;
+        }
+        self.lsp_anim_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_running = this
+                    .update(cx, |shell, cx| {
+                        let now = std::time::Instant::now();
+                        shell
+                            .lsp_recent_reactions
+                            .retain(|_, (_, _, ts)| now.duration_since(*ts).as_millis() < 2400);
+                        shell
+                            .acp_recent_reactions
+                            .retain(|_, (_, _, ts)| now.duration_since(*ts).as_millis() < 2400);
+                        let active = shell.lsp_refreshing
+                            || shell.acp_refreshing
+                            || !shell.installing_lsp_names.is_empty()
+                            || !shell.installing_acp_ids.is_empty()
+                            || !shell.lsp_recent_reactions.is_empty()
+                            || !shell.acp_recent_reactions.is_empty();
+                        if active {
+                            shell.lsp_anim_tick = shell.lsp_anim_tick.wrapping_add(1);
+                            cx.notify();
+                        } else {
+                            shell.lsp_anim_task = None;
+                        }
+                        active
+                    })
+                    .unwrap_or(false);
+                if !keep_running {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn refresh_lsp_registry(&mut self, cx: &mut Context<Self>) {
+        if self.lsp_refreshing {
+            return;
+        }
+        self.lsp_refreshing = true;
         self.lsp_registry_status = Some("Fetching mason-registry…".to_owned());
+        self.ensure_lsp_animation_ticker(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -9593,6 +9984,7 @@ impl FolioShell {
                 .spawn(async move { fetch_lsp_registry() })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.lsp_refreshing = false;
                 match res {
                     Ok(pkgs) => {
                         shell.installed_lsp_names = discover_installed_lsp_names(&pkgs);
@@ -9612,7 +10004,32 @@ impl FolioShell {
 
     fn install_lsp_server(&mut self, pkg: LspRegistryPackage, cx: &mut Context<Self>) {
         let name = pkg.name.clone();
+        if self.installing_lsp_names.contains(&name) {
+            return;
+        }
+        match pkg.check_compatibility() {
+            LspCompatibility::Supported => {}
+            LspCompatibility::UnsupportedPlatform { reason } => {
+                self.lsp_registry_status = Some(format!("{name}: {reason}"));
+                self.lsp_recent_reactions
+                    .insert(name, (false, Some(reason), std::time::Instant::now()));
+                self.ensure_lsp_animation_ticker(cx);
+                cx.notify();
+                return;
+            }
+            LspCompatibility::MissingTool { tool } => {
+                let reason = format!("Requires `{tool}` on PATH");
+                self.lsp_registry_status = Some(format!("{name}: {reason}"));
+                self.lsp_recent_reactions
+                    .insert(name, (false, Some(reason), std::time::Instant::now()));
+                self.ensure_lsp_animation_ticker(cx);
+                cx.notify();
+                return;
+            }
+        }
+        self.installing_lsp_names.insert(name.clone());
         self.lsp_registry_status = Some(format!("Installing {name}…"));
+        self.ensure_lsp_animation_ticker(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -9620,16 +10037,25 @@ impl FolioShell {
                 .spawn(async move { install_lsp_package(&pkg) })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.installing_lsp_names.remove(&name);
                 match res {
                     Ok(_) => {
                         shell.installed_lsp_names =
                             discover_installed_lsp_names(&shell.lsp_registry);
                         shell.lsp_registry_status = Some(format!("Installed {name}"));
+                        shell
+                            .lsp_recent_reactions
+                            .insert(name, (true, None, std::time::Instant::now()));
                     }
                     Err(err) => {
-                        shell.lsp_registry_status = Some(format!("Failed {name}: {err}"));
+                        let msg = err.to_string();
+                        shell.lsp_registry_status = Some(format!("Failed {name}: {msg}"));
+                        shell
+                            .lsp_recent_reactions
+                            .insert(name, (false, Some(msg), std::time::Instant::now()));
                     }
                 }
+                shell.ensure_lsp_animation_ticker(cx);
                 cx.notify();
             });
         })
@@ -9639,11 +10065,21 @@ impl FolioShell {
     fn uninstall_lsp_server(&mut self, name: &str, cx: &mut Context<Self>) {
         self.lsp_clients.remove(name);
         if let Err(err) = uninstall_lsp_package(name) {
-            self.lsp_registry_status = Some(err.to_string());
+            let msg = err.to_string();
+            self.lsp_registry_status = Some(msg.clone());
+            self.lsp_recent_reactions.insert(
+                name.to_owned(),
+                (false, Some(msg), std::time::Instant::now()),
+            );
         } else {
             self.installed_lsp_names.remove(name);
             self.lsp_registry_status = Some(format!("Removed {name}"));
+            self.lsp_recent_reactions.insert(
+                name.to_owned(),
+                (true, Some("Removed".to_owned()), std::time::Instant::now()),
+            );
         }
+        self.ensure_lsp_animation_ticker(cx);
         cx.notify();
     }
 
@@ -9668,22 +10104,41 @@ impl FolioShell {
                 }
             }
         }
-        if !updated_paths.is_empty()
-            && let Some(ws) = &self.workspace
-        {
-            let ws_root = ws.root().to_path_buf();
-            for path in updated_paths {
-                let items = self
-                    .lsp_diagnostics
-                    .get(&path)
-                    .map_or(&[][..], Vec::as_slice);
-                for pe in self.pane_editors.values() {
-                    if let Some(doc_id) = &pe.doc_id
-                        && ws_root.join(doc_id.as_str()) == path
-                    {
-                        sync_lsp_diagnostics_to_editor(&pe.editor, items, cx);
-                    }
+        if !updated_paths.is_empty() {
+            self.sync_all_editor_diagnostics(cx);
+        }
+    }
+
+    fn unified_diagnostics(&self) -> Vec<UnifiedDiagnostic> {
+        let mut texts: HashMap<String, String> = HashMap::new();
+        if let Some(ws) = &self.workspace {
+            for diag in &self.diagnostics {
+                let id_str = diag.document_id().as_str();
+                if !texts.contains_key(id_str)
+                    && let Some(buf) = ws.buffer(diag.document_id())
+                {
+                    texts.insert(id_str.to_owned(), buf.text());
                 }
+            }
+        }
+        let ws_root = self
+            .workspace
+            .as_ref()
+            .map(folio_workspace::Workspace::root);
+        unify_diagnostics(
+            &self.diagnostics,
+            &self.lsp_diagnostics,
+            ws_root,
+            |doc_id| texts.get(doc_id).map_or("", String::as_str),
+            |msg| self.t(msg),
+        )
+    }
+
+    fn sync_all_editor_diagnostics(&self, cx: &mut Context<Self>) {
+        let unified = self.unified_diagnostics();
+        for pe in self.pane_editors.values() {
+            if let Some(doc_id) = &pe.doc_id {
+                sync_unified_diagnostics_to_editor(&pe.editor, doc_id.as_str(), &unified, cx);
             }
         }
     }
@@ -9769,10 +10224,345 @@ impl FolioShell {
     }
 
     #[expect(clippy::too_many_lines)]
+    fn render_lsp_package_card(
+        &self,
+        idx: usize,
+        pkg: &LspRegistryPackage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+        let is_installed = self.installed_lsp_names.contains(&pkg.name);
+        let is_installing = self.installing_lsp_names.contains(&pkg.name);
+        let compat = pkg.check_compatibility();
+        let reaction = self.lsp_recent_reactions.get(&pkg.name);
+        let frame_idx =
+            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
+        let spinner = SPINNER_FRAMES[frame_idx];
+
+        let (border_color, card_bg) = if is_installing {
+            let pulse = if self.lsp_anim_tick % 2 == 0 {
+                0.75
+            } else {
+                0.45
+            };
+            (
+                cx.theme().primary.opacity(pulse),
+                cx.theme().primary.opacity(0.06),
+            )
+        } else if let Some((ok, _, ts)) = reaction {
+            let elapsed = ts.elapsed().as_secs_f32();
+            let fade = (1.0 - (elapsed / 2.4)).clamp(0.15, 1.0);
+            if *ok {
+                (
+                    cx.theme().success.opacity(0.8 * fade),
+                    cx.theme().success.opacity(0.08 * fade),
+                )
+            } else {
+                (
+                    cx.theme().danger.opacity(0.85 * fade),
+                    cx.theme().danger.opacity(0.08 * fade),
+                )
+            }
+        } else {
+            (cx.theme().border, cx.theme().secondary)
+        };
+
+        let mut title_row = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(pkg.name.clone()),
+            );
+
+        if let Some(ver) = pkg.version() {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ver),
+            );
+        }
+
+        title_row = title_row.child(
+            div()
+                .flex_shrink_0()
+                .px_1p5()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().primary.opacity(0.12))
+                .text_size(px(10.0))
+                .text_color(cx.theme().primary)
+                .child(pkg.source_ecosystem()),
+        );
+
+        for cat in pkg.categories.iter().filter(|c| *c != "LSP").take(2) {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(cat.clone()),
+            );
+        }
+
+        let langs_shown = pkg.languages.iter().take(3);
+        for lang in langs_shown {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().foreground.opacity(0.8))
+                    .child(lang.clone()),
+            );
+        }
+        if pkg.languages.len() > 3 {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("+{}", pkg.languages.len() - 3)),
+            );
+        }
+
+        let support = pkg.platform_support();
+        let mut meta_row = div().h_flex().items_center().gap_2().flex_wrap();
+        let mut os_icons = div().h_flex().items_center().gap_1();
+        if support.linux {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::Linux)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        if support.macos {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::MacOs)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        if support.windows {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::Windows)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        meta_row = meta_row.child(os_icons);
+
+        let arch_label = match (support.x64, support.arm64, support.universal) {
+            (_, _, true) => "Universal (x64 / arm64)",
+            (true, true, false) => "x64 · arm64",
+            (true, false, false) => "x64",
+            (false, true, false) => "arm64",
+            (false, false, false) => "Platform-specific",
+        };
+        meta_row = meta_row.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(cx.theme().muted_foreground)
+                .child(arch_label),
+        );
+
+        if let Some(homepage) = pkg.homepage.clone() {
+            meta_row = meta_row.child(
+                Button::new(ElementId::Name(format!("lsp-docs-{idx}").into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::ExternalLink)
+                    .label("Docs")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.open_url(&homepage);
+                    })),
+            );
+        }
+
+        if let Some((ok, Some(note), _)) = reaction {
+            let color = if *ok {
+                cx.theme().success
+            } else {
+                cx.theme().danger
+            };
+            meta_row = meta_row.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(color)
+                    .child(note.clone()),
+            );
+        } else if !is_installed {
+            match &compat {
+                LspCompatibility::Supported => {}
+                LspCompatibility::UnsupportedPlatform { reason } => {
+                    meta_row = meta_row.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().warning.opacity(0.14))
+                            .text_size(px(10.0))
+                            .text_color(cx.theme().warning)
+                            .child(reason.clone()),
+                    );
+                }
+                LspCompatibility::MissingTool { tool } => {
+                    meta_row = meta_row.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().warning.opacity(0.14))
+                            .text_size(px(10.0))
+                            .text_color(cx.theme().warning)
+                            .child(format!("Requires `{tool}` on PATH")),
+                    );
+                }
+            }
+        }
+
+        let pkg_clone = pkg.clone();
+        let name_owned = pkg.name.clone();
+        let action_el = if is_installing {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .px_2p5()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().primary.opacity(0.14))
+                .text_xs()
+                .text_color(cx.theme().primary)
+                .child(spinner)
+                .child("Installing…")
+                .into_any_element()
+        } else if is_installed {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().success.opacity(0.14))
+                        .text_size(px(10.0))
+                        .text_color(cx.theme().success)
+                        .child("● Installed"),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("lsp-remove-{idx}").into()))
+                        .outline()
+                        .xsmall()
+                        .label("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.uninstall_lsp_server(&name_owned, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            match compat {
+                LspCompatibility::Supported => {
+                    Button::new(ElementId::Name(format!("lsp-install-{idx}").into()))
+                        .primary()
+                        .xsmall()
+                        .label("Install")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.install_lsp_server(pkg_clone.clone(), cx);
+                        }))
+                        .into_any_element()
+                }
+                LspCompatibility::UnsupportedPlatform { .. } => {
+                    Button::new(ElementId::Name(format!("lsp-incompatible-{idx}").into()))
+                        .outline()
+                        .xsmall()
+                        .disabled(true)
+                        .label("Incompatible")
+                        .into_any_element()
+                }
+                LspCompatibility::MissingTool { tool } => {
+                    Button::new(ElementId::Name(format!("lsp-missing-tool-{idx}").into()))
+                        .outline()
+                        .xsmall()
+                        .disabled(true)
+                        .label(format!("Needs {tool}"))
+                        .into_any_element()
+                }
+            }
+        };
+
+        div()
+            .id(ElementId::Name(format!("lsp-card-{idx}").into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_3()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(border_color)
+            .bg(card_bg)
+            .hover(|s| {
+                s.bg(cx.theme().accent.opacity(0.32))
+                    .border_color(cx.theme().primary.opacity(0.45))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(title_row)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(pkg.description.lines().next().unwrap_or("").to_owned()),
+                    )
+                    .child(meta_row),
+            )
+            .child(action_el)
+    }
+
+    #[expect(clippy::too_many_lines)]
     fn render_languages_lsp_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
         let needle = self.lsp_filter.trim().to_ascii_lowercase();
         let total = self.lsp_registry.len();
         let installed_count = self.installed_lsp_names.len();
+        let frame_idx =
+            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
+        let spinner = SPINNER_FRAMES[frame_idx];
 
         let mut list = div().w_full().v_flex().gap_2();
         if total == 0 {
@@ -9811,94 +10601,26 @@ impl FolioShell {
                 .take(60)
                 .enumerate()
             {
-                let is_installed = self.installed_lsp_names.contains(&pkg.name);
-                let langs = if pkg.languages.is_empty() {
-                    "Generic".to_owned()
-                } else {
-                    pkg.languages.join(", ")
-                };
-                let pkg_clone = pkg.clone();
-                let name_owned = pkg.name.clone();
-                list = list.child(
-                    div()
-                        .w_full()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .p_3()
-                        .rounded(cx.theme().radius_lg)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().secondary)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(cx.theme().foreground)
-                                                .child(pkg.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .truncate()
-                                                .px_1p5()
-                                                .py_0p5()
-                                                .rounded(cx.theme().radius)
-                                                .bg(cx.theme().background)
-                                                .text_size(px(10.0))
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(langs),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(
-                                            pkg.description.lines().next().unwrap_or("").to_owned(),
-                                        ),
-                                ),
-                        )
-                        .child(if is_installed {
-                            Button::new(ElementId::Name(format!("lsp-remove-{idx}").into()))
-                                .outline()
-                                .xsmall()
-                                .label("Remove")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.uninstall_lsp_server(&name_owned, cx);
-                                }))
-                        } else {
-                            Button::new(ElementId::Name(format!("lsp-install-{idx}").into()))
-                                .primary()
-                                .xsmall()
-                                .label("Install")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.install_lsp_server(pkg_clone.clone(), cx);
-                                }))
-                        }),
-                );
+                list = list.child(self.render_lsp_package_card(idx, pkg, cx));
             }
         }
+
+        let refresh_btn = if self.lsp_refreshing {
+            Button::new("lsp-registry-refresh")
+                .outline()
+                .xsmall()
+                .disabled(true)
+                .label(format!("{spinner} Refreshing…"))
+        } else {
+            Button::new("lsp-registry-refresh")
+                .outline()
+                .xsmall()
+                .icon(LucideIcon::RefreshCw)
+                .label("Refresh")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_lsp_registry(cx);
+                }))
+        };
 
         div()
             .w_full()
@@ -9918,21 +10640,21 @@ impl FolioShell {
                                 "{total} language servers · {installed_count} installed"
                             )),
                     )
-                    .child(
-                        Button::new("lsp-registry-refresh")
-                            .outline()
-                            .xsmall()
-                            .icon(LucideIcon::RefreshCw)
-                            .label("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_lsp_registry(cx);
-                            })),
-                    ),
+                    .child(refresh_btn),
             )
             .children(self.lsp_registry_status.as_ref().map(|msg| {
+                let is_busy = self.lsp_refreshing || !self.installing_lsp_names.is_empty();
                 div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().primary.opacity(0.08))
                     .text_xs()
                     .text_color(cx.theme().primary)
+                    .children(is_busy.then_some(spinner))
                     .child(msg.clone())
             }))
             .child(
@@ -11179,8 +11901,7 @@ impl FolioShell {
             self.t(&LocalizedMessage::new(keys::SHELL_STATUS_READY))
         };
         let format_label: Option<SharedString> = self.active_format_label().map(Into::into);
-        let lsp_diag_count: usize = self.lsp_diagnostics.values().map(Vec::len).sum();
-        let diag_count = self.diagnostics.len() + lsp_diag_count;
+        let diag_count = self.unified_diagnostics().len();
         let git_count = self.git_change_count();
         let explorer_active = self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer;
         let git_active = self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl;
@@ -11452,44 +12173,11 @@ impl Render for FolioShell {
             .branch_switcher_open
             .then(|| self.render_branch_switcher(cx).into_any_element());
         let diagnostics_panel = self.diagnostics_open.then(|| {
-            let active_doc = self.active_doc();
-            let source_text = self
-                .workspace
-                .as_ref()
-                .zip(active_doc.as_ref())
-                .and_then(|(ws, id)| ws.buffer(id))
-                .map(folio_workspace::DocumentBuffer::text)
-                .unwrap_or_default();
-            let mut rows: Vec<DiagnosticRow> = self
-                .diagnostics
+            let rows: Vec<DiagnosticRow> = self
+                .unified_diagnostics()
                 .iter()
-                .map(|diag| {
-                    DiagnosticRow::from_diagnostic(diag, &source_text, self.t(diag.message()))
-                })
+                .map(DiagnosticRow::from_unified)
                 .collect();
-            let ws_root = self.workspace.as_ref().map(|ws| ws.root().to_path_buf());
-            for (path, items) in &self.lsp_diagnostics {
-                let rel = ws_root
-                    .as_ref()
-                    .and_then(|r| path.strip_prefix(r).ok())
-                    .unwrap_or(path.as_path())
-                    .to_string_lossy();
-                for (idx, (server, item)) in items.iter().enumerate() {
-                    let severity = match item.severity {
-                        1 => Severity::Error,
-                        2 => Severity::Warning,
-                        3 => Severity::Info,
-                        _ => Severity::Hint,
-                    };
-                    rows.push(DiagnosticRow {
-                        id: format!("lsp-diag:{rel}:{idx}").into(),
-                        severity,
-                        code: server.clone().into(),
-                        message: item.message.clone().into(),
-                        location: format!("{rel}:{}:{}", item.line, item.col).into(),
-                    });
-                }
-            }
             render_diagnostics_panel(
                 self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
                 self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),

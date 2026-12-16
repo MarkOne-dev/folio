@@ -5,7 +5,9 @@ use std::ops::Range as ByteRange;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem};
+use crate::diagnostics::UnifiedDiagnostic;
+use folio_agent::lsp::LspClientHandle;
+use folio_core::Severity;
 use gpui_kit::component::input::{
     CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, EditorState,
     HoverProvider, Rope, RopeExt as _,
@@ -157,10 +159,12 @@ impl DocumentRangeSemanticTokensProvider for FolioLspEditorProvider {
     }
 }
 
-/// Pushes LSP diagnostics into `EditorState`'s inline `DiagnosticSet` so squiggles render in-editor.
-pub fn sync_lsp_diagnostics_to_editor(
+/// Pushes unified diagnostics (Engine, Analyzer, and External LSP) into `EditorState`'s
+/// inline `DiagnosticSet` so squiggles render in-editor for all sources.
+pub fn sync_unified_diagnostics_to_editor(
     editor: &Entity<EditorState>,
-    items: &[(String, LspDiagnosticItem)],
+    doc_id: &str,
+    items: &[UnifiedDiagnostic],
     cx: &mut App,
 ) {
     editor.update(cx, |state, _cx| {
@@ -168,14 +172,17 @@ pub fn sync_lsp_diagnostics_to_editor(
             return;
         };
         diag_set.clear();
-        for (server, item) in items {
+        for item in items.iter().filter(|d| d.doc_id == doc_id) {
             let severity = match item.severity {
-                1 => DiagnosticSeverity::ERROR,
-                2 => DiagnosticSeverity::WARNING,
-                3 => DiagnosticSeverity::INFORMATION,
-                _ => DiagnosticSeverity::HINT,
+                Severity::Error => DiagnosticSeverity::ERROR,
+                Severity::Warning => DiagnosticSeverity::WARNING,
+                Severity::Info => DiagnosticSeverity::INFORMATION,
+                Severity::Hint => DiagnosticSeverity::HINT,
             };
-            let start = Position::new(item.line.saturating_sub(1), item.col.saturating_sub(1));
+            let start = Position::new(
+                item.start_line.saturating_sub(1),
+                item.start_col.saturating_sub(1),
+            );
             let end = Position::new(
                 item.end_line.saturating_sub(1),
                 item.end_col.saturating_sub(1),
@@ -183,7 +190,7 @@ pub fn sync_lsp_diagnostics_to_editor(
             diag_set.push(Diagnostic {
                 range: Range::new(start, end),
                 severity: Some(severity),
-                source: Some(server.clone()),
+                source: Some(item.code.clone()),
                 message: item.message.clone(),
                 ..Diagnostic::default()
             });

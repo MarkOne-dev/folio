@@ -42,6 +42,196 @@ pub struct LspRegistryPackage {
     pub bin: BTreeMap<String, String>,
 }
 
+/// Operating system and CPU architecture support derived from a `mason-registry` package.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools)]
+pub struct LspPlatformSupport {
+    /// Supports Linux targets.
+    pub linux: bool,
+    /// Supports macOS targets.
+    pub macos: bool,
+    /// Supports Windows targets.
+    pub windows: bool,
+    /// Supports 64-bit x86 (`x64` / `x86_64`) CPUs.
+    pub x64: bool,
+    /// Supports 64-bit ARM (`arm64` / `aarch64`) CPUs.
+    pub arm64: bool,
+    /// Cross-platform package (no OS/arch restriction).
+    pub universal: bool,
+}
+
+/// Compatibility check result for installing an LSP package on the current host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LspCompatibility {
+    /// Package can be installed on this host.
+    Supported,
+    /// Package has no compatible prebuilt binary or unsupported source scheme for this host.
+    UnsupportedPlatform {
+        /// Human-readable reason explaining the required platform.
+        reason: String,
+    },
+    /// Package requires a CLI toolchain (e.g. `npm` or `cargo`) that is missing from `PATH`.
+    MissingTool {
+        /// Required CLI binary name.
+        tool: &'static str,
+    },
+}
+
+impl LspRegistryPackage {
+    /// Extracts the package version from `source.id` (e.g. `v0.15.14`).
+    #[must_use]
+    pub fn version(&self) -> Option<String> {
+        let (_, ver) = self.source.id.split_once('@')?;
+        let clean = ver.split('?').next().unwrap_or(ver).trim();
+        (!clean.is_empty()).then(|| clean.to_owned())
+    }
+
+    /// Returns a user-facing label for the package's distribution ecosystem.
+    #[must_use]
+    pub fn source_ecosystem(&self) -> &'static str {
+        let id = self.source.id.as_str();
+        if id.starts_with("pkg:github/") {
+            "GitHub"
+        } else if id.starts_with("pkg:npm/") {
+            "npm"
+        } else if id.starts_with("pkg:cargo/") {
+            "cargo"
+        } else if id.starts_with("pkg:pypi/") {
+            "PyPI"
+        } else if id.starts_with("pkg:golang/") {
+            "Go"
+        } else if id.starts_with("pkg:openvsx/") {
+            "OpenVSX"
+        } else {
+            "Registry"
+        }
+    }
+
+    /// Summarizes supported operating systems and architectures for display in the UI.
+    #[must_use]
+    pub fn platform_support(&self) -> LspPlatformSupport {
+        if self.source.id.starts_with("pkg:npm/") || self.source.id.starts_with("pkg:cargo/") {
+            return LspPlatformSupport {
+                linux: true,
+                macos: true,
+                windows: true,
+                x64: true,
+                arm64: true,
+                universal: true,
+            };
+        }
+
+        let Some(asset_field) = &self.source.asset else {
+            return LspPlatformSupport {
+                linux: true,
+                macos: true,
+                windows: true,
+                x64: true,
+                arm64: true,
+                universal: true,
+            };
+        };
+
+        let assets: Vec<&MasonAsset> = match asset_field {
+            MasonAssetField::One(a) => vec![a.as_ref()],
+            MasonAssetField::Many(list) => list.iter().collect(),
+        };
+
+        let mut support = LspPlatformSupport::default();
+        for asset in assets {
+            let Some(target) = &asset.target else {
+                support.linux = true;
+                support.macos = true;
+                support.windows = true;
+                support.x64 = true;
+                support.arm64 = true;
+                support.universal = true;
+                continue;
+            };
+            let targets: Vec<&str> = match target {
+                MasonTarget::One(t) => vec![t.as_str()],
+                MasonTarget::Many(list) => list.iter().map(String::as_str).collect(),
+            };
+            for t in targets {
+                let low = t.to_ascii_lowercase();
+                if low.starts_with("linux") {
+                    support.linux = true;
+                } else if low.starts_with("darwin") {
+                    support.macos = true;
+                } else if low.starts_with("win") {
+                    support.windows = true;
+                }
+                if low.contains("x64") || low.contains("x86_64") {
+                    support.x64 = true;
+                }
+                if low.contains("arm64") || low.contains("aarch64") {
+                    support.arm64 = true;
+                }
+            }
+        }
+        support
+    }
+
+    /// Checks whether this package can be installed on the current OS/architecture and toolchain.
+    #[must_use]
+    pub fn check_compatibility(&self) -> LspCompatibility {
+        let purl = self.source.id.as_str();
+        if purl.starts_with("pkg:github/") {
+            if find_matching_asset(self).is_some() {
+                return LspCompatibility::Supported;
+            }
+            let support = self.platform_support();
+            let mut os_list = Vec::new();
+            if support.linux {
+                os_list.push("Linux");
+            }
+            if support.macos {
+                os_list.push("macOS");
+            }
+            if support.windows {
+                os_list.push("Windows");
+            }
+            let mut arch_list = Vec::new();
+            if support.x64 {
+                arch_list.push("x64");
+            }
+            if support.arm64 {
+                arch_list.push("arm64");
+            }
+            let os_desc = if os_list.is_empty() {
+                "other OS".to_owned()
+            } else {
+                os_list.join("/")
+            };
+            let arch_desc = if arch_list.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", arch_list.join("/"))
+            };
+            return LspCompatibility::UnsupportedPlatform {
+                reason: format!("Requires {os_desc}{arch_desc}"),
+            };
+        }
+        if purl.starts_with("pkg:npm/") {
+            return if is_on_path("npm") {
+                LspCompatibility::Supported
+            } else {
+                LspCompatibility::MissingTool { tool: "npm" }
+            };
+        }
+        if purl.starts_with("pkg:cargo/") {
+            return if is_on_path("cargo") {
+                LspCompatibility::Supported
+            } else {
+                LspCompatibility::MissingTool { tool: "cargo" }
+            };
+        }
+        LspCompatibility::UnsupportedPlatform {
+            reason: format!("{} installer not supported yet", self.source_ecosystem()),
+        }
+    }
+}
+
 /// Source block inside a `mason-registry` package.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MasonSource {
@@ -349,6 +539,21 @@ pub fn resolve_lsp_command(pkg: &LspRegistryPackage) -> Option<LspResolvedComman
 ///
 /// Returns [`AgentError`] if no compatible distribution exists or installation fails.
 pub fn install_lsp_package(pkg: &LspRegistryPackage) -> Result<LspResolvedCommand, AgentError> {
+    match pkg.check_compatibility() {
+        LspCompatibility::Supported => {}
+        LspCompatibility::UnsupportedPlatform { reason } => {
+            return Err(AgentError::Provider(format!(
+                "{} is not compatible with this system: {reason}",
+                pkg.name
+            )));
+        }
+        LspCompatibility::MissingTool { tool } => {
+            return Err(AgentError::Provider(format!(
+                "{} requires `{tool}` on PATH to install",
+                pkg.name
+            )));
+        }
+    }
     let root = lsp_install_root()
         .ok_or_else(|| AgentError::Provider("Cannot determine local data directory".to_owned()))?;
     let pkg_dir = root.join(&pkg.name);
@@ -715,6 +920,12 @@ mod tests {
             .collect();
         assert_eq!(lsps.len(), 1);
         assert_eq!(lsps[0].name, "tinymist");
+        assert_eq!(lsps[0].version().as_deref(), Some("v0.15.14"));
+        assert_eq!(lsps[0].source_ecosystem(), "GitHub");
+        let support = lsps[0].platform_support();
+        assert!(support.linux && support.macos && support.windows);
+        assert!(support.x64 && support.arm64);
+        assert!(!support.universal);
         assert_eq!(preferred_lsp_names_for_extension("typ"), &["tinymist"]);
         assert_eq!(preferred_lsp_names_for_extension("md"), &["marksman"]);
     }

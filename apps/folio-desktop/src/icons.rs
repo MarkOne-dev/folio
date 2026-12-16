@@ -20,6 +20,12 @@ pub enum FolioIcon {
     OpenAi,
     /// Google Antigravity arch emblem.
     Antigravity,
+    /// Linux OS emblem.
+    Linux,
+    /// macOS / Apple emblem.
+    MacOs,
+    /// Windows OS emblem.
+    Windows,
 }
 
 impl FolioIcon {
@@ -31,6 +37,9 @@ impl FolioIcon {
             Self::Claude => "icons/folio/claude.svg",
             Self::OpenAi => "icons/folio/openai.svg",
             Self::Antigravity => "icons/folio/antigravity.svg",
+            Self::Linux => "icons/folio/os-linux.svg",
+            Self::MacOs => "icons/folio/os-macos.svg",
+            Self::Windows => "icons/folio/os-windows.svg",
         }
     }
 }
@@ -53,6 +62,9 @@ impl AssetSource for FolioAssets {
             "icons/folio/antigravity.svg" => {
                 Some(include_bytes!("../assets/icons/antigravity.svg"))
             }
+            "icons/folio/os-linux.svg" => Some(include_bytes!("../assets/icons/os-linux.svg")),
+            "icons/folio/os-macos.svg" => Some(include_bytes!("../assets/icons/os-macos.svg")),
+            "icons/folio/os-windows.svg" => Some(include_bytes!("../assets/icons/os-windows.svg")),
             _ => None,
         };
         if let Some(data) = bytes {

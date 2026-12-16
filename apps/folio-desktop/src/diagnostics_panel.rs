@@ -1,6 +1,7 @@
 //! Collapsible diagnostics panel displaying normalized engine and analyzer issues.
 
-use folio_core::{Diagnostic, Severity, SourcePosition};
+use crate::diagnostics::UnifiedDiagnostic;
+use folio_core::Severity;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -20,35 +21,15 @@ pub struct DiagnosticRow {
 }
 
 impl DiagnosticRow {
-    /// Builds a display row from a [`Diagnostic`], active source text, and localized message.
+    /// Builds a display row from a normalized [`UnifiedDiagnostic`].
     #[must_use]
-    pub fn from_diagnostic(
-        diagnostic: &Diagnostic,
-        source_text: &str,
-        message: SharedString,
-    ) -> Self {
-        let pos: SourcePosition = diagnostic.span().start_position(source_text);
-        let location: SharedString = format!(
-            "{}:{}:{}",
-            diagnostic.document_id(),
-            pos.line(),
-            pos.column()
-        )
-        .into();
-        let id: SharedString = format!(
-            "diag:{}:{}:{}:{}",
-            diagnostic.document_id(),
-            diagnostic.span().start(),
-            diagnostic.span().end(),
-            diagnostic.code()
-        )
-        .into();
+    pub fn from_unified(diag: &UnifiedDiagnostic) -> Self {
         Self {
-            id,
-            severity: diagnostic.severity(),
-            code: diagnostic.code().as_str().to_owned().into(),
-            message,
-            location,
+            id: diag.id.clone().into(),
+            severity: diag.severity,
+            code: diag.code.clone().into(),
+            message: diag.message.clone().into(),
+            location: format!("{}:{}:{}", diag.doc_id, diag.start_line, diag.start_col).into(),
         }
     }
 }
