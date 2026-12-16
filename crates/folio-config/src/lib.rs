@@ -49,13 +49,25 @@ pub enum LocalePreference {
 }
 
 /// General appearance and localization settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     /// Active UI language.
     pub locale: LocalePreference,
     /// Active UI theme.
     pub theme: ThemePreference,
+    /// Reopen the most recent workspace automatically on launch.
+    pub restore_last_workspace: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            locale: LocalePreference::default(),
+            theme: ThemePreference::default(),
+            restore_last_workspace: true,
+        }
+    }
 }
 
 /// Automatic file saving strategy in the editor.
@@ -89,6 +101,8 @@ pub struct EditorConfig {
     pub auto_save_mode: AutoSaveMode,
     /// Debounce delay in milliseconds when `auto_save_mode` is `after_delay`.
     pub auto_save_delay_ms: u32,
+    /// Number of spaces per indentation tab stop.
+    pub tab_size: u8,
 }
 
 impl Default for EditorConfig {
@@ -100,6 +114,7 @@ impl Default for EditorConfig {
             auto_save: false,
             auto_save_mode: AutoSaveMode::Off,
             auto_save_delay_ms: 1000,
+            tab_size: 4,
         }
     }
 }
@@ -252,6 +267,10 @@ pub struct TerminalConfig {
     pub max_output_lines: usize,
     /// Maximum command entries kept in scrollback history.
     pub max_entries: usize,
+    /// Optional shell binary override (`None` = system default `$SHELL`).
+    pub default_shell: Option<String>,
+    /// Terminal font size in logical pixels.
+    pub font_size_px: u16,
 }
 
 impl Default for TerminalConfig {
@@ -259,6 +278,8 @@ impl Default for TerminalConfig {
         Self {
             max_output_lines: 500,
             max_entries: 100,
+            default_shell: None,
+            font_size_px: 13,
         }
     }
 }

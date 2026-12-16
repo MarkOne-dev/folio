@@ -92,7 +92,10 @@ use crate::preview::{
 };
 use crate::project_search::{SearchMatch, search_workspace};
 use crate::pty_terminal::PtyTerminalSession;
-use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
+use crate::settings_view::{
+    SettingsCategory, render_action_row, render_settings_card, render_stepper_control,
+    render_toggle_row,
+};
 use crate::syntax_theme::apply_folio_highlight_theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8101,123 +8104,231 @@ impl FolioShell {
     fn render_settings_body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         match self.settings_category {
             SettingsCategory::General => {
-                let theme_label = if cx.theme().mode.is_dark() {
-                    self.t(&LocalizedMessage::new(keys::SHELL_THEME_DARK))
-                } else {
-                    self.t(&LocalizedMessage::new(keys::SHELL_THEME_LIGHT))
-                };
-                div()
-                    .v_flex()
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)),
-                        Button::new("settings-locale-btn")
-                            .ghost()
-                            .small()
-                            .label(self.locale.short_code())
-                            .on_click(cx.listener(Self::toggle_locale)),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME)),
-                        Button::new("settings-theme-btn")
-                            .ghost()
-                            .small()
-                            .label(theme_label)
-                            .on_click(cx.listener(Self::toggle_theme)),
-                        cx,
-                    ))
-                    .into_any_element()
+                let is_dark = cx.theme().mode.is_dark();
+                let is_es = self.locale == UiLocale::Spanish;
+                render_settings_card(
+                    "Appearance & Language",
+                    "Interface theme, language, and startup behavior",
+                    cx,
+                )
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME)),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("settings-theme-dark")
+                                .outline()
+                                .xsmall()
+                                .selected(is_dark)
+                                .label(self.t(&LocalizedMessage::new(keys::SHELL_THEME_DARK)))
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if !cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-theme-light")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_dark)
+                                .label(self.t(&LocalizedMessage::new(keys::SHELL_THEME_LIGHT)))
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
+                                })),
+                        ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("settings-locale-es")
+                                .outline()
+                                .xsmall()
+                                .selected(is_es)
+                                .label("ES")
+                                .on_click(cx.listener(|this, ev, win, cx| {
+                                    if this.locale != UiLocale::Spanish {
+                                        this.toggle_locale(ev, win, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-locale-en")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_es)
+                                .label("EN")
+                                .on_click(cx.listener(|this, ev, win, cx| {
+                                    if this.locale != UiLocale::English {
+                                        this.toggle_locale(ev, win, cx);
+                                    }
+                                })),
+                        ),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-restore-last-ws",
+                    "Restore last workspace on launch".into(),
+                    self.config.general.restore_last_workspace,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.general.restore_last_workspace = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .into_any_element()
             }
             SettingsCategory::Editor => {
                 let auto_save_mode = self.config.editor.effective_auto_save_mode();
                 let auto_save_label = self.auto_save_mode_label();
                 let delay_label = format!("{} ms", self.config.editor.auto_save_delay_ms);
                 let editor_font_label = format!("{} px", self.config.editor.font_size_px);
+                let tab_label = format!("{} spaces", self.config.editor.tab_size);
                 div()
                     .v_flex()
-                    .child(render_toggle_row(
-                        "settings-soft-wrap",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
-                        self.config.editor.soft_wrap,
-                        cx.listener(|this, checked: &bool, window, cx| {
-                            this.config.editor.soft_wrap = *checked;
-                            for pe in this.pane_editors.values() {
-                                pe.editor.update(cx, |state, cx| {
-                                    state.set_soft_wrap(*checked, window, cx);
-                                });
-                            }
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-editor-line-numbers",
-                        "Show line numbers".into(),
-                        self.config.editor.show_line_numbers,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.editor.show_line_numbers = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        "Font size".into(),
-                        Button::new("settings-editor-font-size")
-                            .outline()
-                            .xsmall()
-                            .label(editor_font_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.editor.font_size_px =
-                                    match this.config.editor.font_size_px {
-                                        0..=12 => 13,
-                                        13 => 14,
-                                        14 => 15,
-                                        15 => 16,
-                                        16..=17 => 18,
-                                        18..=19 => 20,
-                                        _ => 12,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
-                        Button::new("settings-auto-save-mode")
-                            .outline()
-                            .xsmall()
-                            .label(auto_save_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_auto_save_mode(cx);
-                            })),
-                        cx,
-                    ))
-                    .children((auto_save_mode == AutoSaveMode::AfterDelay).then(|| {
-                        render_action_row(
-                            self.t(&LocalizedMessage::new(
-                                keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY,
-                            )),
-                            Button::new("settings-auto-save-delay")
-                                .outline()
-                                .xsmall()
-                                .label(delay_label)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.config.editor.auto_save_delay_ms =
-                                        match this.config.editor.auto_save_delay_ms {
-                                            0..=750 => 1000,
-                                            751..=1500 => 2000,
-                                            1501..=3500 => 5000,
-                                            _ => 500,
-                                        };
-                                    this.persist_config();
-                                    cx.notify();
-                                })),
+                    .gap_3()
+                    .child(
+                        render_settings_card(
+                            "Typography & Display",
+                            "Editor wrapping, line numbers, font size, and indentation",
                             cx,
                         )
-                    }))
+                        .child(render_toggle_row(
+                            "settings-soft-wrap",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
+                            self.config.editor.soft_wrap,
+                            cx.listener(|this, checked: &bool, window, cx| {
+                                this.config.editor.soft_wrap = *checked;
+                                for pe in this.pane_editors.values() {
+                                    pe.editor.update(cx, |state, cx| {
+                                        state.set_soft_wrap(*checked, window, cx);
+                                    });
+                                }
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-editor-line-numbers",
+                            "Show line numbers".into(),
+                            self.config.editor.show_line_numbers,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.editor.show_line_numbers = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            "Font size".into(),
+                            render_stepper_control(
+                                "settings-editor-font",
+                                editor_font_label,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.font_size_px =
+                                        this.config.editor.font_size_px.saturating_sub(1).max(11);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.font_size_px =
+                                        (this.config.editor.font_size_px + 1).min(24);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            "Tab size".into(),
+                            render_stepper_control(
+                                "settings-editor-tab",
+                                tab_label,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.tab_size = match this.config.editor.tab_size
+                                    {
+                                        8 => 4,
+                                        _ => 2,
+                                    };
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.tab_size = match this.config.editor.tab_size
+                                    {
+                                        2 => 4,
+                                        _ => 8,
+                                    };
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        )),
+                    )
+                    .child(
+                        render_settings_card(
+                            "Auto Save",
+                            "Automatically persist modified buffers",
+                            cx,
+                        )
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
+                            Button::new("settings-auto-save-mode")
+                                .outline()
+                                .xsmall()
+                                .label(auto_save_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cycle_auto_save_mode(cx);
+                                })),
+                            cx,
+                        ))
+                        .children(
+                            (auto_save_mode == AutoSaveMode::AfterDelay).then(|| {
+                                render_action_row(
+                                    self.t(&LocalizedMessage::new(
+                                        keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY,
+                                    )),
+                                    render_stepper_control(
+                                        "settings-auto-save-delay",
+                                        delay_label,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.config.editor.auto_save_delay_ms = this
+                                                .config
+                                                .editor
+                                                .auto_save_delay_ms
+                                                .saturating_sub(250)
+                                                .max(250);
+                                            this.persist_config();
+                                            cx.notify();
+                                        }),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.config.editor.auto_save_delay_ms =
+                                                (this.config.editor.auto_save_delay_ms + 250)
+                                                    .min(10_000);
+                                            this.persist_config();
+                                            cx.notify();
+                                        }),
+                                        cx,
+                                    ),
+                                    cx,
+                                )
+                            }),
+                        ),
+                    )
                     .into_any_element()
             }
             SettingsCategory::Preview => {
@@ -8233,386 +8344,531 @@ impl FolioShell {
                             .to_string()
                     })
                     .into();
-                let mode_label = match self.config.preview.mode {
-                    PreviewModePreference::FollowFocus => self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
-                    )),
-                    PreviewModePreference::IndependentTabs => self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
-                    )),
-                };
+                let is_follow = self.config.preview.mode == PreviewModePreference::FollowFocus;
                 div()
                     .v_flex()
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_MODE)),
-                        Button::new("settings-preview-mode")
-                            .outline()
-                            .xsmall()
-                            .label(mode_label)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.config.preview.mode = match this.config.preview.mode {
-                                    PreviewModePreference::FollowFocus => {
-                                        PreviewModePreference::IndependentTabs
-                                    }
-                                    PreviewModePreference::IndependentTabs => {
-                                        this.pane_tree.remove_preview_tabs();
-                                        this.sync_pane_editors(window, cx);
-                                        PreviewModePreference::FollowFocus
-                                    }
-                                };
+                    .gap_3()
+                    .child(
+                        render_settings_card(
+                            "Behavior & Compilation",
+                            "Preview pane placement, live compilation, and scroll sync",
+                            cx,
+                        )
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_MODE)),
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("settings-preview-follow")
+                                        .outline()
+                                        .xsmall()
+                                        .selected(is_follow)
+                                        .label(self.t(&LocalizedMessage::new(
+                                            keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
+                                        )))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.config.preview.mode =
+                                                PreviewModePreference::FollowFocus;
+                                            this.pane_tree.remove_preview_tabs();
+                                            this.sync_pane_editors(window, cx);
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("settings-preview-tabs")
+                                        .outline()
+                                        .xsmall()
+                                        .selected(!is_follow)
+                                        .label(self.t(&LocalizedMessage::new(
+                                            keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
+                                        )))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.config.preview.mode =
+                                                PreviewModePreference::IndependentTabs;
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                ),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-default",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
+                            self.config.preview.open_by_default,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.open_by_default = *checked;
+                                this.preview_open = *checked;
                                 this.persist_config();
                                 cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_FAMILY)),
-                        Button::new("settings-preview-font-family")
-                            .outline()
-                            .xsmall()
-                            .max_w(px(180.0))
-                            .label(font_family_label)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_font_picker(
-                                    FontPickerTarget::PreviewSettings,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_SIZE)),
-                        Button::new("settings-preview-font-size")
-                            .outline()
-                            .xsmall()
-                            .label(font_size_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.preview.font_size_px =
-                                    match this.config.preview.font_size_px {
-                                        13 => 14,
-                                        14 => 15,
-                                        15 => 16,
-                                        16 => 18,
-                                        _ => 13,
-                                    };
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-autocompile",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
+                            self.config.preview.auto_compile,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.auto_compile = *checked;
                                 this.persist_config();
                                 cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-default",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
-                        self.config.preview.open_by_default,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.open_by_default = *checked;
-                            this.preview_open = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-autocompile",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
-                        self.config.preview.auto_compile,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.auto_compile = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-sync-scroll",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_SYNC_SCROLL)),
-                        self.config.preview.sync_scroll,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.sync_scroll = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-typst-blocks",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_TYPST_BLOCKS)),
-                        self.config.preview.render_typst_blocks,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.render_typst_blocks = *checked;
-                            this.persist_config();
-                            this.refresh_preview_for_active(cx);
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-html-blocks",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_HTML_BLOCKS)),
-                        self.config.preview.render_html_blocks,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.render_html_blocks = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-remote-images",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_REMOTE_IMAGES)),
-                        self.config.preview.fetch_remote_images,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.fetch_remote_images = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-strip-pandoc",
-                        self.t(&LocalizedMessage::new(
-                            keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
-                        )),
-                        self.config.preview.strip_pandoc_image_attrs,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.strip_pandoc_image_attrs = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_DEBOUNCE)),
-                        div().h_flex().items_center().gap_1().child(
-                            Button::new("settings-debounce-cycle")
-                                .outline()
-                                .small()
-                                .label(debounce_label)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            }),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_DEBOUNCE)),
+                            render_stepper_control(
+                                "settings-preview-debounce",
+                                debounce_label,
+                                cx.listener(|this, _, _, cx| {
                                     this.config.preview.debounce_ms =
-                                        match this.config.preview.debounce_ms {
-                                            0..=75 => 100,
-                                            76..=150 => 200,
-                                            151..=250 => 300,
-                                            _ => 50,
-                                        };
+                                        this.config.preview.debounce_ms.saturating_sub(25).max(25);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.preview.debounce_ms =
+                                        (this.config.preview.debounce_ms + 25).min(1000);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-sync-scroll",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_SYNC_SCROLL)),
+                            self.config.preview.sync_scroll,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.sync_scroll = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        )),
+                    )
+                    .child(
+                        render_settings_card(
+                            "Content & Typography",
+                            "Markdown & Typst rendering options",
+                            cx,
+                        )
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_FAMILY)),
+                            Button::new("settings-preview-font-family")
+                                .outline()
+                                .xsmall()
+                                .max_w(px(180.0))
+                                .label(font_family_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_font_picker(
+                                        FontPickerTarget::PreviewSettings,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_SIZE)),
+                            render_stepper_control(
+                                "settings-preview-font",
+                                font_size_label,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.preview.font_size_px =
+                                        this.config.preview.font_size_px.saturating_sub(1).max(11);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.preview.font_size_px =
+                                        (this.config.preview.font_size_px + 1).min(24);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-typst-blocks",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_TYPST_BLOCKS)),
+                            self.config.preview.render_typst_blocks,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.render_typst_blocks = *checked;
+                                this.persist_config();
+                                this.refresh_preview_for_active(cx);
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-html-blocks",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_HTML_BLOCKS)),
+                            self.config.preview.render_html_blocks,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.render_html_blocks = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-remote-images",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_REMOTE_IMAGES)),
+                            self.config.preview.fetch_remote_images,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.fetch_remote_images = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-strip-pandoc",
+                            self.t(&LocalizedMessage::new(
+                                keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
+                            )),
+                            self.config.preview.strip_pandoc_image_attrs,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.strip_pandoc_image_attrs = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        )),
+                    )
+                    .into_any_element()
+            }
+            SettingsCategory::Analyzer => render_settings_card(
+                "Cross-Document Analyzer",
+                "Toggle real-time diagnostic rules across your workspace",
+                cx,
+            )
+            .child(render_toggle_row(
+                "settings-rule-broken-link",
+                self.t(&LocalizedMessage::new(keys::SETTINGS_ANALYZER_BROKEN_LINK)),
+                self.config.analyzer.broken_link_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.broken_link_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-missing-asset",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_MISSING_ASSET,
+                )),
+                self.config.analyzer.missing_asset_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.missing_asset_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-format-mismatch",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
+                )),
+                self.config.analyzer.format_mismatch_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.format_mismatch_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-unclosed-block",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
+                )),
+                self.config.analyzer.unclosed_block_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.unclosed_block_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-non-portable-path",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
+                )),
+                self.config.analyzer.non_portable_path_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.non_portable_path_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .into_any_element(),
+            SettingsCategory::Git => {
+                let is_unified = self.config.git.default_diff_mode == DiffModePreference::Unified;
+                let limit_label = format!("{} KB", self.config.git.large_patch_limit_kb);
+                render_settings_card(
+                    "Repository & Diffs",
+                    "Status badges, background refresh, avatars, and diff layout",
+                    cx,
+                )
+                .child(render_toggle_row(
+                    "settings-git-tree-badges",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
+                    self.config.git.show_tree_badges,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.show_tree_badges = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-git-auto-refresh",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
+                    self.config.git.auto_refresh_on_save,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.auto_refresh_on_save = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-git-remote-avatars",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_REMOTE_AVATARS)),
+                    self.config.git.fetch_remote_avatars,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.fetch_remote_avatars = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE)),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("settings-git-diff-unified")
+                                .outline()
+                                .xsmall()
+                                .selected(is_unified)
+                                .label(self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.git.default_diff_mode = DiffModePreference::Unified;
+                                    this.diff_state
+                                        .update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                                    this.persist_config();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-git-diff-split")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_unified)
+                                .label(self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.git.default_diff_mode = DiffModePreference::Split;
+                                    this.diff_state
+                                        .update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
                                     this.persist_config();
                                     cx.notify();
                                 })),
                         ),
-                        cx,
-                    ))
-                    .into_any_element()
-            }
-            SettingsCategory::Analyzer => div()
-                .v_flex()
-                .child(render_toggle_row(
-                    "settings-rule-broken-link",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_ANALYZER_BROKEN_LINK)),
-                    self.config.analyzer.broken_link_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.broken_link_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
                     cx,
                 ))
-                .child(render_toggle_row(
-                    "settings-rule-missing-asset",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_MISSING_ASSET,
-                    )),
-                    self.config.analyzer.missing_asset_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.missing_asset_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-rule-format-mismatch",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
-                    )),
-                    self.config.analyzer.format_mismatch_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.format_mismatch_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-rule-unclosed-block",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
-                    )),
-                    self.config.analyzer.unclosed_block_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.unclosed_block_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-rule-non-portable-path",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
-                    )),
-                    self.config.analyzer.non_portable_path_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.non_portable_path_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .into_any_element(),
-            SettingsCategory::Git => {
-                let diff_mode_label = match self.config.git.default_diff_mode {
-                    DiffModePreference::Unified => {
-                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED))
-                    }
-                    DiffModePreference::Split => {
-                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT))
-                    }
-                };
-                let limit_label = format!("{} KB", self.config.git.large_patch_limit_kb);
-                div()
-                    .v_flex()
-                    .child(render_toggle_row(
-                        "settings-git-tree-badges",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
-                        self.config.git.show_tree_badges,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.git.show_tree_badges = *checked;
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_LARGE_PATCH_LIMIT)),
+                    render_stepper_control(
+                        "settings-git-patch-limit",
+                        limit_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.git.large_patch_limit_kb = this
+                                .config
+                                .git
+                                .large_patch_limit_kb
+                                .saturating_sub(128)
+                                .max(128);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.git.large_patch_limit_kb =
+                                (this.config.git.large_patch_limit_kb + 128).min(2048);
                             this.persist_config();
                             cx.notify();
                         }),
                         cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-git-auto-refresh",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
-                        self.config.git.auto_refresh_on_save,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.git.auto_refresh_on_save = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-git-remote-avatars",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_REMOTE_AVATARS)),
-                        self.config.git.fetch_remote_avatars,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.git.fetch_remote_avatars = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE)),
-                        Button::new("settings-git-diff-mode")
-                            .outline()
-                            .small()
-                            .label(diff_mode_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.git.default_diff_mode =
-                                    match this.config.git.default_diff_mode {
-                                        DiffModePreference::Unified => DiffModePreference::Split,
-                                        DiffModePreference::Split => DiffModePreference::Unified,
-                                    };
-                                let mode = match this.config.git.default_diff_mode {
-                                    DiffModePreference::Unified => DiffMode::Unified,
-                                    DiffModePreference::Split => DiffMode::Split,
-                                };
-                                this.diff_state.update(cx, |s, cx| s.set_mode(mode, cx));
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_LARGE_PATCH_LIMIT)),
-                        Button::new("settings-git-patch-limit")
-                            .outline()
-                            .small()
-                            .label(limit_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.git.large_patch_limit_kb =
-                                    match this.config.git.large_patch_limit_kb {
-                                        0..=256 => 512,
-                                        257..=512 => 1024,
-                                        _ => 256,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .into_any_element()
+                    ),
+                    cx,
+                ))
+                .into_any_element()
             }
             SettingsCategory::Terminal => {
                 let lines_label = self.config.terminal.max_output_lines.to_string();
                 let entries_label = self.config.terminal.max_entries.to_string();
-                div()
-                    .v_flex()
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_LINES)),
-                        Button::new("settings-terminal-max-lines")
-                            .outline()
-                            .small()
-                            .label(lines_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.terminal.max_output_lines =
-                                    match this.config.terminal.max_output_lines {
-                                        0..=500 => 1000,
-                                        501..=1000 => 2000,
-                                        _ => 500,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
+                let term_font_label = format!("{} px", self.config.terminal.font_size_px);
+                let shell_label = self
+                    .config
+                    .terminal
+                    .default_shell
+                    .clone()
+                    .unwrap_or_else(|| "System ($SHELL)".to_owned());
+                render_settings_card(
+                    "Terminal & Scrollback",
+                    "Shell executable, typography, and output retention limits",
+                    cx,
+                )
+                .child(render_action_row(
+                    "Default shell".into(),
+                    Button::new("settings-terminal-shell")
+                        .outline()
+                        .xsmall()
+                        .label(shell_label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.config.terminal.default_shell =
+                                match this.config.terminal.default_shell.as_deref() {
+                                    None => Some("/bin/bash".to_owned()),
+                                    Some("/bin/bash") => Some("/bin/zsh".to_owned()),
+                                    Some("/bin/zsh") => Some("fish".to_owned()),
+                                    _ => None,
+                                };
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                    cx,
+                ))
+                .child(render_action_row(
+                    "Font size".into(),
+                    render_stepper_control(
+                        "settings-terminal-font",
+                        term_font_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.font_size_px =
+                                this.config.terminal.font_size_px.saturating_sub(1).max(10);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.font_size_px =
+                                (this.config.terminal.font_size_px + 1).min(22);
+                            this.persist_config();
+                            cx.notify();
+                        }),
                         cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_ENTRIES)),
-                        Button::new("settings-terminal-max-entries")
-                            .outline()
-                            .small()
-                            .label(entries_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.terminal.max_entries =
-                                    match this.config.terminal.max_entries {
-                                        0..=100 => 250,
-                                        101..=250 => 500,
-                                        _ => 100,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
+                    ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_LINES)),
+                    render_stepper_control(
+                        "settings-terminal-max-lines",
+                        lines_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_output_lines = this
+                                .config
+                                .terminal
+                                .max_output_lines
+                                .saturating_sub(250)
+                                .max(250);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_output_lines =
+                                (this.config.terminal.max_output_lines + 250).min(5000);
+                            this.persist_config();
+                            cx.notify();
+                        }),
                         cx,
-                    ))
-                    .into_any_element()
+                    ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_ENTRIES)),
+                    render_stepper_control(
+                        "settings-terminal-max-entries",
+                        entries_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_entries =
+                                this.config.terminal.max_entries.saturating_sub(50).max(50);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_entries =
+                                (this.config.terminal.max_entries + 50).min(1000);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .into_any_element()
             }
             SettingsCategory::Agent => self.render_agent_settings_tabbed(cx).into_any_element(),
+            SettingsCategory::Keybindings => {
+                let shortcuts = [
+                    ("Save active document", "Ctrl + S"),
+                    ("Command Palette", "Ctrl + Shift + P"),
+                    ("Find in project", "Ctrl + Shift + F"),
+                    ("Toggle file explorer", "Ctrl + B"),
+                    ("Toggle integrated terminal", "Ctrl + J"),
+                    ("Toggle Agent panel", "Ctrl + Shift + A"),
+                    ("Mention files, skills, or context", "@"),
+                    ("Run or insert slash command", "/"),
+                    ("Send / confirm selection", "Enter / Tab"),
+                    ("Insert newline in Agent prompt", "Shift + Enter"),
+                ];
+                let mut card = render_settings_card(
+                    "Keyboard Shortcuts",
+                    "Core navigation, editing, and Agent Panel bindings",
+                    cx,
+                );
+                for (desc, keys_label) in shortcuts {
+                    card = card.child(render_action_row(
+                        desc.into(),
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().foreground)
+                            .child(keys_label),
+                        cx,
+                    ));
+                }
+                card.into_any_element()
+            }
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
-        let mut categories = div().v_flex().w(px(180.0)).gap_1().pr_4();
+        let mut categories = div().v_flex().w(px(200.0)).flex_shrink_0().gap_1().pr_4();
         for cat in SettingsCategory::ALL {
             let active = self.settings_category == *cat;
             let bg = if active {
@@ -8625,20 +8881,33 @@ impl FolioShell {
             } else {
                 cx.theme().muted_foreground
             };
-            let label = self.t(&LocalizedMessage::new(cat.label_key()));
+            let label: SharedString = if *cat == SettingsCategory::Keybindings {
+                "Keybindings".into()
+            } else {
+                self.t(&LocalizedMessage::new(cat.label_key()))
+            };
             let selected = *cat;
             categories = categories.child(
                 div()
                     .id(ElementId::Name(cat.id().into()))
                     .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
                     .px_3()
                     .py_1p5()
                     .rounded(cx.theme().radius)
                     .bg(bg)
-                    .text_sm()
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .text_color(fg)
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().secondary))
+                    .child(Icon::new(cat.icon()).xsmall())
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_category = selected;
@@ -8647,7 +8916,26 @@ impl FolioShell {
             );
         }
 
-        let heading = self.t(&LocalizedMessage::new(self.settings_category.label_key()));
+        categories = categories
+            .child(div().my_2().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(
+                Button::new("settings-reset-defaults")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::RefreshCw)
+                    .label("Reset defaults")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config = FolioConfig::default();
+                        this.persist_config();
+                        cx.notify();
+                    })),
+            );
+
+        let heading: SharedString = if self.settings_category == SettingsCategory::Keybindings {
+            "Keybindings".into()
+        } else {
+            self.t(&LocalizedMessage::new(self.settings_category.label_key()))
+        };
         let body = self.render_settings_body(cx);
 
         div()
@@ -8689,23 +8977,32 @@ impl FolioShell {
                     .w_full()
                     .h_flex()
                     .px_6()
-                    .py_6()
+                    .py_5()
                     .gap_6()
                     .child(categories)
                     .child(
                         div()
+                            .id("settings-body-scroll")
                             .flex_1()
-                            .max_w(px(640.0))
+                            .min_h_0()
+                            .overflow_y_scrollbar()
                             .v_flex()
-                            .gap_2()
+                            .gap_3()
+                            .pr_2()
                             .child(
                                 div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().foreground)
-                                    .child(heading),
-                            )
-                            .child(body),
+                                    .max_w(px(680.0))
+                                    .v_flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(cx.theme().foreground)
+                                            .child(heading),
+                                    )
+                                    .child(body),
+                            ),
                     ),
             )
     }
