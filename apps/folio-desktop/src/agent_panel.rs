@@ -274,6 +274,7 @@ pub fn render_agent_panel<V: 'static>(
     active_workspace: Option<&std::path::Path>,
     active_provider: AgentProviderKind,
     active_model: &str,
+    configured_providers: &[AgentProviderKind],
     pty_terminal: Option<AnyElement>,
     callbacks: AgentPanelCallbacks,
     cx: &Context<V>,
@@ -546,12 +547,20 @@ pub fn render_agent_panel<V: 'static>(
         )
     });
 
-    let model_picker_popover = state.model_picker_open.then(|| {
+    let acp_agent_name = active_thread.and_then(|t| match &t.kind {
+        ThreadKind::AcpAgent { name, .. } => Some(name.clone()),
+        _ => None,
+    });
+    let is_acp_thread = acp_agent_name.is_some();
+
+    let model_picker_popover = (!is_acp_thread && state.model_picker_open).then(|| {
         render_model_picker_popover(
             active_provider,
             active_model,
+            configured_providers,
             &state.discovered_models,
             &select_model_rc,
+            &open_settings_rc,
             cx,
         )
     });
@@ -660,6 +669,64 @@ pub fn render_agent_panel<V: 'static>(
         .filter(|t| t.input_tokens > 0 || t.output_tokens > 0)
         .map(|t| render_context_meter(t, active_provider, callbacks.compact_thread, cx));
 
+    let footer_left = if let Some(acp_name) = acp_agent_name {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .min_w_0()
+            .flex_1()
+            .child(
+                Icon::new(LucideIcon::Bot)
+                    .xsmall()
+                    .text_color(cx.theme().primary),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(format!("ACP · {acp_name}")),
+            )
+            .into_any_element()
+    } else {
+        let pill_label = if configured_providers.contains(&active_provider) {
+            format!("{} ▾", labels.model_badge)
+        } else {
+            "Configure API key ▾".to_owned()
+        };
+        div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .flex_1()
+            .child(
+                Button::new("agent-mode-toggle")
+                    .outline()
+                    .xsmall()
+                    .label(state.mode.label())
+                    .on_click(callbacks.toggle_mode),
+            )
+            .child(
+                Button::new("agent-model-picker-btn")
+                    .ghost()
+                    .xsmall()
+                    .label(pill_label)
+                    .on_click(callbacks.toggle_model_picker),
+            )
+            .child(
+                Button::new("agent-toggle-migration-skill")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::Sparkles)
+                    .on_click(move |_, win, app| {
+                        skill_btn_cb(migration_skill_name.clone(), win, app);
+                    }),
+            )
+            .into_any_element()
+    };
+
     let prompt_box = div()
         .w_full()
         .relative()
@@ -680,37 +747,7 @@ pub fn render_agent_panel<V: 'static>(
                 .items_center()
                 .justify_between()
                 .gap_1p5()
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_1()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            Button::new("agent-mode-toggle")
-                                .outline()
-                                .xsmall()
-                                .label(state.mode.label())
-                                .on_click(callbacks.toggle_mode),
-                        )
-                        .child(
-                            Button::new("agent-model-picker-btn")
-                                .ghost()
-                                .xsmall()
-                                .label(format!("{} ▾", labels.model_badge))
-                                .on_click(callbacks.toggle_model_picker),
-                        )
-                        .child(
-                            Button::new("agent-toggle-migration-skill")
-                                .ghost()
-                                .xsmall()
-                                .icon(LucideIcon::Sparkles)
-                                .on_click(move |_, win, app| {
-                                    skill_btn_cb(migration_skill_name.clone(), win, app);
-                                }),
-                        ),
-                )
+                .child(footer_left)
                 .child(
                     Button::new("agent-send-btn")
                         .primary()
@@ -1359,8 +1396,10 @@ fn render_context_meter<V: 'static>(
 fn render_model_picker_popover<V: 'static>(
     active_provider: AgentProviderKind,
     active_model: &str,
+    configured_providers: &[AgentProviderKind],
     discovered_models: &[String],
     on_select: &Rc<AgentModelSelectCb>,
+    on_open_settings: &Rc<AgentClickCb>,
     cx: &Context<V>,
 ) -> impl IntoElement {
     let mut pop = div()
@@ -1377,7 +1416,27 @@ fn render_model_picker_popover<V: 'static>(
         .bg(cx.theme().popover)
         .shadow_lg();
 
-    for (p_idx, provider) in AgentProviderKind::ALL.iter().enumerate() {
+    if configured_providers.is_empty() {
+        let cb = Rc::clone(on_open_settings);
+        return pop
+            .child(
+                div()
+                    .px_1p5()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No LLM API keys configured yet."),
+            )
+            .child(
+                Button::new("agent-picker-open-settings")
+                    .primary()
+                    .xsmall()
+                    .label("Configure in Settings → Agent")
+                    .on_click(move |ev, win, app| cb(ev, win, app)),
+            );
+    }
+
+    for (p_idx, provider) in configured_providers.iter().enumerate() {
         let is_active_provider = *provider == active_provider;
         pop = pop.child(
             div()

@@ -3842,6 +3842,7 @@ impl FolioShell {
         } else {
             self.config.agent.model.clone()
         };
+        let configured_providers = self.configured_agent_providers();
         let callbacks = Self::build_agent_panel_callbacks(cx);
 
         render_agent_panel(
@@ -3852,10 +3853,66 @@ impl FolioShell {
             active_ws,
             active_provider,
             &active_model,
+            &configured_providers,
             pty_terminal,
             callbacks,
             cx,
         )
+    }
+
+    fn configured_agent_providers(&self) -> Vec<AgentProviderKind> {
+        let has_env = |kind: AgentProviderKind| -> bool {
+            kind.env_var_name()
+                .and_then(|v| std::env::var(v).ok())
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        let mut out = Vec::new();
+        if self
+            .config
+            .agent
+            .gemini_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::Gemini)
+        {
+            out.push(AgentProviderKind::Gemini);
+        }
+        if self
+            .config
+            .agent
+            .openai_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::OpenAi)
+        {
+            out.push(AgentProviderKind::OpenAi);
+        }
+        if self
+            .config
+            .agent
+            .anthropic_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::Anthropic)
+        {
+            out.push(AgentProviderKind::Anthropic);
+        }
+        if self
+            .config
+            .agent
+            .openrouter_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::OpenRouter)
+        {
+            out.push(AgentProviderKind::OpenRouter);
+        }
+        if self.config.agent.provider == AgentProviderKind::Ollama.id()
+            || !self.agent_panel.discovered_models.is_empty()
+        {
+            out.push(AgentProviderKind::Ollama);
+        }
+        out
     }
 
     #[expect(clippy::too_many_lines)]
