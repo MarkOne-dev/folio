@@ -23,10 +23,12 @@ folio-runtime.workspace = true
 folio-vcs.workspace = true
 folio-workspace.workspace = true
 gpui-kit.workspace = true
+portable-pty.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio.workspace = true
+vt100.workspace = true
 
 [lints]
 workspace = true

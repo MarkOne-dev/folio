@@ -204,13 +204,14 @@ pub struct AgentPanelCallbacks {
 }
 
 /// Renders the right-docked Agent Panel.
-#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn render_agent_panel<V: 'static>(
     state: &AgentPanelState,
     labels: &AgentPanelLabels,
     prompt_input: &Entity<InputState>,
     workspace_files: &[PathBuf],
     active_workspace: Option<&std::path::Path>,
+    pty_terminal: Option<AnyElement>,
     callbacks: AgentPanelCallbacks,
     cx: &Context<V>,
 ) -> AnyElement {
@@ -510,7 +511,7 @@ pub fn render_agent_panel<V: 'static>(
                 ),
         );
 
-    div()
+    let mut root = div()
         .relative()
         .size_full()
         .v_flex()
@@ -518,12 +519,18 @@ pub fn render_agent_panel<V: 'static>(
         .border_l_1()
         .border_color(cx.theme().border)
         .child(header)
-        .children(threads_drawer)
-        .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(feed))
-        .children(checkpoint_bar)
-        .child(prompt_box)
-        .children(new_thread_menu)
-        .into_any_element()
+        .children(threads_drawer);
+
+    if let Some(terminal_view) = pty_terminal {
+        root = root.child(div().flex_1().min_h_0().child(terminal_view));
+    } else {
+        root = root
+            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(feed))
+            .children(checkpoint_bar)
+            .child(prompt_box);
+    }
+
+    root.children(new_thread_menu).into_any_element()
 }
 
 #[expect(clippy::too_many_lines)]

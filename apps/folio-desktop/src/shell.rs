@@ -82,6 +82,7 @@ use crate::preview::{
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
 };
 use crate::project_search::{SearchMatch, search_workspace};
+use crate::pty_terminal::{PtyTerminalSession, estimate_pty_dimensions};
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
 use crate::syntax_theme::apply_folio_highlight_theme;
 use crate::terminal_panel::{
@@ -200,6 +201,7 @@ pub struct FolioShell {
     _terminal_sub: Subscription,
     pdf_studio: PdfStudioState,
     agent_panel: AgentPanelState,
+    pty_sessions: HashMap<String, PtyTerminalSession>,
     agent_prompt_input: Entity<InputState>,
     _agent_prompt_sub: Subscription,
     agent_gemini_key_input: Entity<InputState>,
@@ -518,6 +520,7 @@ impl FolioShell {
             _terminal_sub: terminal_sub,
             pdf_studio: PdfStudioState::new(),
             agent_panel: AgentPanelState::default(),
+            pty_sessions: HashMap::new(),
             agent_prompt_input,
             _agent_prompt_sub: agent_prompt_sub,
             agent_gemini_key_input,
@@ -3212,31 +3215,92 @@ impl FolioShell {
         self.agent_panel.thread_store.upsert_thread(persisted);
     }
 
-    fn start_new_agent_thread_kind(&mut self, kind: ThreadKind, cx: &mut Context<Self>) {
+    fn ensure_pty_session_for_thread(
+        &mut self,
+        thread_id: &str,
+        title: &str,
+        kind: &ThreadKind,
+        ws_root: PathBuf,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let command = match kind {
+            ThreadKind::FolioAgent => return,
+            ThreadKind::Terminal => None,
+            ThreadKind::ExternalAgent { command, .. } => Some(command.clone()),
+        };
+
+        if !self.pty_sessions.contains_key(thread_id) {
+            let cwd = if ws_root.as_os_str().is_empty() {
+                std::env::current_dir()
+                    .or_else(|_| dirs::home_dir().ok_or(()))
+                    .unwrap_or_else(|()| PathBuf::from("."))
+            } else {
+                ws_root
+            };
+            if let Ok(session) = PtyTerminalSession::spawn(thread_id, title, command, cwd, cx) {
+                self.pty_sessions.insert(thread_id.to_owned(), session);
+            }
+        }
+
+        if let Some(window) = window
+            && let Some(session) = self.pty_sessions.get(thread_id)
+        {
+            session.focus_handle.focus(window, cx);
+        }
+    }
+
+    fn restart_pty_session(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self
+            .agent_panel
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.pty_sessions.remove(thread_id);
+        self.ensure_pty_session_for_thread(
+            &thread.id,
+            &thread.title,
+            &thread.kind,
+            thread.workspace_root,
+            Some(window),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn start_new_agent_thread_kind(
+        &mut self,
+        kind: &ThreadKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ws_root = self
             .workspace
             .as_ref()
             .map(|ws| ws.root().to_path_buf())
             .unwrap_or_default();
-        let title = match &kind {
+        let title = match kind {
             ThreadKind::FolioAgent => "New thread".to_owned(),
             ThreadKind::Terminal => "Terminal".to_owned(),
             ThreadKind::ExternalAgent { name, .. } => name.clone(),
         };
-        let mut thread = AgentThread::with_kind(ws_root, title, kind.clone());
-        if let ThreadKind::ExternalAgent { name, command } = kind {
-            thread.entries.push(AgentChatEntry::Assistant(format!(
-                "External agent **{name}** (`{command}`) ready in workspace. Type a prompt or command below."
-            )));
-        } else if matches!(kind, ThreadKind::Terminal) {
-            thread.entries.push(AgentChatEntry::Assistant(
-                "Terminal thread ready. Run shell commands or CLIs (`agy`, `claude`, `codex`, `gemini`) below.".to_owned(),
-            ));
-        }
+        let thread = AgentThread::with_kind(ws_root.clone(), title.clone(), kind.clone());
+        let thread_id = thread.id.clone();
         self.agent_panel.threads.push(thread);
         self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
         self.agent_panel.new_thread_menu_open = false;
         self.agent_panel.threads_open = false;
+        self.ensure_pty_session_for_thread(&thread_id, &title, kind, ws_root, Some(window), cx);
+        self.persist_active_agent_thread();
         cx.notify();
     }
 
@@ -3328,7 +3392,6 @@ impl FolioShell {
             .unwrap_or_default();
 
         if !matches!(thread_kind, ThreadKind::FolioAgent) {
-            self.run_terminal_or_external_thread(prompt, attached_files, &thread_kind, cx);
             return;
         }
 
@@ -3536,7 +3599,11 @@ impl FolioShell {
             )
     }
 
-    fn render_agent_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_agent_dock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let model_badge: SharedString = if self.config.agent.model.trim().is_empty() {
             self.config.agent.provider.clone().into()
         } else {
@@ -3558,6 +3625,72 @@ impl FolioShell {
             })
             .unwrap_or_default();
 
+        let pty_terminal = if let Some(active) = self.agent_panel.current_thread().cloned()
+            && !matches!(active.kind, ThreadKind::FolioAgent)
+        {
+            self.ensure_pty_session_for_thread(
+                &active.id,
+                &active.title,
+                &active.kind,
+                active.workspace_root.clone(),
+                None,
+                cx,
+            );
+            let win_h: f32 = window.viewport_size().height.into();
+            let panel_w = 360.0;
+            let (rows, cols) = estimate_pty_dimensions(panel_w, win_h);
+            if let Some(session) = self.pty_sessions.get_mut(&active.id) {
+                session.resize(rows, cols);
+            }
+            let tid_restart = active.id.clone();
+            let tid_ctrl_c = active.id.clone();
+            let tid_key = active.id.clone();
+            let tid_focus = active.id.clone();
+            let tid_scroll = active.id;
+            self.pty_sessions.get(&tid_restart).map(|session| {
+                session
+                    .render(
+                        panel_w,
+                        window,
+                        move |this: &mut Self, win, cx| {
+                            this.restart_pty_session(&tid_restart, win, cx);
+                        },
+                        move |this: &mut Self, _, cx| {
+                            if let Some(s) = this.pty_sessions.get_mut(&tid_ctrl_c) {
+                                s.write_bytes(b"\x03");
+                                cx.notify();
+                            }
+                        },
+                        move |this: &mut Self, event, _, cx| {
+                            if let Some(s) = this.pty_sessions.get_mut(&tid_key)
+                                && s.handle_key_down(event)
+                            {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        },
+                        move |this: &mut Self, _, win, cx| {
+                            if let Some(s) = this.pty_sessions.get(&tid_focus) {
+                                s.focus_handle.focus(win, cx);
+                                cx.notify();
+                            }
+                        },
+                        move |this: &mut Self, event, _, cx| {
+                            let delta_y: f32 = event.delta.pixel_delta(px(16.5)).y.into();
+                            let lines = if delta_y > 0.0 { 3 } else { -3 };
+                            if let Some(s) = this.pty_sessions.get_mut(&tid_scroll) {
+                                s.scroll_by(lines);
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    )
+                    .into_any_element()
+            })
+        } else {
+            None
+        };
+
         let active_ws = self
             .workspace
             .as_ref()
@@ -3571,6 +3704,7 @@ impl FolioShell {
             &self.agent_prompt_input,
             &workspace_files,
             active_ws,
+            pty_terminal,
             callbacks,
             cx,
         )
@@ -3606,14 +3740,14 @@ impl FolioShell {
                 this.agent_panel.new_thread_menu_open = !this.agent_panel.new_thread_menu_open;
                 cx.notify();
             })),
-            start_thread_kind: Box::new(move |kind: ThreadKind, _, app| {
+            start_thread_kind: Box::new(move |kind: ThreadKind, win, app| {
                 ent_kind.update(app, |this, cx| {
-                    this.start_new_agent_thread_kind(kind, cx);
+                    this.start_new_agent_thread_kind(&kind, win, cx);
                 });
             }),
-            select_persisted_thread: Box::new(move |id: String, _, app| {
+            select_persisted_thread: Box::new(move |id: String, win, app| {
                 ent_sel.update(app, |this, cx| {
-                    this.select_persisted_agent_thread(&id, cx);
+                    this.select_persisted_agent_thread(&id, win, cx);
                 });
             }),
             send_or_stop: Box::new(cx.listener(|this, _, window, cx| {
@@ -3706,85 +3840,12 @@ impl FolioShell {
         }
     }
 
-    fn run_terminal_or_external_thread(
+    fn select_persisted_agent_thread(
         &mut self,
-        prompt: String,
-        attached_files: Vec<PathBuf>,
-        thread_kind: &ThreadKind,
+        id: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws) = &self.workspace else {
-            return;
-        };
-        let ws_root = ws.root().to_path_buf();
-        {
-            let thread = self.agent_panel.current_thread_mut();
-            if thread.entries.is_empty() {
-                thread.title = prompt.chars().take(34).collect();
-            }
-            thread.entries.push(AgentChatEntry::User {
-                text: prompt.clone(),
-                files: attached_files,
-            });
-        }
-        let (cmd_line, label) = match thread_kind {
-            ThreadKind::Terminal => (prompt, "sh".to_owned()),
-            ThreadKind::ExternalAgent { command, .. } => {
-                let escaped = prompt.replace('\'', "'\\''");
-                (format!("{command} '{escaped}'"), command.clone())
-            }
-            ThreadKind::FolioAgent => return,
-        };
-        let call_id = format!("cli-{}", now_epoch_secs());
-        let (event_tx, event_rx) = std::sync::mpsc::channel();
-        self.agent_event_rx = Some(event_rx);
-        self.agent_panel.running = true;
-        std::thread::spawn(move || {
-            let _ = event_tx.send(AgentEvent::ToolStarted {
-                id: call_id.clone(),
-                name: label.clone(),
-                summary: cmd_line.clone(),
-            });
-            let output = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(&cmd_line)
-                .current_dir(&ws_root)
-                .output();
-            match output {
-                Ok(out) => {
-                    let text = format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&out.stdout),
-                        String::from_utf8_lossy(&out.stderr)
-                    );
-                    let _ = event_tx.send(AgentEvent::ToolFinished {
-                        id: call_id,
-                        name: label,
-                        ok: out.status.success(),
-                        output: text.trim().to_owned(),
-                    });
-                }
-                Err(err) => {
-                    let _ = event_tx.send(AgentEvent::Error(err.to_string()));
-                }
-            }
-            let _ = event_tx.send(AgentEvent::TurnFinished);
-        });
-        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(80))
-                    .await;
-                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
-    }
-
-    fn select_persisted_agent_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self.agent_panel.threads.iter().position(|t| t.id == id) {
             self.agent_panel.active_thread = pos;
         } else if let Some(saved) = self
@@ -3809,6 +3870,16 @@ impl FolioShell {
             }
             self.agent_panel.threads.push(thread);
             self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        }
+        if let Some(active) = self.agent_panel.current_thread().cloned() {
+            self.ensure_pty_session_for_thread(
+                &active.id,
+                &active.title,
+                &active.kind,
+                active.workspace_root,
+                Some(window),
+                cx,
+            );
         }
         self.agent_panel.threads_open = false;
         cx.notify();
@@ -7298,7 +7369,7 @@ impl Render for FolioShell {
                     resizable_panel()
                         .size(px(360.0))
                         .size_range(px(280.0)..px(560.0))
-                        .child(self.render_agent_dock(cx)),
+                        .child(self.render_agent_dock(window, cx)),
                 )
                 .into_any_element()
         } else {

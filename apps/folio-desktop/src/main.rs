@@ -11,6 +11,7 @@ mod pane_tree;
 mod pdf_studio;
 mod preview;
 mod project_search;
+mod pty_terminal;
 mod settings_view;
 mod shell;
 mod syntax_theme;
