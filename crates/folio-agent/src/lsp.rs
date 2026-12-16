@@ -76,6 +76,7 @@ type PendingMap = Arc<Mutex<HashMap<u64, Sender<Option<Value>>>>>;
 #[derive(Clone)]
 pub struct LspClientHandle {
     cmd_tx: Sender<LspCommand>,
+    semantic_legend: Arc<Mutex<Option<Value>>>,
 }
 
 impl LspClientHandle {
@@ -87,11 +88,16 @@ impl LspClientHandle {
         event_tx: Sender<LspEvent>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel();
+        let semantic_legend = Arc::new(Mutex::new(None));
+        let legend_clone = Arc::clone(&semantic_legend);
         let ws_root = workspace_root.to_path_buf();
         std::thread::spawn(move || {
-            run_lsp_actor(&cmd, &ws_root, &cmd_rx, &event_tx);
+            run_lsp_actor(&cmd, &ws_root, &cmd_rx, &event_tx, &legend_clone);
         });
-        Self { cmd_tx }
+        Self {
+            cmd_tx,
+            semantic_legend,
+        }
     }
 
     /// Notifies the LSP server that a document was opened.
@@ -187,6 +193,43 @@ impl LspClientHandle {
             Duration::from_millis(2500),
         )
     }
+
+    /// Returns the `semanticTokensProvider.legend` JSON advertised during `initialize`.
+    #[must_use]
+    pub fn semantic_tokens_legend(&self) -> Option<Value> {
+        self.semantic_legend.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Requests `textDocument/semanticTokens/range` (falling back to `/full` if unsupported).
+    #[must_use]
+    pub fn semantic_tokens_range(
+        &self,
+        path: &Path,
+        start_line: u32,
+        start_char: u32,
+        end_line: u32,
+        end_char: u32,
+    ) -> Option<Value> {
+        let uri = path_to_file_uri(path);
+        self.request(
+            "textDocument/semanticTokens/range",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": start_line, "character": start_char },
+                    "end": { "line": end_line, "character": end_char }
+                }
+            }),
+            Duration::from_millis(1500),
+        )
+        .or_else(|| {
+            self.request(
+                "textDocument/semanticTokens/full",
+                json!({ "textDocument": { "uri": uri } }),
+                Duration::from_millis(1500),
+            )
+        })
+    }
 }
 
 #[expect(clippy::too_many_lines)]
@@ -195,6 +238,7 @@ fn run_lsp_actor(
     workspace_root: &Path,
     cmd_rx: &mpsc::Receiver<LspCommand>,
     event_tx: &Sender<LspEvent>,
+    semantic_legend: &Arc<Mutex<Option<Value>>>,
 ) {
     let mut process = Command::new(&cmd.program);
     process
@@ -261,6 +305,20 @@ fn run_lsp_actor(
                         },
                         "formatting": {
                             "dynamicRegistration": false
+                        },
+                        "semanticTokens": {
+                            "requests": { "range": true, "full": true },
+                            "tokenTypes": [
+                                "namespace", "type", "class", "enum", "interface", "struct",
+                                "typeParameter", "parameter", "variable", "property", "enumMember",
+                                "event", "function", "method", "macro", "keyword", "modifier",
+                                "comment", "string", "number", "regexp", "operator"
+                            ],
+                            "tokenModifiers": [
+                                "declaration", "definition", "readonly", "static", "deprecated",
+                                "abstract", "async", "modification", "documentation", "defaultLibrary"
+                            ],
+                            "formats": ["relative"]
                         }
                     }
                 }
@@ -272,11 +330,13 @@ fn run_lsp_actor(
     let ev_tx = event_tx.clone();
     let writer_for_reader = Arc::clone(&writer);
     let pending_for_reader = Arc::clone(&pending);
+    let legend_for_reader = Arc::clone(semantic_legend);
     std::thread::spawn(move || {
         read_lsp_stdout(
             stdout,
             &writer_for_reader,
             &pending_for_reader,
+            &legend_for_reader,
             &server_name,
             &ev_tx,
         );
@@ -392,6 +452,7 @@ fn read_lsp_stdout(
     stdout: std::process::ChildStdout,
     writer: &Arc<Mutex<ChildStdin>>,
     pending: &PendingMap,
+    semantic_legend: &Arc<Mutex<Option<Value>>>,
     server_name: &str,
     event_tx: &Sender<LspEvent>,
 ) {
@@ -447,12 +508,20 @@ fn read_lsp_stdout(
                     }),
                 );
             }
-        } else if let Some(id) = msg.get("id").and_then(Value::as_u64)
-            && let Ok(mut map) = pending.lock()
-            && let Some(tx) = map.remove(&id)
-        {
-            let res = msg.get("result").cloned();
-            let _ = tx.send(res);
+        } else if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+            if let Some(legend) = msg
+                .pointer("/result/capabilities/semanticTokensProvider/legend")
+                .cloned()
+                && let Ok(mut guard) = semantic_legend.lock()
+            {
+                *guard = Some(legend);
+            }
+            if let Ok(mut map) = pending.lock()
+                && let Some(tx) = map.remove(&id)
+            {
+                let res = msg.get("result").cloned();
+                let _ = tx.send(res);
+            }
         }
     }
 }

@@ -9749,6 +9749,9 @@ impl FolioShell {
                     if lsp.definition_provider.is_none() {
                         lsp.definition_provider = Some(provider.clone());
                     }
+                    if lsp.semantic_tokens_provider.is_none() {
+                        lsp.semantic_tokens_provider = Some(provider.clone());
+                    }
                 });
             }
         }
@@ -9836,11 +9839,15 @@ impl FolioShell {
                                 .gap_1()
                                 .child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .h_flex()
                                         .items_center()
                                         .gap_2()
                                         .child(
                                             div()
+                                                .flex_shrink_0()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(cx.theme().foreground)
@@ -9848,6 +9855,11 @@ impl FolioShell {
                                         )
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .truncate()
                                                 .px_1p5()
                                                 .py_0p5()
                                                 .rounded(cx.theme().radius)

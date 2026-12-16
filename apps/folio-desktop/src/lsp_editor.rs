@@ -1,17 +1,19 @@
 //! Bridges `folio_agent::lsp::LspClientHandle` into `gpui_kit::component::input`'s
 //! native `CompletionProvider`, `HoverProvider`, `DefinitionProvider`, and inline `DiagnosticSet`.
 
+use std::ops::Range as ByteRange;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem};
 use gpui_kit::component::input::{
-    CompletionProvider, DefinitionProvider, EditorState, HoverProvider, Rope, RopeExt as _,
+    CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, EditorState,
+    HoverProvider, Rope, RopeExt as _,
 };
 use gpui_kit::{App, Entity, Result, Task, Window};
 use lsp_types::{
     CompletionContext, CompletionResponse, Diagnostic, DiagnosticSeverity, Hover, Location,
-    LocationLink, Position, Range,
+    LocationLink, Position, Range, SemanticTokens, SemanticTokensLegend,
 };
 
 /// Native `gpui_kit` editor LSP provider backed by a running [`LspClientHandle`].
@@ -116,6 +118,41 @@ impl DefinitionProvider for FolioLspEditorProvider {
                 }]);
             }
             Ok(Vec::new())
+        })
+    }
+}
+
+impl DocumentRangeSemanticTokensProvider for FolioLspEditorProvider {
+    fn legend(&self) -> SemanticTokensLegend {
+        self.client
+            .semantic_tokens_legend()
+            .and_then(|val| serde_json::from_value::<SemanticTokensLegend>(val).ok())
+            .unwrap_or_default()
+    }
+
+    fn semantic_tokens(
+        &self,
+        text: &Rope,
+        range: ByteRange<usize>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<SemanticTokens>> {
+        let start = text.offset_to_position(range.start);
+        let end = text.offset_to_position(range.end);
+        let client = self.client.clone();
+        let path = self.path.clone();
+        cx.background_executor().spawn(async move {
+            let Some(val) = client.semantic_tokens_range(
+                &path,
+                start.line,
+                start.character,
+                end.line,
+                end.character,
+            ) else {
+                return Ok(SemanticTokens::default());
+            };
+            let parsed = serde_json::from_value::<SemanticTokens>(val).unwrap_or_default();
+            Ok(parsed)
         })
     }
 }
