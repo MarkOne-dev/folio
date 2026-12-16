@@ -151,6 +151,23 @@ pub struct AcpPlanEntry {
     pub status: String,
 }
 
+/// Remote session summary returned by ACP `session/list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSessionSummary {
+    /// Server-side session ID.
+    pub session_id: String,
+    /// Optional session title / summary.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Optional workspace path.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Optional ISO-8601 updated timestamp.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
 /// Option value inside an ACP [`AcpConfigOption`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpConfigOptionValue {
@@ -240,6 +257,8 @@ pub struct AcpServerCapabilities {
     pub supports_fork: bool,
     /// Whether `sessionCapabilities.close` is advertised.
     pub supports_close: bool,
+    /// Whether `sessionCapabilities.list` is advertised.
+    pub supports_list: bool,
     /// Whether `promptCapabilities.image` is advertised.
     pub supports_image: bool,
     /// Whether `promptCapabilities.embeddedContext` is advertised.
@@ -248,6 +267,8 @@ pub struct AcpServerCapabilities {
     pub supports_additional_dirs: bool,
     /// Whether `_meta.antigravity.systemPrompt.append` is advertised.
     pub supports_system_prompt_append: bool,
+    /// Whether `_meta.antigravity.autoReview` is advertised.
+    pub supports_auto_review: bool,
 }
 
 /// Concrete command + args ready to spawn as an ACP server subprocess.

@@ -8,7 +8,8 @@ use std::rc::Rc;
 use crate::icons::{FolioIcon, acp_agent_icon_element};
 use folio_agent::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpQuotaSnapshot,
-    AcpRegistryAgent, AcpServerCapabilities, AcpSlashCommand, AcpTierInfo, format_reset_countdown,
+    AcpRegistryAgent, AcpServerCapabilities, AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
+    format_reset_countdown,
 };
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
@@ -205,6 +206,8 @@ pub struct AgentPanelState {
     pub acp_quota: Option<AcpQuotaSnapshot>,
     /// Whether `antigravity usage --json` is currently loading.
     pub acp_quota_loading: bool,
+    /// Remote ACP sessions returned by `session/list`.
+    pub acp_remote_sessions: Vec<AcpSessionSummary>,
     /// Models discovered from the active provider (e.g. Ollama local tags).
     pub discovered_models: Vec<String>,
     /// Whether `@diagnostics` is attached to the next prompt.
@@ -246,6 +249,7 @@ impl Default for AgentPanelState {
             hovered_usage: false,
             acp_quota: None,
             acp_quota_loading: false,
+            acp_remote_sessions: Vec::new(),
             discovered_models: Vec::new(),
             attach_diagnostics: false,
             attach_selection: false,
@@ -375,6 +379,8 @@ pub struct AgentPanelCallbacks {
     pub open_external_url: AgentArgCb<String>,
     /// Expand or collapse the live ACP task plan card.
     pub toggle_plan_expand: AgentClickCb,
+    /// Resume a remote ACP session returned by `session/list`.
+    pub resume_acp_session: AgentArgCb<AcpSessionSummary>,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -422,6 +428,7 @@ pub fn render_agent_panel<V: 'static>(
     let logout_acp_rc = Rc::new(callbacks.logout_acp);
     let fork_acp_rc = Rc::new(callbacks.fork_acp_session);
     let open_url_rc = Rc::new(callbacks.open_external_url);
+    let resume_acp_rc = Rc::new(callbacks.resume_acp_session);
 
     let header_title: SharedString = active_thread
         .map(|t| t.title.clone())
@@ -523,8 +530,10 @@ pub fn render_agent_panel<V: 'static>(
             &state.thread_store,
             active_workspace,
             active_thread.map(|t| t.id.as_str()),
+            &state.acp_remote_sessions,
             &select_persisted_rc,
             &start_kind_rc,
+            &resume_acp_rc,
             cx,
         )
     });
@@ -1523,13 +1532,15 @@ fn render_new_thread_menu<V: 'static>(
         .into_any_element()
 }
 
-#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
 fn render_grouped_threads_drawer<V: 'static>(
     store: &ThreadStore,
     active_workspace: Option<&std::path::Path>,
     active_thread_id: Option<&str>,
+    acp_remote_sessions: &[AcpSessionSummary],
     on_select: &Rc<AgentArgCb<String>>,
     on_new: &Rc<AgentArgCb<ThreadKind>>,
+    on_resume_acp: &Rc<AgentArgCb<AcpSessionSummary>>,
     cx: &Context<V>,
 ) -> AnyElement {
     let groups = store.grouped_by_workspace(active_workspace);
@@ -1649,6 +1660,57 @@ fn render_grouped_threads_drawer<V: 'static>(
         }
 
         drawer = drawer.child(group_el);
+    }
+
+    if !acp_remote_sessions.is_empty() {
+        let mut remote_group = div().w_full().v_flex().gap_0p5().child(
+            div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child("Remote ACP Sessions"),
+        );
+        for (idx, session) in acp_remote_sessions.iter().take(10).enumerate() {
+            let cb = Rc::clone(on_resume_acp);
+            let s_owned = session.clone();
+            let title = session
+                .title
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(session.session_id.as_str())
+                .to_owned();
+            remote_group = remote_group.child(
+                div()
+                    .id(ElementId::Name(format!("agent-acp-remote-{idx}").into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .on_click(move |_, win, app| cb(s_owned.clone(), win, app))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().primary)
+                            .child("Resume"),
+                    ),
+            );
+        }
+        drawer = drawer.child(remote_group);
     }
 
     drawer.into_any_element()

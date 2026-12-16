@@ -297,6 +297,28 @@ pub struct AgentConfig {
     pub base_url: Option<String>,
     /// Custom external CLI/ACP agents configured by the user.
     pub external_agents: Vec<ExternalAgentConfig>,
+    /// External MCP servers passed to ACP sessions (`session/new` `mcpServers`).
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
+    /// Whether to request Antigravity `autoReview` in ACP sessions.
+    #[serde(default)]
+    pub auto_review: bool,
+}
+
+/// External MCP server entry passed to ACP `mcpServers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    /// Display name / server identifier.
+    pub name: String,
+    /// Optional HTTP/SSE endpoint URL.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Optional stdio command binary.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Optional stdio command arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 impl Default for AgentConfig {
@@ -311,6 +333,8 @@ impl Default for AgentConfig {
             openrouter_api_key: None,
             base_url: None,
             external_agents: Vec::new(),
+            mcp_servers: Vec::new(),
+            auto_review: false,
         }
     }
 }

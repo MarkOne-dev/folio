@@ -3582,6 +3582,9 @@ impl FolioShell {
                 AgentEvent::AcpPlanUpdated(entries) => {
                     self.agent_panel.current_thread_mut().acp_plan = entries;
                 }
+                AgentEvent::AcpSessionsListed(sessions) => {
+                    self.agent_panel.acp_remote_sessions = sessions;
+                }
                 AgentEvent::AcpAuthRequired {
                     agent_name,
                     methods,
@@ -3779,6 +3782,26 @@ impl FolioShell {
         self.agent_event_rx = Some(event_rx);
         self.agent_perm_tx = Some(perm_tx);
 
+        let mcp_servers: Vec<serde_json::Value> = self
+            .config
+            .agent
+            .mcp_servers
+            .iter()
+            .filter_map(|srv| {
+                if let Some(url) = &srv.url {
+                    Some(serde_json::json!({ "type": "http", "name": srv.name, "url": url }))
+                } else {
+                    srv.command.as_ref().map(|cmd| {
+                        serde_json::json!({
+                            "name": srv.name,
+                            "command": cmd,
+                            "args": srv.args,
+                            "env": []
+                        })
+                    })
+                }
+            })
+            .collect();
         let options = AcpSessionOptions {
             resume_session_id,
             system_prompt_append: Some(
@@ -3786,7 +3809,8 @@ impl FolioShell {
                     .to_owned(),
             ),
             additional_directories: Vec::new(),
-            mcp_servers: Vec::new(),
+            mcp_servers,
+            auto_review: self.config.agent.auto_review,
         };
         let handle =
             AcpSessionHandle::spawn_with_options(cmd, &cwd, agent_name, options, event_tx, perm_rx);
@@ -4023,7 +4047,8 @@ impl FolioShell {
         let ent_work_group = entity.clone();
         let ent_acp_cfg = entity.clone();
         let ent_hover_model = entity.clone();
-        let ent_hover_usage = entity;
+        let ent_hover_usage = entity.clone();
+        let ent_resume_acp = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4405,6 +4430,42 @@ impl FolioShell {
                 thread.plan_expanded = !thread.plan_expanded;
                 cx.notify();
             })),
+            resume_acp_session: Box::new(move |summary, _, app| {
+                ent_resume_acp.update(app, |this, cx| {
+                    let active_kind = this.agent_panel.current_thread().map_or_else(
+                        || ThreadKind::AcpAgent {
+                            id: "antigravity-acp".to_owned(),
+                            name: "Google Antigravity".to_owned(),
+                        },
+                        |t| t.kind.clone(),
+                    );
+                    let ws_root = summary
+                        .cwd
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .or_else(|| this.workspace.as_ref().map(|w| w.root().to_path_buf()))
+                        .unwrap_or_default();
+                    let title = summary
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&summary.session_id)
+                        .to_owned();
+                    let mut thread =
+                        AgentThread::with_kind(ws_root.clone(), title, active_kind.clone());
+                    thread.acp_session_id = Some(summary.session_id);
+                    let thread_id = thread.id.clone();
+                    this.agent_panel.threads.push(thread);
+                    this.agent_panel.active_thread =
+                        this.agent_panel.threads.len().saturating_sub(1);
+                    this.agent_panel.threads_open = false;
+                    if let ThreadKind::AcpAgent { id, name } = active_kind {
+                        this.ensure_acp_session_for_thread(&thread_id, &id, &name, ws_root, cx);
+                    }
+                    this.persist_active_agent_thread();
+                    cx.notify();
+                });
+            }),
         }
     }
 

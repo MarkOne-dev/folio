@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::AgentError;
 use crate::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpResolvedCommand,
-    AcpServerCapabilities, AcpSlashCommand, AcpTierInfo,
+    AcpServerCapabilities, AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
 };
 use crate::runtime::AgentEvent;
 
@@ -31,12 +31,15 @@ pub struct AcpSessionOptions {
     pub additional_directories: Vec<PathBuf>,
     /// External MCP server definitions passed in `session/new` (`mcpServers`).
     pub mcp_servers: Vec<Value>,
+    /// Whether to enable Antigravity `autoReview` in `_meta.antigravity`.
+    pub auto_review: bool,
 }
 
 enum AcpSessionCommand {
     Authenticate(String),
     Logout,
     Fork,
+    ListSessions,
     SetModel(String),
     SetMode(String),
     SetConfigOption {
@@ -124,6 +127,11 @@ impl AcpSessionHandle {
     /// Forks the active ACP session into a new independent session via `session/fork`.
     pub fn fork(&self) {
         let _ = self.cmd_tx.send(AcpSessionCommand::Fork);
+    }
+
+    /// Lists remote ACP sessions for the current workspace via `session/list`.
+    pub fn list_sessions(&self) {
+        let _ = self.cmd_tx.send(AcpSessionCommand::ListSessions);
     }
 
     /// Switches the active ACP model via `session/set_model`.
@@ -229,7 +237,7 @@ fn run_acp_actor(
             "params": {
                 "protocolVersion": 1,
                 "clientCapabilities": {
-                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "fs": { "readTextFile": true, "writeTextFile": true },
                     "terminal": false
                 },
                 "clientInfo": {
@@ -280,6 +288,17 @@ fn run_acp_actor(
         permission_rx,
         cancelled,
     );
+    if session_id.is_some() && capabilities.supports_list {
+        try_list_sessions(
+            &mut reader,
+            &writer,
+            &next_id,
+            workspace_root,
+            event_tx,
+            permission_rx,
+            cancelled,
+        );
+    }
 
     // 3. Command loop
     while let Ok(command) = cmd_rx.recv() {
@@ -416,6 +435,19 @@ fn run_acp_actor(
                             }
                         }
                     }
+                }
+            }
+            AcpSessionCommand::ListSessions => {
+                if capabilities.supports_list {
+                    try_list_sessions(
+                        &mut reader,
+                        &writer,
+                        &next_id,
+                        workspace_root,
+                        event_tx,
+                        permission_rx,
+                        cancelled,
+                    );
                 }
             }
             AcpSessionCommand::SetModel(model_id) => {
@@ -560,11 +592,13 @@ fn parse_server_capabilities(init_resp: &Value) -> AcpServerCapabilities {
             || has("/session_capabilities/load"),
         supports_fork: has("/sessionCapabilities/fork") || has("/session_capabilities/fork"),
         supports_close: has("/sessionCapabilities/close") || has("/session_capabilities/close"),
+        supports_list: has("/sessionCapabilities/list") || has("/session_capabilities/list"),
         supports_image: has("/promptCapabilities/image"),
         supports_embedded_context: has("/promptCapabilities/embeddedContext"),
         supports_additional_dirs: has("/sessionCapabilities/additionalDirectories")
             || has("/session_capabilities/additionalDirectories"),
         supports_system_prompt_append: has("/_meta/antigravity/systemPrompt/append"),
+        supports_auto_review: has("/_meta/antigravity/autoReview"),
     }
 }
 
@@ -693,13 +727,20 @@ fn try_create_session(
             ),
         );
     }
-    if capabilities.supports_system_prompt_append {
-        if let Some(append) = options.system_prompt_append.as_deref() {
-            params.insert(
-                "_meta".to_owned(),
-                json!({ "antigravity": { "systemPrompt": { "append": append } } }),
-            );
-        }
+    let mut antigravity_meta = Map::new();
+    if capabilities.supports_system_prompt_append
+        && let Some(append) = options.system_prompt_append.as_deref()
+    {
+        antigravity_meta.insert("systemPrompt".to_owned(), json!({ "append": append }));
+    }
+    if capabilities.supports_auto_review && options.auto_review {
+        antigravity_meta.insert("autoReview".to_owned(), Value::Bool(true));
+    }
+    if !antigravity_meta.is_empty() {
+        params.insert(
+            "_meta".to_owned(),
+            json!({ "antigravity": Value::Object(antigravity_meta) }),
+        );
     }
 
     let sess_req_id = next_id.fetch_add(1, Ordering::Relaxed);
@@ -880,6 +921,16 @@ fn wait_for_response(
                         )?;
                     }
                 }
+                "fs/read_text_file" => {
+                    if let Some(req_id) = msg.get("id").cloned() {
+                        handle_fs_read(writer, &req_id, msg.get("params"))?;
+                    }
+                }
+                "fs/write_text_file" => {
+                    if let Some(req_id) = msg.get("id").cloned() {
+                        handle_fs_write(writer, &req_id, msg.get("params"))?;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1041,4 +1092,86 @@ fn handle_permission_request(
             }
         }),
     )
+}
+
+fn try_list_sessions(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    writer: &Arc<Mutex<ChildStdin>>,
+    next_id: &AtomicU64,
+    workspace_root: &Path,
+    event_tx: &Sender<AgentEvent>,
+    permission_rx: &Receiver<bool>,
+    cancelled: &Arc<AtomicBool>,
+) {
+    let list_id = next_id.fetch_add(1, Ordering::Relaxed);
+    if send_rpc_line(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": list_id,
+            "method": "session/list",
+            "params": { "cwd": workspace_root.to_string_lossy() }
+        }),
+    )
+    .is_ok()
+        && let Ok(resp) =
+            wait_for_response(reader, writer, list_id, event_tx, permission_rx, cancelled)
+        && let Some(sessions) = resp
+            .get("sessions")
+            .and_then(|v| serde_json::from_value::<Vec<AcpSessionSummary>>(v.clone()).ok())
+    {
+        let _ = event_tx.send(AgentEvent::AcpSessionsListed(sessions));
+    }
+}
+
+fn handle_fs_read(
+    writer: &Arc<Mutex<ChildStdin>>,
+    req_id: &Value,
+    params: Option<&Value>,
+) -> Result<(), AgentError> {
+    let path = params
+        .and_then(|p| p.get("path"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let payload = match std::fs::read_to_string(path) {
+        Ok(content) => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "content": content }
+        }),
+        Err(err) => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32000, "message": format!("Failed to read {path}: {err}") }
+        }),
+    };
+    send_rpc_line(writer, &payload)
+}
+
+fn handle_fs_write(
+    writer: &Arc<Mutex<ChildStdin>>,
+    req_id: &Value,
+    params: Option<&Value>,
+) -> Result<(), AgentError> {
+    let path = params
+        .and_then(|p| p.get("path"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let content = params
+        .and_then(|p| p.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let payload = match std::fs::write(path, content) {
+        Ok(()) => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {}
+        }),
+        Err(err) => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32000, "message": format!("Failed to write {path}: {err}") }
+        }),
+    };
+    send_rpc_line(writer, &payload)
 }

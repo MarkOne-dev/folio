@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use crate::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpServerCapabilities,
-    AcpSlashCommand, AcpTierInfo,
+    AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
 };
 use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
 use crate::skills::{AgentSkill, load_workspace_instructions};
@@ -50,6 +50,8 @@ pub enum AgentEvent {
         /// New forked ACP session ID.
         session_id: String,
     },
+    /// Remote ACP sessions returned by `session/list`.
+    AcpSessionsListed(Vec<AcpSessionSummary>),
     /// External ACP server requires user authentication before `session/new`.
     AcpAuthRequired {
         /// Display name of the ACP agent.
