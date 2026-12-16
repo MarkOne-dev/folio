@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
-use crate::acp_registry::{AcpAuthMethod, AcpModeInfo, AcpModelInfo};
+use crate::acp_registry::{AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpSlashCommand};
 use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
 use crate::skills::{AgentSkill, load_workspace_instructions};
 use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
@@ -17,6 +17,10 @@ use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
 pub enum AgentEvent {
     /// Incremental streamed text chunk from the assistant.
     AssistantDelta(String),
+    /// Incremental streamed thinking/reasoning chunk.
+    ThoughtDelta(String),
+    /// Slash commands advertised by an ACP server (`available_commands_update`).
+    AcpCommandsUpdated(Vec<AcpSlashCommand>),
     /// Persistent ACP session initialized and ready for prompts.
     AcpReady {
         /// Server-assigned ACP session ID.

@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use crate::AgentError;
-use crate::acp_registry::{AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpResolvedCommand};
+use crate::acp_registry::{
+    AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpResolvedCommand, AcpSlashCommand,
+};
 use crate::runtime::AgentEvent;
 
 enum AcpSessionCommand {
@@ -509,13 +511,30 @@ fn handle_session_update(params: &Value, event_tx: &Sender<AgentEvent>) {
         .unwrap_or("");
 
     match kind {
-        "agent_message_chunk" | "agent_thought_chunk" => {
+        "agent_message_chunk" => {
             if let Some(text) = update
                 .pointer("/content/text")
                 .and_then(Value::as_str)
                 .filter(|t| !t.is_empty())
             {
                 let _ = event_tx.send(AgentEvent::AssistantDelta(text.to_owned()));
+            }
+        }
+        "agent_thought_chunk" => {
+            if let Some(text) = update
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                let _ = event_tx.send(AgentEvent::ThoughtDelta(text.to_owned()));
+            }
+        }
+        "available_commands_update" => {
+            if let Some(cmds) = update
+                .get("availableCommands")
+                .and_then(|v| serde_json::from_value::<Vec<AcpSlashCommand>>(v.clone()).ok())
+            {
+                let _ = event_tx.send(AgentEvent::AcpCommandsUpdated(cmds));
             }
         }
         "tool_call" => {

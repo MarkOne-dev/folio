@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use folio_agent::acp_registry::{AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpRegistryAgent};
+use folio_agent::acp_registry::{
+    AcpAuthMethod, AcpModeInfo, AcpModelInfo, AcpRegistryAgent, AcpSlashCommand,
+};
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
 use folio_agent::threads::{
@@ -13,7 +15,7 @@ use folio_agent::threads::{
 };
 use folio_agent::tools::{AgentMode, CheckpointSnapshot};
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -36,6 +38,13 @@ pub enum AgentChatEntry {
     },
     /// Assistant prose response.
     Assistant(String),
+    /// Collapsible thinking / reasoning block.
+    Thought {
+        /// Accumulated reasoning text.
+        text: String,
+        /// Whether the reasoning block is collapsed.
+        collapsed: bool,
+    },
     /// Executed or in-progress tool call card.
     ToolCall {
         /// Unique call identifier.
@@ -48,6 +57,8 @@ pub enum AgentChatEntry {
         ok: Option<bool>,
         /// Output or error preview.
         output: String,
+        /// Whether the output drawer is expanded.
+        expanded: bool,
         /// Optional `(relative_path, before, after)` diff for clickable diff review.
         diff: Option<(PathBuf, String, String)>,
     },
@@ -86,6 +97,8 @@ pub struct AgentThread {
     pub acp_modes: Vec<AcpModeInfo>,
     /// Active ACP mode ID.
     pub acp_current_mode: Option<String>,
+    /// Slash commands advertised by the ACP server (`available_commands_update`).
+    pub acp_commands: Vec<AcpSlashCommand>,
 }
 
 impl AgentThread {
@@ -113,6 +126,7 @@ impl AgentThread {
             acp_current_model: None,
             acp_modes: Vec::new(),
             acp_current_mode: None,
+            acp_commands: Vec::new(),
         }
     }
 }
@@ -147,6 +161,8 @@ pub struct AgentPanelState {
     pub attached_files: Vec<PathBuf>,
     /// Active `@mention` filter query when typing `@...`.
     pub mention_query: Option<String>,
+    /// Active `/` slash command filter query when typing `/...`.
+    pub slash_query: Option<String>,
     /// Pending shell command permission `(call_id, command)`.
     pub pending_permission: Option<(String, String)>,
     /// Active permission mode (`Write` vs read-only `Ask`).
@@ -159,8 +175,14 @@ pub struct AgentPanelState {
     pub attach_diagnostics: bool,
     /// Whether `@selection` is attached to the next prompt.
     pub attach_selection: bool,
+    /// Whether `@git` diff is attached to the next prompt.
+    pub attach_git: bool,
     /// `true` while a background turn is executing.
     pub running: bool,
+    /// Animation tick incremented while `running` is true.
+    pub pulse_tick: u64,
+    /// Unix epoch seconds when the active turn started.
+    pub turn_started_epoch: Option<u64>,
 }
 
 impl Default for AgentPanelState {
@@ -179,13 +201,17 @@ impl Default for AgentPanelState {
             active_skill: None,
             attached_files: Vec::new(),
             mention_query: None,
+            slash_query: None,
             pending_permission: None,
             mode: AgentMode::Write,
             model_picker_open: false,
             discovered_models: Vec::new(),
             attach_diagnostics: false,
             attach_selection: false,
+            attach_git: false,
             running: false,
+            pulse_tick: 0,
+            turn_started_epoch: None,
         }
     }
 }
@@ -278,6 +304,12 @@ pub struct AgentPanelCallbacks {
     pub select_acp_model: AgentArgCb<String>,
     /// Cycle through ACP execution modes (`session/set_mode`).
     pub cycle_acp_mode: AgentClickCb,
+    /// Expand or collapse a `Thought` or `ToolCall` entry by index.
+    pub toggle_entry_expand: AgentArgCb<usize>,
+    /// Toggle `@git` diff context attachment.
+    pub toggle_git_ctx: AgentClickCb,
+    /// Execute or insert a `/` slash command.
+    pub run_slash_command: AgentArgCb<String>,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -310,7 +342,10 @@ pub fn render_agent_panel<V: 'static>(
     let select_model_rc = Rc::new(callbacks.select_provider_model);
     let toggle_diag_rc = Rc::new(callbacks.toggle_diagnostics_ctx);
     let toggle_sel_rc = Rc::new(callbacks.toggle_selection_ctx);
+    let toggle_git_rc = Rc::new(callbacks.toggle_git_ctx);
     let open_diff_rc = Rc::new(callbacks.open_tool_diff);
+    let toggle_expand_rc = Rc::new(callbacks.toggle_entry_expand);
+    let run_slash_rc = Rc::new(callbacks.run_slash_command);
     let auth_acp_rc = Rc::new(callbacks.authenticate_acp);
     let login_term_rc = Rc::new(callbacks.login_acp_terminal);
     let select_acp_model_rc = Rc::new(callbacks.select_acp_model);
@@ -487,8 +522,26 @@ pub fn render_agent_panel<V: 'static>(
             }
         } else {
             for (idx, entry) in thread.entries.iter().enumerate() {
-                feed = feed.child(render_chat_entry(idx, entry, &open_diff_rc, cx));
+                feed = feed.child(render_chat_entry(
+                    idx,
+                    entry,
+                    &open_diff_rc,
+                    &toggle_expand_rc,
+                    cx,
+                ));
             }
+        }
+        if state.running {
+            let active_tool = thread.entries.iter().rev().find_map(|e| match e {
+                AgentChatEntry::ToolCall { name, ok: None, .. } => Some(name.as_str()),
+                _ => None,
+            });
+            feed = feed.child(render_running_indicator(
+                state.pulse_tick,
+                state.turn_started_epoch,
+                active_tool,
+                cx,
+            ));
         }
     }
 
@@ -575,11 +628,19 @@ pub fn render_agent_panel<V: 'static>(
         render_mention_popover(
             query,
             workspace_files,
+            &state.skills,
             &attach_file_rc,
             &toggle_diag_rc,
             &toggle_sel_rc,
+            &toggle_git_rc,
+            &toggle_skill_rc,
             cx,
         )
+    });
+
+    let slash_popover = state.slash_query.as_ref().map(|query| {
+        let acp_cmds = active_thread.map_or(&[][..], |t| t.acp_commands.as_slice());
+        render_slash_popover(query, acp_cmds, &run_slash_rc, cx)
     });
 
     let acp_agent_name = active_thread.and_then(|t| match &t.kind {
@@ -675,6 +736,27 @@ pub fn render_agent_panel<V: 'static>(
                 .child("@selection ×"),
         );
     }
+    if state.attach_git {
+        let cb = Rc::clone(&toggle_git_rc);
+        chips_row = chips_row.child(
+            div()
+                .id("agent-attach-git")
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().primary)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .on_click(move |ev, win, app| cb(ev, win, app))
+                .child("@git ×"),
+        );
+    }
     for (idx, path) in state.attached_files.iter().enumerate() {
         let cb = Rc::clone(&remove_file_rc);
         let name = path.file_name().map_or_else(
@@ -704,6 +786,7 @@ pub fn render_agent_panel<V: 'static>(
     let has_chips = state.active_skill.is_some()
         || state.attach_diagnostics
         || state.attach_selection
+        || state.attach_git
         || !state.attached_files.is_empty();
     let migration_skill_name = "folio-project-migration".to_owned();
     let skill_btn_cb = Rc::clone(&toggle_skill_rc);
@@ -812,6 +895,7 @@ pub fn render_agent_panel<V: 'static>(
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
         .children(mention_popover)
+        .children(slash_popover)
         .children(model_picker_popover)
         .children(has_chips.then_some(chips_row))
         .child(Input::new(prompt_input))
@@ -823,18 +907,20 @@ pub fn render_agent_panel<V: 'static>(
                 .justify_between()
                 .gap_1p5()
                 .child(footer_left)
-                .child(
+                .child(if state.running {
+                    Button::new("agent-send-btn")
+                        .outline()
+                        .xsmall()
+                        .icon(LucideIcon::Square)
+                        .label("Stop")
+                        .on_click(callbacks.send_or_stop)
+                } else {
                     Button::new("agent-send-btn")
                         .primary()
                         .xsmall()
-                        .disabled(state.running)
-                        .label(if state.running {
-                            SharedString::from("…")
-                        } else {
-                            labels.send.clone()
-                        })
-                        .on_click(callbacks.send_or_stop),
-                ),
+                        .label(labels.send.clone())
+                        .on_click(callbacks.send_or_stop)
+                }),
         );
 
     let mut root = div()
@@ -1193,6 +1279,7 @@ fn render_chat_entry<V: 'static>(
     idx: usize,
     entry: &AgentChatEntry,
     on_open_diff: &Rc<AgentDiffCb>,
+    on_toggle_expand: &Rc<AgentArgCb<usize>>,
     cx: &Context<V>,
 ) -> gpui_kit::AnyElement {
     match entry {
@@ -1201,11 +1288,10 @@ fn render_chat_entry<V: 'static>(
             .w_full()
             .v_flex()
             .gap_1()
-            .p_2p5()
-            .rounded(cx.theme().radius)
+            .px_3()
+            .py_2()
+            .rounded(cx.theme().radius_lg)
             .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
             .children((!files.is_empty()).then(|| {
                 div().text_xs().text_color(cx.theme().primary).child(
                     files
@@ -1225,15 +1311,68 @@ fn render_chat_entry<V: 'static>(
         AgentChatEntry::Assistant(text) => div()
             .id(ElementId::Name(format!("agent-msg-{idx}").into()))
             .w_full()
+            .px_1()
+            .py_0p5()
             .text_xs()
             .text_color(cx.theme().foreground)
             .child(text.clone())
             .into_any_element(),
+        AgentChatEntry::Thought { text, collapsed } => {
+            let cb = Rc::clone(on_toggle_expand);
+            let line_count = text.lines().count().max(1);
+            div()
+                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+                .w_full()
+                .v_flex()
+                .gap_1()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .cursor_pointer()
+                .on_click(move |_, win, app| cb(idx, win, app))
+                .child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(Icon::new(LucideIcon::Sparkles).xsmall())
+                                .child(format!("Thought · {line_count} line(s)")),
+                        )
+                        .child(
+                            Icon::new(if *collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                        ),
+                )
+                .children((!*collapsed).then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text.clone())
+                }))
+                .into_any_element()
+        }
         AgentChatEntry::ToolCall {
             name,
             summary,
             ok,
             output,
+            expanded,
             diff,
             ..
         } => {
@@ -1242,6 +1381,7 @@ fn render_chat_entry<V: 'static>(
                 Some(true) => ("Done", cx.theme().success),
                 Some(false) => ("Error", cx.theme().danger),
             };
+            let expand_cb = Rc::clone(on_toggle_expand);
             let diff_btn = diff.clone().map(|(rel, before, after)| {
                 let cb = Rc::clone(on_open_diff);
                 Button::new(ElementId::Name(format!("agent-diff-{idx}").into()))
@@ -1257,11 +1397,14 @@ fn render_chat_entry<V: 'static>(
                 .w_full()
                 .v_flex()
                 .gap_1()
-                .p_2()
+                .px_2p5()
+                .py_1p5()
                 .rounded(cx.theme().radius)
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().background)
+                .cursor_pointer()
+                .on_click(move |_, win, app| expand_cb(idx, win, app))
                 .child(
                     div()
                         .w_full()
@@ -1277,9 +1420,8 @@ fn render_chat_entry<V: 'static>(
                                 .min_w_0()
                                 .flex_1()
                                 .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(cx.theme().foreground)
-                                .child(Icon::new(LucideIcon::Wrench).xsmall())
+                                .child(div().size(px(6.0)).rounded_full().bg(status_color))
                                 .child(div().truncate().child(if summary.is_empty() {
                                     name.clone()
                                 } else {
@@ -1297,8 +1439,11 @@ fn render_chat_entry<V: 'static>(
                                 ),
                         ),
                 )
-                .children((!output.is_empty()).then(|| {
+                .children((*expanded && !output.is_empty()).then(|| {
                     div()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(output.clone())
@@ -1319,25 +1464,79 @@ fn render_chat_entry<V: 'static>(
     }
 }
 
+fn render_running_indicator<V: 'static>(
+    pulse_tick: u64,
+    started_epoch: Option<u64>,
+    active_tool: Option<&str>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let dots = match pulse_tick % 4 {
+        0 => "",
+        1 => ".",
+        2 => "..",
+        _ => "...",
+    };
+    let mut dot_color = cx.theme().primary;
+    dot_color.a = if (pulse_tick / 2) % 2 == 0 { 1.0 } else { 0.35 };
+    let elapsed = started_epoch.map_or(0, |s| now_epoch_secs().saturating_sub(s));
+    let label = match active_tool {
+        Some(tool) => format!("Running {tool}{dots}"),
+        None => format!("Thinking{dots}"),
+    };
+
+    div()
+        .w_full()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .py_1()
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(7.0)).rounded_full().bg(dot_color))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label),
+                ),
+        )
+        .children((elapsed > 0).then(|| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("{elapsed}s"))
+        }))
+}
+
+#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn render_mention_popover<V: 'static>(
     query: &str,
     workspace_files: &[PathBuf],
+    skills: &[AgentSkill],
     on_attach: &Rc<AgentArgCb<PathBuf>>,
     on_toggle_diag: &Rc<AgentClickCb>,
     on_toggle_sel: &Rc<AgentClickCb>,
+    on_toggle_git: &Rc<AgentClickCb>,
+    on_toggle_skill: &Rc<AgentArgCb<String>>,
     cx: &Context<V>,
 ) -> impl IntoElement {
     let needle = query.to_ascii_lowercase();
     let mut matches: Vec<&PathBuf> = workspace_files
         .iter()
         .filter(|p| needle.is_empty() || p.to_string_lossy().to_ascii_lowercase().contains(&needle))
-        .take(6)
+        .take(5)
         .collect();
     matches.sort();
 
     let mut box_el = div()
         .id("agent-mention-popover")
         .w_full()
+        .max_h(px(220.0))
+        .overflow_y_scrollbar()
         .v_flex()
         .gap_0p5()
         .p_1p5()
@@ -1361,7 +1560,7 @@ fn render_mention_popover<V: 'static>(
                 .cursor_pointer()
                 .hover(|s| s.bg(cx.theme().secondary))
                 .on_click(move |ev, win, app| cb(ev, win, app))
-                .child("@diagnostics — Typst compiler errors & warnings"),
+                .child("@diagnostics — Compiler errors & warnings"),
         );
     }
     if needle.is_empty() || "selection".contains(&needle) {
@@ -1378,8 +1577,45 @@ fn render_mention_popover<V: 'static>(
                 .cursor_pointer()
                 .hover(|s| s.bg(cx.theme().secondary))
                 .on_click(move |ev, win, app| cb(ev, win, app))
-                .child("@selection — Active editor selection / excerpt"),
+                .child("@selection — Active editor excerpt"),
         );
+    }
+    if needle.is_empty() || "git".contains(&needle) {
+        let cb = Rc::clone(on_toggle_git);
+        box_el = box_el.child(
+            div()
+                .id("agent-mention-git")
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().secondary))
+                .on_click(move |ev, win, app| cb(ev, win, app))
+                .child("@git — Working-tree git diff"),
+        );
+    }
+    for (idx, skill) in skills.iter().enumerate() {
+        if needle.is_empty() || skill.name.to_ascii_lowercase().contains(&needle) {
+            let cb = Rc::clone(on_toggle_skill);
+            let sname = skill.name.clone();
+            box_el = box_el.child(
+                div()
+                    .id(ElementId::Name(format!("agent-mention-skill-{idx}").into()))
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .text_xs()
+                    .text_color(cx.theme().popover_foreground)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary))
+                    .on_click(move |_, win, app| cb(sname.clone(), win, app))
+                    .child(format!("@skill:{} — {}", skill.name, skill.description)),
+            );
+        }
     }
 
     for (idx, path) in matches.into_iter().enumerate() {
@@ -1400,6 +1636,108 @@ fn render_mention_popover<V: 'static>(
                 .child(path.to_string_lossy().into_owned()),
         );
     }
+    box_el
+}
+
+fn render_slash_popover<V: 'static>(
+    query: &str,
+    acp_commands: &[AcpSlashCommand],
+    on_run_slash: &Rc<AgentArgCb<String>>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let needle = query.to_ascii_lowercase();
+    let builtins: [(&str, &str); 5] = [
+        ("compact", "Compact thread history into summary"),
+        ("clear", "Clear messages in current thread"),
+        ("new", "Start a new conversation thread"),
+        ("write", "Switch to Write mode (autonomous edits)"),
+        ("ask", "Switch to Ask mode (read-only)"),
+    ];
+
+    let mut box_el = div()
+        .id("agent-slash-popover")
+        .w_full()
+        .max_h(px(220.0))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_md();
+
+    for (idx, cmd) in acp_commands.iter().enumerate() {
+        if needle.is_empty() || cmd.name.to_ascii_lowercase().contains(&needle) {
+            let cb = Rc::clone(on_run_slash);
+            let name_owned = cmd.name.clone();
+            box_el = box_el.child(
+                div()
+                    .id(ElementId::Name(format!("agent-slash-acp-{idx}").into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary))
+                    .on_click(move |_, win, app| cb(name_owned.clone(), win, app))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().primary)
+                            .child(format!("/{}", cmd.name)),
+                    )
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(cmd.description.clone()),
+                    ),
+            );
+        }
+    }
+
+    for (idx, (name, desc)) in builtins.iter().enumerate() {
+        if needle.is_empty() || name.contains(&needle) {
+            let cb = Rc::clone(on_run_slash);
+            let name_owned = (*name).to_owned();
+            box_el = box_el.child(
+                div()
+                    .id(ElementId::Name(format!("agent-slash-builtin-{idx}").into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary))
+                    .on_click(move |_, win, app| cb(name_owned.clone(), win, app))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().foreground)
+                            .child(format!("/{name}")),
+                    )
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(*desc),
+                    ),
+            );
+        }
+    }
+
     box_el
 }
 

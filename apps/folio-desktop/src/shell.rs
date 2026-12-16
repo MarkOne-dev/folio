@@ -369,6 +369,7 @@ impl FolioShell {
                 InputEvent::Change => {
                     let val = input.read(cx).value().to_string();
                     this.agent_panel.mention_query = extract_at_mention_query(&val);
+                    this.agent_panel.slash_query = extract_slash_query(&val);
                     cx.notify();
                 }
                 _ => {}
@@ -3402,6 +3403,14 @@ impl FolioShell {
             state.set_value("", window, cx);
         });
         self.agent_panel.mention_query = None;
+        self.agent_panel.slash_query = None;
+
+        if let Some(cmd_name) = prompt.strip_prefix('/')
+            && !cmd_name.contains(char::is_whitespace)
+            && self.try_handle_local_slash_command(cmd_name, window, cx)
+        {
+            return;
+        }
 
         let attached_files = std::mem::take(&mut self.agent_panel.attached_files);
         let active_skill = self.agent_panel.active_skill.as_ref().and_then(|name| {
@@ -3454,6 +3463,8 @@ impl FolioShell {
             self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
             if let Some(session) = self.acp_sessions.get(&thread_id) {
                 self.agent_panel.running = true;
+                self.agent_panel.pulse_tick = 0;
+                self.agent_panel.turn_started_epoch = Some(now_epoch_secs());
                 self.agent_cancel = Some(Arc::clone(&session.cancelled));
                 session.send_prompt(prompt);
             }
@@ -3468,6 +3479,7 @@ impl FolioShell {
         let extra_context = self.build_agent_extra_context(cx);
         self.agent_panel.attach_diagnostics = false;
         self.agent_panel.attach_selection = false;
+        self.agent_panel.attach_git = false;
         self.agent_panel.model_picker_open = false;
 
         let req = AgentTurnRequest {
@@ -3489,6 +3501,8 @@ impl FolioShell {
         self.agent_perm_tx = Some(perm_tx);
         self.agent_cancel = Some(Arc::clone(&cancel));
         self.agent_panel.running = true;
+        self.agent_panel.pulse_tick = 0;
+        self.agent_panel.turn_started_epoch = Some(now_epoch_secs());
 
         std::thread::spawn(move || {
             run_agent_turn(&req, &event_tx, &perm_rx, &cancel);
@@ -3515,6 +3529,10 @@ impl FolioShell {
         };
         let events: Vec<AgentEvent> = rx.try_iter().collect();
         if events.is_empty() {
+            if self.agent_panel.running {
+                self.agent_panel.pulse_tick = self.agent_panel.pulse_tick.wrapping_add(1);
+                cx.notify();
+            }
             return self.agent_panel.running || !self.acp_sessions.is_empty();
         }
 
@@ -3554,6 +3572,20 @@ impl FolioShell {
                         entries.push(AgentChatEntry::Assistant(delta));
                     }
                 }
+                AgentEvent::ThoughtDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::Thought { text, .. }) = entries.last_mut() {
+                        text.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::Thought {
+                            text: delta,
+                            collapsed: true,
+                        });
+                    }
+                }
+                AgentEvent::AcpCommandsUpdated(cmds) => {
+                    self.agent_panel.current_thread_mut().acp_commands = cmds;
+                }
                 AgentEvent::TokenUsage {
                     input_tokens,
                     output_tokens,
@@ -3572,6 +3604,7 @@ impl FolioShell {
                             summary,
                             ok: None,
                             output: String::new(),
+                            expanded: false,
                             diff: None,
                         });
                 }
@@ -3614,11 +3647,13 @@ impl FolioShell {
                 }
                 AgentEvent::TurnFinished => {
                     self.agent_panel.running = false;
+                    self.agent_panel.turn_started_epoch = None;
                     self.agent_panel.pending_permission = None;
                     finished = true;
                 }
                 AgentEvent::Error(err) => {
                     self.agent_panel.running = false;
+                    self.agent_panel.turn_started_epoch = None;
                     self.agent_panel.pending_permission = None;
                     let thread = self.agent_panel.current_thread_mut();
                     thread.acp_connecting = false;
@@ -3938,7 +3973,9 @@ impl FolioShell {
         let ent_pick_model = entity.clone();
         let ent_diff = entity.clone();
         let ent_auth_acp = entity.clone();
-        let ent_acp_model = entity;
+        let ent_acp_model = entity.clone();
+        let ent_expand = entity.clone();
+        let ent_slash = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4149,6 +4186,85 @@ impl FolioShell {
                     cx.notify();
                 }
             })),
+            toggle_entry_expand: Box::new(move |idx: usize, _, app| {
+                ent_expand.update(app, |this, cx| {
+                    if let Some(entry) = this.agent_panel.current_thread_mut().entries.get_mut(idx)
+                    {
+                        match entry {
+                            AgentChatEntry::Thought { collapsed, .. } => *collapsed = !*collapsed,
+                            AgentChatEntry::ToolCall { expanded, .. } => *expanded = !*expanded,
+                            _ => {}
+                        }
+                        cx.notify();
+                    }
+                });
+            }),
+            toggle_git_ctx: Box::new(cx.listener(|this, _, window, cx| {
+                this.agent_panel.attach_git = !this.agent_panel.attach_git;
+                this.agent_panel.mention_query = None;
+                let current = this.agent_prompt_input.read(cx).value().to_string();
+                if let Some(at_pos) = current.rfind('@') {
+                    let trimmed = current[..at_pos].to_owned();
+                    this.agent_prompt_input.update(cx, |state, cx| {
+                        state.set_value(&trimmed, window, cx);
+                    });
+                }
+                cx.notify();
+            })),
+            run_slash_command: Box::new(move |cmd_name: String, window, app| {
+                ent_slash.update(app, |this, cx| {
+                    this.agent_panel.slash_query = None;
+                    if this.try_handle_local_slash_command(&cmd_name, window, cx) {
+                        this.agent_prompt_input.update(cx, |state, cx| {
+                            state.set_value("", window, cx);
+                        });
+                    } else {
+                        this.agent_prompt_input.update(cx, |state, cx| {
+                            state.set_value(format!("/{cmd_name} "), window, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            }),
+        }
+    }
+
+    fn try_handle_local_slash_command(
+        &mut self,
+        cmd_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match cmd_name.trim().to_ascii_lowercase().as_str() {
+            "compact" => {
+                self.compact_active_agent_thread(cx);
+                true
+            }
+            "clear" => {
+                self.agent_panel.current_thread_mut().entries.clear();
+                cx.notify();
+                true
+            }
+            "new" => {
+                let kind = self
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.kind.clone())
+                    .unwrap_or_default();
+                self.start_new_agent_thread_kind(&kind, window, cx);
+                true
+            }
+            "write" => {
+                self.agent_panel.mode = AgentMode::Write;
+                cx.notify();
+                true
+            }
+            "ask" => {
+                self.agent_panel.mode = AgentMode::Ask;
+                cx.notify();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -4178,6 +4294,19 @@ impl FolioShell {
             sections.push(format!(
                 "### Attached @selection ({label})\n```\n{excerpt}\n```"
             ));
+        }
+        if self.agent_panel.attach_git
+            && let Some(ws) = &self.workspace
+            && let Ok(out) = std::process::Command::new("git")
+                .arg("diff")
+                .current_dir(ws.root())
+                .output()
+        {
+            let diff_text = String::from_utf8_lossy(&out.stdout);
+            let excerpt: String = diff_text.chars().take(3500).collect();
+            if !excerpt.trim().is_empty() {
+                sections.push(format!("### Attached @git diff\n```diff\n{excerpt}\n```"));
+            }
         }
         if sections.is_empty() {
             None
@@ -4230,7 +4359,7 @@ impl FolioShell {
                 } => {
                     let _ = writeln!(summary, "- Tool {name}: {s}");
                 }
-                AgentChatEntry::Error(_) => {}
+                AgentChatEntry::Thought { .. } | AgentChatEntry::Error(_) => {}
             }
         }
         thread.entries = vec![AgentChatEntry::Assistant(summary)];
@@ -8654,6 +8783,15 @@ fn extract_at_mention_query(input: &str) -> Option<String> {
         return None;
     }
     Some(query.to_owned())
+}
+
+fn extract_slash_query(input: &str) -> Option<String> {
+    let trimmed = input.trim_start();
+    let rest = trimmed.strip_prefix('/')?;
+    if rest.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.to_owned())
 }
 
 fn build_simple_unified_diff(rel: &Path, before: &str, after: &str) -> String {

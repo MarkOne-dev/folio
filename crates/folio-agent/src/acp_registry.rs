@@ -125,6 +125,16 @@ pub struct AcpModeInfo {
     pub description: Option<String>,
 }
 
+/// Slash command advertised by an ACP server via `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpSlashCommand {
+    /// Command name without leading `/` (e.g. `goal`, `compact`).
+    pub name: String,
+    /// Short description shown in the `/` autocomplete popover.
+    #[serde(default)]
+    pub description: String,
+}
+
 /// Concrete command + args ready to spawn as an ACP server subprocess.
 #[derive(Debug, Clone)]
 pub struct AcpResolvedCommand {
