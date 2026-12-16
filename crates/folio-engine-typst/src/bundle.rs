@@ -206,7 +206,7 @@ fn compose_bundle_items_with_resolver(
                         resolver,
                     ));
                 } else {
-                    out.push_str(&file.content);
+                    out.push_str(&rebase_typst_paths(&file.content, doc_dir, resolver));
                 }
             }
         }
@@ -784,6 +784,125 @@ fn emit_typst_image(
     }
 }
 
+fn rebase_typst_paths(
+    src: &str,
+    doc_dir: Option<&Path>,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> String {
+    let Some(dir) = doc_dir.filter(|d| !d.as_os_str().is_empty()) else {
+        return src.to_owned();
+    };
+
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let bytes = src.as_bytes();
+    while i < bytes.len() {
+        if let Some((quote_start, quote_end, path)) = match_typst_path_literal(src, i) {
+            out.push_str(&src[i..=quote_start]);
+            let rebased = rebase_single_typst_path(path, dir, resolver);
+            out.push_str(&rebased);
+            out.push('"');
+            i = quote_end + 1;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn match_typst_path_literal(src: &str, pos: usize) -> Option<(usize, usize, &str)> {
+    let bytes = src.as_bytes();
+    let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_';
+    if !prev_ok {
+        return None;
+    }
+
+    let rest = &src[pos..];
+    let after_kw = if rest.starts_with("import") {
+        pos + "import".len()
+    } else if rest.starts_with("include") {
+        pos + "include".len()
+    } else if rest.starts_with("image") {
+        let mut idx = pos + "image".len();
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if bytes.get(idx) != Some(&b'(') {
+            return None;
+        }
+        idx + 1
+    } else {
+        return None;
+    };
+
+    // For `import` / `include`, require whitespace before the opening quote.
+    if !rest.starts_with("image")
+        && !src[after_kw..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace)
+    {
+        return None;
+    }
+
+    let mut quote_start = after_kw;
+    while quote_start < bytes.len() && bytes[quote_start].is_ascii_whitespace() {
+        quote_start += 1;
+    }
+    if bytes.get(quote_start) != Some(&b'"') {
+        return None;
+    }
+
+    let mut cursor = quote_start + 1;
+    let mut escaped = false;
+    while cursor < bytes.len() {
+        let b = bytes[cursor];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return Some((quote_start, cursor, &src[quote_start + 1..cursor]));
+        } else if b == b'\n' {
+            return None;
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn rebase_single_typst_path(
+    raw: &str,
+    dir: &Path,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> String {
+    if raw.is_empty()
+        || raw.starts_with('@')
+        || raw.starts_with('/')
+        || raw.starts_with("http://")
+        || raw.starts_with("https://")
+    {
+        return raw.to_owned();
+    }
+    let candidate = normalize_rel_path(&dir.join(raw));
+    if let Some(res) = resolver {
+        if !candidate.is_empty() && res.exists(Path::new(&candidate)) {
+            return candidate;
+        }
+        let root_norm = normalize_rel_path(Path::new(raw));
+        if !root_norm.is_empty() && res.exists(Path::new(&root_norm)) {
+            return root_norm;
+        }
+    }
+    if candidate.is_empty() {
+        raw.to_owned()
+    } else {
+        candidate
+    }
+}
+
 fn resolve_image_path(
     src: &str,
     doc_dir: Option<&Path>,
@@ -1200,5 +1319,25 @@ title: Target Segments
         let intro_pos = typst.find("= Intro").unwrap_or(0);
         assert!(cover_pos < outline_pos);
         assert!(outline_pos < intro_pos);
+    }
+
+    #[test]
+    fn rebases_relative_typst_imports_includes_and_images_for_subdirectories() {
+        let items = vec![BundleItem::File(BundleInputFile {
+            relative_path: PathBuf::from("typst/main.typ"),
+            content: concat!(
+                "#import \"templates/style.typ\": project\n",
+                "#import \"@preview/cetz:0.2.0\": canvas\n",
+                "#include \"chapters/01-intro.typ\"\n",
+                "#image(\"../assets/logo.png\", width: 50%)\n",
+            )
+            .to_owned(),
+            is_markdown: false,
+        })];
+        let typst = compose_bundle_items_with_resolver(&items, &PdfBundleConfig::default(), None);
+        assert!(typst.contains("#import \"typst/templates/style.typ\": project"));
+        assert!(typst.contains("#import \"@preview/cetz:0.2.0\": canvas"));
+        assert!(typst.contains("#include \"typst/chapters/01-intro.typ\""));
+        assert!(typst.contains("#image(\"assets/logo.png\", width: 50%)"));
     }
 }

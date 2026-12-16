@@ -216,6 +216,32 @@ impl Workspace {
         self.buffers.remove(id)
     }
 
+    /// Reloads an open, unmodified buffer from disk if its contents changed externally.
+    ///
+    /// Returns `true` when the buffer was clean and its text actually changed on disk.
+    /// Buffers with unsaved edits (`is_dirty()`) are never overwritten.
+    pub fn reload_clean_buffer(&mut self, id: &DocumentId) -> bool {
+        let Some(buffer) = self.buffers.get(id) else {
+            return false;
+        };
+        if buffer.is_dirty() {
+            return false;
+        }
+        let target = self.root.join(buffer.path());
+        let Ok(disk_text) = fs::read_to_string(target) else {
+            return false;
+        };
+        if disk_text == buffer.text() {
+            return false;
+        }
+        if let Some(buffer) = self.buffers.get_mut(id) {
+            buffer.set_text(&disk_text);
+            buffer.mark_saved();
+            return true;
+        }
+        false
+    }
+
     fn resolve_existing_path(&self, path: &Path) -> Result<(DocumentId, PathBuf), WorkspaceError> {
         let candidate = if path.is_absolute() {
             path.to_path_buf()

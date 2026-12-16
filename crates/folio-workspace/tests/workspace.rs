@@ -165,3 +165,45 @@ fn watcher_should_emit_event_when_file_is_created() {
 
     assert!(saw_chapter);
 }
+
+#[test]
+fn workspace_should_reload_clean_buffer_but_preserve_dirty_buffer() {
+    let temp = TempDir::new("reload_clean");
+    let file_rel = Path::new("notes.md");
+    let _ = fs::write(temp.path().join(file_rel), "# Initial");
+
+    let Ok(mut workspace) = Workspace::open(temp.path()) else {
+        panic!("workspace should open");
+    };
+    let Ok(id) = workspace.open_document(file_rel) else {
+        panic!("document should open");
+    };
+
+    let _ = fs::write(temp.path().join(file_rel), "# External Edit");
+    assert!(workspace.reload_clean_buffer(&id));
+    assert_eq!(
+        workspace
+            .buffer(&id)
+            .map(folio_workspace::DocumentBuffer::text)
+            .as_deref(),
+        Some("# External Edit")
+    );
+    assert!(
+        !workspace
+            .buffer(&id)
+            .is_some_and(folio_workspace::DocumentBuffer::is_dirty)
+    );
+
+    if let Some(buffer) = workspace.buffer_mut(&id) {
+        buffer.set_text("# Unsaved Local");
+    }
+    let _ = fs::write(temp.path().join(file_rel), "# Another External Edit");
+    assert!(!workspace.reload_clean_buffer(&id));
+    assert_eq!(
+        workspace
+            .buffer(&id)
+            .map(folio_workspace::DocumentBuffer::text)
+            .as_deref(),
+        Some("# Unsaved Local")
+    );
+}

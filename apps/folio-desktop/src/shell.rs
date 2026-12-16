@@ -15,7 +15,9 @@ use folio_core::{
 };
 use folio_engine_typst::{
     BundleInputFile, BundleItem, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
-    TypstEngine, available_font_families, compile_bundle_items, export_bundle_items_pdf,
+    TypstEngine, available_font_families, compile_bundle_items, discover_entry_typ,
+    discover_style_template, export_bundle_items_pdf, parse_entry_typ, parse_style_typ,
+    update_entry_typ, update_style_typ,
 };
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
@@ -26,7 +28,10 @@ use folio_vcs::{
     BranchInfo, CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider,
     layout_graph,
 };
-use folio_workspace::{TemplateRegistry, Workspace, is_image_asset_path, scaffold_project};
+use folio_workspace::{
+    TemplateRegistry, Workspace, WorkspaceEvent, WorkspaceWatcher, is_image_asset_path,
+    scaffold_project,
+};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -206,6 +211,10 @@ pub struct FolioShell {
     english_catalog: InMemoryCatalog,
     active_catalog: InMemoryCatalog,
     workspace: Option<Workspace>,
+    workspace_watcher: Option<WorkspaceWatcher>,
+    #[allow(dead_code)]
+    watcher_task: Option<Task<()>>,
+    pending_editor_reloads: BTreeSet<DocumentId>,
     file_tree: FileTree,
     expanded_dirs: BTreeSet<PathBuf>,
     git_branch: Option<String>,
@@ -407,6 +416,9 @@ impl FolioShell {
             english_catalog: locales::english(),
             active_catalog: locale.catalog(),
             workspace: None,
+            workspace_watcher: None,
+            watcher_task: None,
+            pending_editor_reloads: BTreeSet::new(),
             file_tree: FileTree::default(),
             expanded_dirs: BTreeSet::new(),
             git_branch: None,
@@ -1131,6 +1143,10 @@ impl FolioShell {
         self.commit_input.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx);
         });
+        self.refresh_git_data(cx);
+    }
+
+    fn refresh_git_data(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = &self.workspace else {
             self.git_status = None;
             self.git_branch = None;
@@ -1790,7 +1806,32 @@ impl FolioShell {
             return;
         };
         let manifest = PdfProjectConfig::load_for_workspace(ws.root()).unwrap_or_default();
-        let has_saved_order = !manifest.files.is_empty();
+        let style_template = discover_style_template(ws.root(), manifest.style_template.as_deref());
+        let (ordered, entry_typ, include_toc) =
+            Self::build_pdf_studio_entries(ws, &manifest, style_template.as_ref());
+
+        self.pdf_studio.entries = ordered;
+        self.pdf_studio.style_template.clone_from(&style_template);
+        self.pdf_studio.entry_typ = entry_typ;
+        let mut config =
+            Self::bundle_config_from_manifest(ws, &manifest, style_template.as_deref());
+        config.include_toc = include_toc;
+        self.pdf_studio.config = config;
+        self.pdf_studio.open = true;
+        self.pdf_studio.status_note = None;
+        self.settings_open = false;
+        self.app_menu_open = false;
+        self.active_diff = None;
+        self.selected_commit = None;
+        self.recompile_pdf_studio(cx);
+        cx.notify();
+    }
+
+    fn build_pdf_studio_entries(
+        ws: &Workspace,
+        manifest: &PdfProjectConfig,
+        style_template: Option<&PathBuf>,
+    ) -> (Vec<PdfBundleEntry>, Option<PathBuf>, bool) {
         let mut by_path: HashMap<PathBuf, bool> = HashMap::new();
         for entry in ws.entries() {
             if entry.format() == &DocumentFormat::TYPST {
@@ -1808,28 +1849,62 @@ impl FolioShell {
                         .is_ok_and(|src| src.contains("$body$") || src.contains("$for(")))
         };
 
+        by_path
+            .retain(|rel, is_md| !is_pandoc_template(rel, *is_md) && style_template != Some(rel));
+
+        let candidate_entry = discover_entry_typ(ws.root());
+        let has_chapter_files = candidate_entry
+            .as_ref()
+            .is_some_and(|entry_rel| by_path.keys().any(|rel| rel != entry_rel));
+        let entry_typ = candidate_entry.filter(|_| has_chapter_files);
+        if let Some(entry_rel) = &entry_typ {
+            by_path.remove(entry_rel);
+        }
+
+        let entry_parsed = entry_typ.as_ref().and_then(|entry_rel| {
+            let entry_id = DocumentId::from_path(entry_rel);
+            let src = ws
+                .buffer(&entry_id)
+                .map(folio_workspace::DocumentBuffer::text)
+                .or_else(|| std::fs::read_to_string(ws.root().join(entry_rel)).ok())?;
+            Some(parse_entry_typ(&src, entry_rel))
+        });
+
+        let has_entry_includes = entry_parsed
+            .as_ref()
+            .is_some_and(|parsed| !parsed.includes.is_empty());
+        let has_saved_order = !manifest.files.is_empty() || has_entry_includes;
+
         let mut ordered = Vec::new();
         let mut toc_inserted = false;
-        for saved_rel in &manifest.files {
-            if saved_rel == PDF_TOC_SENTINEL {
-                ordered.push(PdfBundleEntry {
-                    relative_path: PathBuf::from(PDF_TOC_SENTINEL),
-                    included: manifest.include_toc,
-                    is_markdown: false,
-                    is_toc: true,
-                });
-                toc_inserted = true;
-                continue;
-            }
-            let rel = PathBuf::from(saved_rel);
-            if let Some(is_md) = by_path.remove(&rel) {
-                let included = !is_pandoc_template(&rel, is_md);
-                ordered.push(PdfBundleEntry {
-                    relative_path: rel,
-                    included,
-                    is_markdown: is_md,
-                    is_toc: false,
-                });
+        let mut include_toc = manifest.include_toc;
+        if let Some(parsed) = &entry_parsed
+            && !parsed.includes.is_empty()
+        {
+            include_toc = parsed.include_toc;
+            toc_inserted = Self::push_entries_from_parsed(parsed, &mut by_path, &mut ordered);
+        } else {
+            for saved_rel in &manifest.files {
+                if saved_rel == PDF_TOC_SENTINEL {
+                    ordered.push(PdfBundleEntry {
+                        relative_path: PathBuf::from(PDF_TOC_SENTINEL),
+                        included: manifest.include_toc,
+                        is_markdown: false,
+                        is_toc: true,
+                    });
+                    toc_inserted = true;
+                    continue;
+                }
+                let rel = PathBuf::from(saved_rel);
+                if let Some(is_md) = by_path.remove(&rel) {
+                    let included = !is_pandoc_template(&rel, is_md);
+                    ordered.push(PdfBundleEntry {
+                        relative_path: rel,
+                        included,
+                        is_markdown: is_md,
+                        is_toc: false,
+                    });
+                }
             }
         }
         let mut remaining: Vec<_> = by_path.into_iter().collect();
@@ -1849,15 +1924,59 @@ impl FolioShell {
                 pos,
                 PdfBundleEntry {
                     relative_path: PathBuf::from(PDF_TOC_SENTINEL),
-                    included: manifest.include_toc,
+                    included: include_toc,
                     is_markdown: false,
                     is_toc: true,
                 },
             );
         }
 
-        self.pdf_studio.entries = ordered;
-        self.pdf_studio.config = PdfBundleConfig {
+        (ordered, entry_typ, include_toc)
+    }
+
+    fn push_entries_from_parsed(
+        parsed: &folio_engine_typst::ParsedEntryTyp,
+        by_path: &mut HashMap<PathBuf, bool>,
+        ordered: &mut Vec<PdfBundleEntry>,
+    ) -> bool {
+        let mut toc_inserted = false;
+        for (idx, inc_rel) in parsed.includes.iter().enumerate() {
+            if parsed.include_toc && !toc_inserted && idx == parsed.toc_position {
+                ordered.push(PdfBundleEntry {
+                    relative_path: PathBuf::from(PDF_TOC_SENTINEL),
+                    included: true,
+                    is_markdown: false,
+                    is_toc: true,
+                });
+                toc_inserted = true;
+            }
+            if let Some(is_md) = by_path.remove(inc_rel) {
+                ordered.push(PdfBundleEntry {
+                    relative_path: inc_rel.clone(),
+                    included: true,
+                    is_markdown: is_md,
+                    is_toc: false,
+                });
+            }
+        }
+        if parsed.include_toc && !toc_inserted {
+            ordered.push(PdfBundleEntry {
+                relative_path: PathBuf::from(PDF_TOC_SENTINEL),
+                included: true,
+                is_markdown: false,
+                is_toc: true,
+            });
+            toc_inserted = true;
+        }
+        toc_inserted
+    }
+
+    fn bundle_config_from_manifest(
+        ws: &Workspace,
+        manifest: &PdfProjectConfig,
+        style_template: Option<&Path>,
+    ) -> PdfBundleConfig {
+        let mut config = PdfBundleConfig {
             paper: match manifest.paper.as_str() {
                 "letter" => PaperSize::Letter,
                 "legal" => PaperSize::Legal,
@@ -1875,21 +1994,51 @@ impl FolioShell {
             page_break_between_files: manifest.page_break_between_files,
             show_page_numbers: manifest.show_page_numbers,
             include_toc: manifest.include_toc,
-            font_family: manifest.font_family,
+            font_family: manifest.font_family.clone(),
             font_size_tenths: manifest.font_size_tenths,
         };
-        self.pdf_studio.open = true;
-        self.pdf_studio.status_note = None;
-        self.settings_open = false;
-        self.app_menu_open = false;
-        self.active_diff = None;
-        self.selected_commit = None;
-        self.recompile_pdf_studio(cx);
-        cx.notify();
+        if let Some(style_rel) = style_template {
+            let style_id = DocumentId::from_path(style_rel);
+            let style_src = ws
+                .buffer(&style_id)
+                .map(folio_workspace::DocumentBuffer::text)
+                .or_else(|| std::fs::read_to_string(ws.root().join(style_rel)).ok());
+            if let Some(src) = style_src {
+                parse_style_typ(&src, &mut config);
+            }
+        }
+        config
     }
 
-    fn close_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn close_pdf_studio(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.pdf_studio.open = false;
+        let paths_to_sync: Vec<PathBuf> = [
+            self.pdf_studio.style_template.clone(),
+            self.pdf_studio.entry_typ.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some(ws) = &self.workspace {
+            self.syncing_editor = true;
+            for rel in paths_to_sync {
+                let doc_id = DocumentId::from_path(&rel);
+                if let Some(text) = ws
+                    .buffer(&doc_id)
+                    .map(folio_workspace::DocumentBuffer::text)
+                    .or_else(|| std::fs::read_to_string(ws.root().join(&rel)).ok())
+                {
+                    for pe in self.pane_editors.values() {
+                        if pe.doc_id.as_ref() == Some(&doc_id) {
+                            pe.editor.update(cx, |state, cx| {
+                                state.set_value(&text, window, cx);
+                            });
+                        }
+                    }
+                }
+            }
+            self.syncing_editor = false;
+        }
         cx.notify();
     }
 
@@ -1938,8 +2087,8 @@ impl FolioShell {
         self.open_pdf_studio(&ClickEvent::default(), window, cx);
     }
 
-    fn persist_pdf_studio(&self) {
-        let Some(ws) = &self.workspace else {
+    fn persist_pdf_studio(&mut self) {
+        let Some(ws) = &mut self.workspace else {
             return;
         };
         let cfg = PdfProjectConfig {
@@ -1972,14 +2121,93 @@ impl FolioShell {
             include_toc: self.pdf_studio.config.include_toc,
             font_family: self.pdf_studio.config.font_family.clone(),
             font_size_tenths: self.pdf_studio.config.font_size_tenths,
+            style_template: self
+                .pdf_studio
+                .style_template
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
         };
         let _ = cfg.save_for_workspace(ws.root());
+
+        if let Some(style_rel) = &self.pdf_studio.style_template {
+            let style_abs = ws.root().join(style_rel);
+            let style_id = DocumentId::from_path(style_rel);
+            let existing = ws
+                .buffer(&style_id)
+                .map(folio_workspace::DocumentBuffer::text)
+                .or_else(|| std::fs::read_to_string(&style_abs).ok());
+            if let Some(src) = existing {
+                let updated = update_style_typ(&src, &self.pdf_studio.config);
+                if updated != src {
+                    let _ = std::fs::write(&style_abs, &updated);
+                    if let Some(buffer) = ws.buffer_mut(&style_id) {
+                        buffer.set_text(&updated);
+                        buffer.mark_saved();
+                    }
+                }
+            }
+        }
+
+        if let Some(entry_rel) = &self.pdf_studio.entry_typ {
+            let entry_abs = ws.root().join(entry_rel);
+            let entry_id = DocumentId::from_path(entry_rel);
+            let existing = ws
+                .buffer(&entry_id)
+                .map(folio_workspace::DocumentBuffer::text)
+                .or_else(|| std::fs::read_to_string(&entry_abs).ok());
+            if let Some(src) = existing {
+                let mut ordered_includes = Vec::new();
+                let mut toc_position = 0usize;
+                let mut saw_toc = false;
+                for entry in &self.pdf_studio.entries {
+                    if entry.is_toc {
+                        saw_toc = true;
+                        continue;
+                    }
+                    if entry.included {
+                        if !saw_toc {
+                            toc_position += 1;
+                        }
+                        ordered_includes.push(entry.relative_path.clone());
+                    }
+                }
+                let updated = update_entry_typ(
+                    &src,
+                    entry_rel,
+                    &ordered_includes,
+                    self.pdf_studio.config.include_toc,
+                    toc_position,
+                    self.pdf_studio.config.page_break_between_files,
+                );
+                if updated != src {
+                    let _ = std::fs::write(&entry_abs, &updated);
+                    if let Some(buffer) = ws.buffer_mut(&entry_id) {
+                        buffer.set_text(&updated);
+                        buffer.mark_saved();
+                    }
+                }
+            }
+        }
     }
 
     fn collect_pdf_bundle_items(&self) -> Vec<BundleItem> {
         let Some(ws) = &self.workspace else {
             return Vec::new();
         };
+        if let Some(entry_rel) = &self.pdf_studio.entry_typ {
+            let doc_id = DocumentId::from_path(entry_rel);
+            if let Some(content) = ws
+                .buffer(&doc_id)
+                .map(folio_workspace::DocumentBuffer::text)
+                .or_else(|| std::fs::read_to_string(ws.root().join(entry_rel)).ok())
+            {
+                return vec![BundleItem::File(BundleInputFile {
+                    relative_path: entry_rel.clone(),
+                    content,
+                    is_markdown: false,
+                })];
+            }
+        }
         self.pdf_studio
             .entries
             .iter()
@@ -2271,10 +2499,29 @@ impl FolioShell {
         self.pane_editors.clear();
         self.pane_preview_scrolls.clear();
         self.doc_previews.clear();
+        self.pending_editor_reloads.clear();
         self.diagnostics.clear();
         self.preview = PreviewContent::Empty;
         self.status_error = None;
         self.terminal_state.set_cwd(workspace.root().to_path_buf());
+        self.workspace_watcher = WorkspaceWatcher::watch(workspace.root()).ok();
+        self.watcher_task = self.workspace_watcher.as_ref().map(|_| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(300))
+                        .await;
+                    if this
+                        .update(cx, |shell, cx| {
+                            shell.poll_workspace_watcher(cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
         self.workspace = Some(workspace);
         if let Some(ws) = &self.workspace {
             let entries = ws
@@ -2300,6 +2547,103 @@ impl FolioShell {
         }
 
         cx.notify();
+    }
+
+    fn poll_workspace_watcher(&mut self, cx: &mut Context<Self>) {
+        let Some(watcher) = &self.workspace_watcher else {
+            return;
+        };
+        let events: Vec<WorkspaceEvent> = watcher.events().try_iter().collect();
+        if events.is_empty() {
+            return;
+        }
+
+        let mut needs_tree_refresh = false;
+        let mut changed_paths = BTreeSet::new();
+        for event in events {
+            match event {
+                WorkspaceEvent::Created(p) | WorkspaceEvent::Removed(p) => {
+                    needs_tree_refresh = true;
+                    changed_paths.insert(p);
+                }
+                WorkspaceEvent::Modified(p) => {
+                    changed_paths.insert(p);
+                }
+            }
+        }
+
+        let mut reloaded_docs = Vec::new();
+        let mut pdf_needs_recompile = false;
+        if let Some(ws) = &mut self.workspace {
+            if needs_tree_refresh {
+                let _ = ws.refresh_index();
+                let entries = ws
+                    .entries()
+                    .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                    .chain(
+                        ws.asset_paths()
+                            .map(|path| (DocumentId::from_path(path), path.clone())),
+                    );
+                self.file_tree = FileTree::from_entries(entries);
+            }
+
+            for rel in &changed_paths {
+                let doc_id = DocumentId::from_path(rel);
+                if ws.reload_clean_buffer(&doc_id) {
+                    reloaded_docs.push(doc_id.clone());
+                    self.pending_editor_reloads.insert(doc_id);
+                }
+                if self.pdf_studio.open && rel.extension().and_then(|e| e.to_str()) == Some("typ") {
+                    pdf_needs_recompile = true;
+                    if self.pdf_studio.style_template.as_deref() == Some(rel.as_path()) {
+                        let style_src = ws
+                            .buffer(&DocumentId::from_path(rel))
+                            .map(folio_workspace::DocumentBuffer::text)
+                            .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok());
+                        if let Some(src) = style_src {
+                            parse_style_typ(&src, &mut self.pdf_studio.config);
+                        }
+                    }
+                }
+            }
+        }
+
+        for doc_id in reloaded_docs {
+            if self.preview_open {
+                self.refresh_preview_for_doc(&doc_id, cx);
+            }
+        }
+        if pdf_needs_recompile {
+            self.recompile_pdf_studio(cx);
+        }
+        self.refresh_git_data(cx);
+        cx.notify();
+    }
+
+    fn flush_pending_editor_reloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_editor_reloads.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_editor_reloads);
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        self.syncing_editor = true;
+        for doc_id in pending {
+            if let Some(text) = ws
+                .buffer(&doc_id)
+                .map(folio_workspace::DocumentBuffer::text)
+            {
+                for pe in self.pane_editors.values() {
+                    if pe.doc_id.as_ref() == Some(&doc_id) {
+                        pe.editor.update(cx, |state, cx| {
+                            state.set_value(&text, window, cx);
+                        });
+                    }
+                }
+            }
+        }
+        self.syncing_editor = false;
     }
 
     fn open_document_path(
@@ -4951,11 +5295,11 @@ impl FolioShell {
                     let ent_toggle = entity.clone();
                     let ent_drop = entity.clone();
                     (
-                        Box::new(move |checked: &bool, _, app| {
-                            let val = *checked;
+                        Box::new(move |_: &ClickEvent, _, app| {
                             ent_toggle.update(app, |this, cx| {
                                 if let Some(entry) = this.pdf_studio.entries.get_mut(idx) {
-                                    entry.included = val;
+                                    entry.included = !entry.included;
+                                    let val = entry.included;
                                     if entry.is_toc {
                                         this.pdf_studio.config.include_toc = val;
                                     }
@@ -5708,7 +6052,8 @@ impl FolioShell {
 
 impl Render for FolioShell {
     #[expect(clippy::too_many_lines)]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flush_pending_editor_reloads(window, cx);
         let workspace = if self.sidebar_open {
             h_resizable("shell-workspace-split")
                 .child(
