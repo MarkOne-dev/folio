@@ -58,6 +58,21 @@ pub struct GeneralConfig {
     pub theme: ThemePreference,
 }
 
+/// Automatic file saving strategy in the editor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSaveMode {
+    /// Manual save only (`Ctrl+S`).
+    #[default]
+    Off,
+    /// Save automatically after a short pause without typing.
+    AfterDelay,
+    /// Save automatically when switching tabs or leaving the active editor.
+    OnFocusChange,
+    /// Save automatically when the application window loses focus.
+    OnWindowChange,
+}
+
 /// Editor behavior and typography settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,8 +83,12 @@ pub struct EditorConfig {
     pub font_size_px: u16,
     /// Show line number gutter.
     pub show_line_numbers: bool,
-    /// Automatically save modified files when switching tabs.
+    /// Legacy boolean auto-save flag kept for backwards-compatible TOML loading.
     pub auto_save: bool,
+    /// Auto-save strategy (`off`, `after_delay`, `on_focus_change`, `on_window_change`).
+    pub auto_save_mode: AutoSaveMode,
+    /// Debounce delay in milliseconds when `auto_save_mode` is `after_delay`.
+    pub auto_save_delay_ms: u32,
 }
 
 impl Default for EditorConfig {
@@ -79,6 +98,22 @@ impl Default for EditorConfig {
             font_size_px: 14,
             show_line_numbers: true,
             auto_save: false,
+            auto_save_mode: AutoSaveMode::Off,
+            auto_save_delay_ms: 1000,
+        }
+    }
+}
+
+impl EditorConfig {
+    /// Returns the effective auto-save mode, honoring legacy `auto_save = true` configs.
+    #[must_use]
+    pub const fn effective_auto_save_mode(&self) -> AutoSaveMode {
+        if !matches!(self.auto_save_mode, AutoSaveMode::Off) {
+            self.auto_save_mode
+        } else if self.auto_save {
+            AutoSaveMode::AfterDelay
+        } else {
+            AutoSaveMode::Off
         }
     }
 }

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use folio_analyzer::default_analyzer;
 use folio_config::{
-    DiffModePreference, FolioConfig, LocalePreference, PdfProjectConfig, PreviewModePreference,
-    ThemePreference,
+    AutoSaveMode, DiffModePreference, FolioConfig, LocalePreference, PdfProjectConfig,
+    PreviewModePreference, ThemePreference,
 };
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
@@ -232,6 +232,8 @@ pub struct FolioShell {
     markdown_remote_images: Arc<HashMap<String, Arc<Image>>>,
     typst_block_cache: Arc<HashMap<String, TypstBlockRender>>,
     preview_debounce_task: Option<Task<()>>,
+    autosave_task: Option<Task<()>>,
+    was_window_active: bool,
     active_diff: Option<ActiveDiff>,
     diff_state: Entity<DiffState>,
     commit_input: Entity<InputState>,
@@ -436,6 +438,8 @@ impl FolioShell {
             markdown_remote_images: Arc::new(HashMap::new()),
             typst_block_cache: Arc::new(HashMap::new()),
             preview_debounce_task: None,
+            autosave_task: None,
+            was_window_active: true,
             active_diff: None,
             diff_state,
             commit_input,
@@ -700,6 +704,17 @@ impl FolioShell {
                     let _ = this.update(cx, |shell, cx| {
                         shell.refresh_preview_for_doc(&target_doc, cx);
                         cx.notify();
+                    });
+                }));
+            }
+            if self.config.editor.effective_auto_save_mode() == AutoSaveMode::AfterDelay {
+                let delay_ms = u64::from(self.config.editor.auto_save_delay_ms.clamp(250, 10_000));
+                self.autosave_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(delay_ms))
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.save_all_dirty_buffers(cx);
                     });
                 }));
             }
@@ -2700,6 +2715,12 @@ impl FolioShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            self.config.editor.effective_auto_save_mode(),
+            AutoSaveMode::OnFocusChange | AutoSaveMode::AfterDelay
+        ) {
+            self.save_all_dirty_buffers(cx);
+        }
         self.active_diff = None;
         self.selected_commit = None;
         self.settings_open = false;
@@ -2852,6 +2873,86 @@ impl FolioShell {
                 }
             }
         }
+    }
+
+    fn auto_save_mode_label(&self) -> SharedString {
+        match self.config.editor.effective_auto_save_mode() {
+            AutoSaveMode::Off => {
+                self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE_OFF))
+            }
+            AutoSaveMode::AfterDelay => self.t(&LocalizedMessage::new(
+                keys::SETTINGS_EDITOR_AUTO_SAVE_AFTER_DELAY,
+            )),
+            AutoSaveMode::OnFocusChange => self.t(&LocalizedMessage::new(
+                keys::SETTINGS_EDITOR_AUTO_SAVE_ON_FOCUS_CHANGE,
+            )),
+            AutoSaveMode::OnWindowChange => self.t(&LocalizedMessage::new(
+                keys::SETTINGS_EDITOR_AUTO_SAVE_ON_WINDOW_CHANGE,
+            )),
+        }
+    }
+
+    fn toggle_auto_save(&mut self, cx: &mut Context<Self>) {
+        let next = if self.config.editor.effective_auto_save_mode() == AutoSaveMode::Off {
+            AutoSaveMode::AfterDelay
+        } else {
+            AutoSaveMode::Off
+        };
+        self.set_auto_save_mode(next, cx);
+    }
+
+    fn cycle_auto_save_mode(&mut self, cx: &mut Context<Self>) {
+        let next = match self.config.editor.effective_auto_save_mode() {
+            AutoSaveMode::Off => AutoSaveMode::AfterDelay,
+            AutoSaveMode::AfterDelay => AutoSaveMode::OnFocusChange,
+            AutoSaveMode::OnFocusChange => AutoSaveMode::OnWindowChange,
+            AutoSaveMode::OnWindowChange => AutoSaveMode::Off,
+        };
+        self.set_auto_save_mode(next, cx);
+    }
+
+    fn set_auto_save_mode(&mut self, next: AutoSaveMode, cx: &mut Context<Self>) {
+        self.config.editor.auto_save_mode = next;
+        self.config.editor.auto_save = next != AutoSaveMode::Off;
+        if next == AutoSaveMode::Off {
+            self.autosave_task = None;
+        } else {
+            self.save_all_dirty_buffers(cx);
+        }
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn save_all_dirty_buffers(&mut self, cx: &mut Context<Self>) {
+        self.autosave_task = None;
+        let Some(workspace) = &mut self.workspace else {
+            return;
+        };
+        let dirty_ids = workspace.dirty_document_ids();
+        if dirty_ids.is_empty() {
+            return;
+        }
+        let mut saved_any = false;
+        let mut first_error = None;
+        for doc_id in dirty_ids {
+            match workspace.save_document(&doc_id) {
+                Ok(()) => saved_any = true,
+                Err(err) if first_error.is_none() => first_error = Some(err.to_string()),
+                Err(_) => {}
+            }
+        }
+        if let Some(reason) = first_error {
+            self.status_error = Some(
+                self.t(&LocalizedMessage::new(keys::EDITOR_SAVE_FAILED).with_arg("reason", reason))
+                    .to_string(),
+            );
+        } else if saved_any {
+            self.status_error = None;
+        }
+        if saved_any && self.config.git.auto_refresh_on_save {
+            self.refresh_git_data(cx);
+        }
+        cx.notify();
     }
 
     fn save_active_document(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -4641,36 +4742,64 @@ impl FolioShell {
                     ))
                     .into_any_element()
             }
-            SettingsCategory::Editor => div()
-                .v_flex()
-                .child(render_toggle_row(
-                    "settings-soft-wrap",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
-                    self.config.editor.soft_wrap,
-                    cx.listener(|this, checked: &bool, window, cx| {
-                        this.config.editor.soft_wrap = *checked;
-                        for pe in this.pane_editors.values() {
-                            pe.editor.update(cx, |state, cx| {
-                                state.set_soft_wrap(*checked, window, cx);
-                            });
-                        }
-                        this.persist_config();
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-auto-save",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
-                    self.config.editor.auto_save,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.editor.auto_save = *checked;
-                        this.persist_config();
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .into_any_element(),
+            SettingsCategory::Editor => {
+                let auto_save_mode = self.config.editor.effective_auto_save_mode();
+                let auto_save_label = self.auto_save_mode_label();
+                let delay_label = format!("{} ms", self.config.editor.auto_save_delay_ms);
+                div()
+                    .v_flex()
+                    .child(render_toggle_row(
+                        "settings-soft-wrap",
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
+                        self.config.editor.soft_wrap,
+                        cx.listener(|this, checked: &bool, window, cx| {
+                            this.config.editor.soft_wrap = *checked;
+                            for pe in this.pane_editors.values() {
+                                pe.editor.update(cx, |state, cx| {
+                                    state.set_soft_wrap(*checked, window, cx);
+                                });
+                            }
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
+                        Button::new("settings-auto-save-mode")
+                            .outline()
+                            .xsmall()
+                            .label(auto_save_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cycle_auto_save_mode(cx);
+                            })),
+                        cx,
+                    ))
+                    .children((auto_save_mode == AutoSaveMode::AfterDelay).then(|| {
+                        render_action_row(
+                            self.t(&LocalizedMessage::new(
+                                keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY,
+                            )),
+                            Button::new("settings-auto-save-delay")
+                                .outline()
+                                .xsmall()
+                                .label(delay_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.editor.auto_save_delay_ms =
+                                        match this.config.editor.auto_save_delay_ms {
+                                            0..=750 => 1000,
+                                            751..=1500 => 2000,
+                                            1501..=3500 => 5000,
+                                            _ => 500,
+                                        };
+                                    this.persist_config();
+                                    cx.notify();
+                                })),
+                            cx,
+                        )
+                    }))
+                    .into_any_element()
+            }
             SettingsCategory::Preview => {
                 let debounce_label = format!("{} ms", self.config.preview.debounce_ms);
                 let font_size_label = format!("{} px", self.config.preview.font_size_px);
@@ -5784,6 +5913,33 @@ impl FolioShell {
             self,
             cx,
         );
+        let auto_save_title = self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE));
+        let auto_save_active = self.config.editor.effective_auto_save_mode() != AutoSaveMode::Off;
+        menu = menu.child(
+            div()
+                .id("app-menu:auto-save")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .child(auto_save_title)
+                .children(auto_save_active.then(|| {
+                    Icon::new(LucideIcon::Check)
+                        .xsmall()
+                        .text_color(cx.theme().primary)
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_auto_save(cx);
+                })),
+        );
         menu = add_cmd_item(
             menu,
             PaletteCommand::OpenSettings,
@@ -6054,6 +6210,19 @@ impl Render for FolioShell {
     #[expect(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_editor_reloads(window, cx);
+        let window_active = window.is_window_active();
+        if self.was_window_active
+            && !window_active
+            && matches!(
+                self.config.editor.effective_auto_save_mode(),
+                AutoSaveMode::OnWindowChange
+                    | AutoSaveMode::OnFocusChange
+                    | AutoSaveMode::AfterDelay
+            )
+        {
+            self.save_all_dirty_buffers(cx);
+        }
+        self.was_window_active = window_active;
         let workspace = if self.sidebar_open {
             h_resizable("shell-workspace-split")
                 .child(

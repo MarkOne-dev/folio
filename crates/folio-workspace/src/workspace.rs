@@ -183,6 +183,16 @@ impl Workspace {
         self.buffers.get(id)
     }
 
+    /// Returns the identifiers of all open buffers with unsaved modifications.
+    #[must_use]
+    pub fn dirty_document_ids(&self) -> Vec<DocumentId> {
+        self.buffers
+            .iter()
+            .filter(|(_, buffer)| buffer.is_dirty())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Returns a mutable reference to an open buffer.
     pub fn buffer_mut(&mut self, id: &DocumentId) -> Option<&mut DocumentBuffer> {
         self.buffers.get_mut(id)
