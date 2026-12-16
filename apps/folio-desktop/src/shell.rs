@@ -144,6 +144,8 @@ impl UiLocale {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FontPickerTarget {
+    UiSettings,
+    EditorSettings,
     PreviewSettings,
     PdfStudio,
 }
@@ -1851,6 +1853,14 @@ impl FolioShell {
             return;
         };
         match target {
+            FontPickerTarget::UiSettings => {
+                self.config.general.ui_font_family = family;
+                self.persist_config();
+            }
+            FontPickerTarget::EditorSettings => {
+                self.config.editor.font_family = family;
+                self.persist_config();
+            }
             FontPickerTarget::PreviewSettings => {
                 self.config.preview.font_family = family;
                 Arc::make_mut(&mut self.typst_block_cache).clear();
@@ -1873,6 +1883,8 @@ impl FolioShell {
     ) -> impl IntoElement {
         let query = self.font_filter_query.trim().to_lowercase();
         let active_family = match target {
+            FontPickerTarget::UiSettings => self.config.general.ui_font_family.as_deref(),
+            FontPickerTarget::EditorSettings => self.config.editor.font_family.as_deref(),
             FontPickerTarget::PreviewSettings => self.config.preview.font_family.as_deref(),
             FontPickerTarget::PdfStudio => self.pdf_studio.config.font_family.as_deref(),
         };
@@ -7818,11 +7830,14 @@ impl FolioShell {
                 let body = match active {
                     Some(PaneTab::Document(_)) => {
                         if let Some(pe) = self.pane_editors.get(&pane_id) {
-                            Editor::new(&pe.editor)
+                            let mut editor_el = Editor::new(&pe.editor)
                                 .bordered(false)
                                 .h(relative(1.0))
-                                .text_size(px(f32::from(self.config.editor.font_size_px)))
-                                .into_any_element()
+                                .text_size(px(f32::from(self.config.editor.font_size_px)));
+                            if let Some(ref family) = self.config.editor.font_family {
+                                editor_el = editor_el.font_family(family.clone());
+                            }
+                            editor_el.into_any_element()
                         } else {
                             div().size_full().into_any_element()
                         }
@@ -8106,11 +8121,33 @@ impl FolioShell {
             SettingsCategory::General => {
                 let is_dark = cx.theme().mode.is_dark();
                 let is_es = self.locale == UiLocale::Spanish;
+                let ui_font_label: SharedString = self
+                    .config
+                    .general
+                    .ui_font_family
+                    .clone()
+                    .unwrap_or_else(|| {
+                        self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION))
+                            .to_string()
+                    })
+                    .into();
                 render_settings_card(
                     "Appearance & Language",
-                    "Interface theme, language, and startup behavior",
+                    "Interface theme, font family, language, and startup behavior",
                     cx,
                 )
+                .child(render_action_row(
+                    "Interface font".into(),
+                    Button::new("settings-ui-font-family")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(ui_font_label)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::UiSettings, window, cx);
+                        })),
+                    cx,
+                ))
                 .child(render_action_row(
                     self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME)),
                     div()
@@ -8194,15 +8231,41 @@ impl FolioShell {
                 let delay_label = format!("{} ms", self.config.editor.auto_save_delay_ms);
                 let editor_font_label = format!("{} px", self.config.editor.font_size_px);
                 let tab_label = format!("{} spaces", self.config.editor.tab_size);
+                let editor_font_family_label: SharedString = self
+                    .config
+                    .editor
+                    .font_family
+                    .clone()
+                    .unwrap_or_else(|| {
+                        self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION))
+                            .to_string()
+                    })
+                    .into();
                 div()
                     .v_flex()
                     .gap_3()
                     .child(
                         render_settings_card(
                             "Typography & Display",
-                            "Editor wrapping, line numbers, font size, and indentation",
+                            "Editor wrapping, line numbers, font family, size, and indentation",
                             cx,
                         )
+                        .child(render_action_row(
+                            "Font family".into(),
+                            Button::new("settings-editor-font-family")
+                                .outline()
+                                .xsmall()
+                                .max_w(px(180.0))
+                                .label(editor_font_family_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_font_picker(
+                                        FontPickerTarget::EditorSettings,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            cx,
+                        ))
                         .child(render_toggle_row(
                             "settings-soft-wrap",
                             self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
@@ -10397,7 +10460,7 @@ impl Render for FolioShell {
                 .into_any_element()
         });
 
-        div()
+        let mut root = div()
             .size_full()
             .relative()
             .v_flex()
@@ -10411,7 +10474,11 @@ impl Render for FolioShell {
             .children(branch_switcher)
             .children(new_project_modal)
             .children(font_picker_modal)
-            .children(image_lightbox_modal)
+            .children(image_lightbox_modal);
+        if let Some(ref ui_font) = self.config.general.ui_font_family {
+            root = root.font_family(ui_font.clone());
+        }
+        root
     }
 }
 

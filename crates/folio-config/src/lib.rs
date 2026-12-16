@@ -56,6 +56,8 @@ pub struct GeneralConfig {
     pub locale: LocalePreference,
     /// Active UI theme.
     pub theme: ThemePreference,
+    /// Optional interface font family (`None` = system/theme default).
+    pub ui_font_family: Option<String>,
     /// Reopen the most recent workspace automatically on launch.
     pub restore_last_workspace: bool,
 }
@@ -65,6 +67,7 @@ impl Default for GeneralConfig {
         Self {
             locale: LocalePreference::default(),
             theme: ThemePreference::default(),
+            ui_font_family: None,
             restore_last_workspace: true,
         }
     }
@@ -91,6 +94,8 @@ pub enum AutoSaveMode {
 pub struct EditorConfig {
     /// Wrap long lines inside the viewport.
     pub soft_wrap: bool,
+    /// Optional editor font family (`None` = default monospace).
+    pub font_family: Option<String>,
     /// Editor font size in logical pixels.
     pub font_size_px: u16,
     /// Show line number gutter.
@@ -109,6 +114,7 @@ impl Default for EditorConfig {
     fn default() -> Self {
         Self {
             soft_wrap: true,
+            font_family: None,
             font_size_px: 14,
             show_line_numbers: true,
             auto_save: false,
