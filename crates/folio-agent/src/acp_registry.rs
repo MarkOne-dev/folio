@@ -1,0 +1,678 @@
+//! Official ACP Registry client: fetches `registry.json`, detects already-installed
+//! ACP servers (Folio & Zed), and installs/removes external ACP agents.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use crate::AgentError;
+
+/// Official CDN endpoint for the open Agent Client Protocol registry.
+pub const ACP_REGISTRY_URL: &str =
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+
+/// Root manifest returned by `registry.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AcpRegistryManifest {
+    /// Registry schema version.
+    #[serde(default)]
+    pub version: String,
+    /// Available ACP agents.
+    #[serde(default)]
+    pub agents: Vec<AcpRegistryAgent>,
+}
+
+/// Metadata for a single external agent in the ACP Registry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpRegistryAgent {
+    /// Stable agent identifier (e.g. `antigravity-acp`, `gemini`, `github-copilot-cli`).
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Version string.
+    #[serde(default)]
+    pub version: String,
+    /// Short description.
+    #[serde(default)]
+    pub description: String,
+    /// Optional source repository URL.
+    #[serde(default)]
+    pub repository: Option<String>,
+    /// Optional SVG icon URL from the ACP Registry.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Optional website URL.
+    #[serde(default)]
+    pub website: Option<String>,
+    /// License identifier.
+    #[serde(default)]
+    pub license: Option<String>,
+    /// Distribution channels (`binary`, `npx`, `uvx`).
+    #[serde(default)]
+    pub distribution: AcpDistribution,
+}
+
+/// Supported distribution targets for an ACP agent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AcpDistribution {
+    /// Prebuilt binary archives keyed by `<os>-<arch>` (e.g. `linux-x86_64`).
+    #[serde(default)]
+    pub binary: BTreeMap<String, AcpBinaryTarget>,
+    /// Optional Node.js `npx` package distribution.
+    #[serde(default)]
+    pub npx: Option<AcpPackageTarget>,
+    /// Optional Python `uvx` package distribution.
+    #[serde(default)]
+    pub uvx: Option<AcpPackageTarget>,
+}
+
+/// Platform-specific binary archive entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpBinaryTarget {
+    /// Download URL (`.tar.gz` or `.zip`).
+    pub archive: String,
+    /// Executable path relative to the extracted directory.
+    pub cmd: String,
+    /// Default CLI arguments required to start ACP mode.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Package-runner (`npx` / `uvx`) entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpPackageTarget {
+    /// Package name/specifier.
+    pub package: String,
+    /// Extra arguments passed after the package name.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional environment variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Authentication method advertised by an ACP server in `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAuthMethod {
+    /// Method identifier (e.g. `oauth-personal`, `gemini-api-key`).
+    pub id: String,
+    /// Human-readable button label (e.g. `Continue with Google`).
+    pub name: String,
+    /// Optional description.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Model advertised by an ACP server in `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpModelInfo {
+    /// Model identifier passed to `session/set_model`.
+    pub model_id: String,
+    /// Human-readable model name.
+    pub name: String,
+}
+
+/// Execution mode advertised by an ACP server in `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpModeInfo {
+    /// Mode identifier passed to `session/set_mode`.
+    pub id: String,
+    /// Human-readable mode label (e.g. `Default`, `Accept edits`, `Plan`).
+    pub name: String,
+    /// Optional mode description.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Slash command advertised by an ACP server via `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpSlashCommand {
+    /// Command name without leading `/` (e.g. `goal`, `compact`).
+    pub name: String,
+    /// Short description shown in the `/` autocomplete popover.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Task entry inside an ACP `sessionUpdate: "plan"` notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpPlanEntry {
+    /// Human-readable task description.
+    pub content: String,
+    /// Relative priority (`high`, `medium`, `low`).
+    #[serde(default)]
+    pub priority: String,
+    /// Task status (`pending`, `in_progress`, `completed`).
+    #[serde(default)]
+    pub status: String,
+}
+
+/// Remote session summary returned by ACP `session/list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSessionSummary {
+    /// Server-side session ID.
+    pub session_id: String,
+    /// Optional session title / summary.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Optional workspace path.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Optional ISO-8601 updated timestamp.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+/// Option value inside an ACP [`AcpConfigOption`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpConfigOptionValue {
+    /// Option identifier sent to `session/set_config_option`.
+    pub value: String,
+    /// Display label.
+    pub name: String,
+}
+
+/// Dynamic session configuration option advertised in `session/new` (`configOptions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigOption {
+    /// Option ID (e.g. `model`, `thought_level`, `mode`).
+    pub id: String,
+    /// Human-readable label (e.g. `Model`, `Thinking Level`).
+    pub name: String,
+    /// Optional category (`model`, `thought_level`, `mode`).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Currently selected option value.
+    pub current_value: String,
+    /// Available choices.
+    #[serde(default)]
+    pub options: Vec<AcpConfigOptionValue>,
+}
+
+/// Single rate-limit bucket inside an [`AcpQuotaGroup`] (e.g. `weekly` or `5h`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpQuotaBucket {
+    /// Bucket identifier (`gemini-weekly`, `gemini-5h`, `3p-weekly`, etc.).
+    pub id: String,
+    /// Display name (`Weekly limit` / `5h limit`).
+    pub name: String,
+    /// Window identifier (`weekly` or `5h`).
+    #[serde(default)]
+    pub window: String,
+    /// Remaining fraction (`0.0..=1.0`).
+    pub remaining_fraction: f64,
+    /// Optional ISO-8601 UTC reset timestamp (`2026-12-21T04:16:04Z`).
+    #[serde(default)]
+    pub reset_time: Option<String>,
+}
+
+/// Model quota group returned by `antigravity usage --json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpQuotaGroup {
+    /// Group label (`Gemini Models`, `Claude and GPT models`).
+    pub name: String,
+    /// Rate-limit buckets in this group.
+    #[serde(default)]
+    pub buckets: Vec<AcpQuotaBucket>,
+}
+
+/// Account quota snapshot for an ACP agent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpQuotaSnapshot {
+    /// Quota groups.
+    pub groups: Vec<AcpQuotaGroup>,
+}
+
+/// Plan tier metadata advertised in `_meta.antigravity.tier` of `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpTierInfo {
+    /// Human-readable plan name (e.g. `Antigravity Starter Quota`, `Google AI Pro`).
+    pub name: String,
+    /// Plan identifier (e.g. `free-tier`, `pro-tier`).
+    #[serde(default)]
+    pub id: String,
+    /// Optional upgrade URL.
+    #[serde(default)]
+    pub upgrade_uri: Option<String>,
+}
+
+/// Server capabilities discovered during ACP `initialize`.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpServerCapabilities {
+    /// Whether `agentCapabilities.auth.logout` is advertised.
+    pub supports_logout: bool,
+    /// Whether `sessionCapabilities.resume` is advertised.
+    pub supports_resume: bool,
+    /// Whether `loadSession` / `sessionCapabilities.load` is advertised.
+    pub supports_load: bool,
+    /// Whether `sessionCapabilities.fork` is advertised.
+    pub supports_fork: bool,
+    /// Whether `sessionCapabilities.close` is advertised.
+    pub supports_close: bool,
+    /// Whether `sessionCapabilities.list` is advertised.
+    pub supports_list: bool,
+    /// Whether `promptCapabilities.image` is advertised.
+    pub supports_image: bool,
+    /// Whether `promptCapabilities.audio` is advertised.
+    pub supports_audio: bool,
+    /// Whether `promptCapabilities.embeddedContext` is advertised.
+    pub supports_embedded_context: bool,
+    /// Whether `sessionCapabilities.additionalDirectories` is advertised.
+    pub supports_additional_dirs: bool,
+    /// Whether `_meta.antigravity.systemPrompt.append` is advertised.
+    pub supports_system_prompt_append: bool,
+    /// Whether `_meta.antigravity.autoReview` is advertised.
+    pub supports_auto_review: bool,
+}
+
+/// Concrete command + args ready to spawn as an ACP server subprocess.
+#[derive(Debug, Clone)]
+pub struct AcpResolvedCommand {
+    /// Executable path or runner (`npx` / `uvx`).
+    pub program: PathBuf,
+    /// Arguments to pass to `program`.
+    pub args: Vec<String>,
+    /// Additional environment variables.
+    pub env: BTreeMap<String, String>,
+}
+
+/// Returns Folio's local ACP registry directory (`~/.local/share/folio/acp-registry`).
+#[must_use]
+pub fn folio_acp_root() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("folio")
+        .join("acp-registry")
+}
+
+/// Returns Zed's ACP registry directory if present (`~/.local/share/zed/external_agents/registry`).
+#[must_use]
+pub fn zed_acp_root() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("zed")
+        .join("external_agents")
+        .join("registry")
+}
+
+/// Returns a locally cached SVG icon path for an ACP registry agent if available.
+#[must_use]
+pub fn acp_agent_icon_file(agent_id: &str) -> Option<PathBuf> {
+    let file_name = format!("{agent_id}.svg");
+    let folio_icon = folio_acp_root().join("icons").join(&file_name);
+    if folio_icon.is_file() {
+        return Some(folio_icon);
+    }
+    let zed_icon = zed_acp_root().join("icons").join(&file_name);
+    if zed_icon.is_file() {
+        return Some(zed_icon);
+    }
+    None
+}
+
+/// Downloads missing SVG icons for ACP registry agents into Folio's local cache.
+pub fn cache_acp_registry_icons(agents: &[AcpRegistryAgent]) {
+    let icons_dir = folio_acp_root().join("icons");
+    if std::fs::create_dir_all(&icons_dir).is_err() {
+        return;
+    }
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent("Folio/0.1")
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+    else {
+        return;
+    };
+    for agent in agents {
+        if acp_agent_icon_file(&agent.id).is_some() {
+            continue;
+        }
+        let Some(url) = agent.icon.as_deref().filter(|u| u.starts_with("https://")) else {
+            continue;
+        };
+        if let Ok(resp) = client.get(url).send()
+            && resp.status().is_success()
+            && let Ok(bytes) = resp.bytes()
+        {
+            let _ = std::fs::write(icons_dir.join(format!("{}.svg", agent.id)), &bytes);
+        }
+    }
+}
+
+/// Returns the current platform's ACP target key (e.g. `linux-x86_64`).
+#[must_use]
+pub const fn current_target_key() -> &'static str {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "linux-x86_64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-aarch64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "darwin-x86_64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "darwin-aarch64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "windows-x86_64"
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    {
+        "linux-x86_64"
+    }
+}
+
+/// Fetches the official ACP Registry manifest, caching locally and falling back to cached copies.
+///
+/// # Errors
+///
+/// Returns [`AgentError`] if both network fetch and local cached manifests fail.
+pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, AgentError> {
+    let cache_path = folio_acp_root().join("registry.json");
+
+    if let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent("Folio/0.1")
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        && let Ok(resp) = client.get(ACP_REGISTRY_URL).send()
+        && resp.status().is_success()
+        && let Ok(body) = resp.text()
+        && let Ok(manifest) = serde_json::from_str::<AcpRegistryManifest>(&body)
+    {
+        if let Some(parent) = cache_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&cache_path, &body);
+        return Ok(manifest);
+    }
+
+    if let Ok(raw) = fs::read_to_string(&cache_path)
+        && let Ok(manifest) = serde_json::from_str::<AcpRegistryManifest>(&raw)
+    {
+        return Ok(manifest);
+    }
+
+    let zed_cache = zed_acp_root().join("registry.json");
+    if let Ok(raw) = fs::read_to_string(zed_cache)
+        && let Ok(manifest) = serde_json::from_str::<AcpRegistryManifest>(&raw)
+    {
+        return Ok(manifest);
+    }
+
+    Err(AgentError::Provider(
+        "Unable to load ACP Registry (network unreachable and no local cache).".to_owned(),
+    ))
+}
+
+/// Resolves an already-installed command for `agent` (checking Folio's cache and Zed's cache).
+#[must_use]
+pub fn resolve_installed_acp_command(agent: &AcpRegistryAgent) -> Option<AcpResolvedCommand> {
+    let target = current_target_key();
+    if let Some(bin) = agent.distribution.binary.get(target) {
+        let rel_cmd = bin.cmd.trim_start_matches("./");
+
+        let folio_dir = folio_acp_root().join(&agent.id).join(&agent.version);
+        let folio_bin = folio_dir.join(rel_cmd);
+        if folio_bin.is_file() {
+            return Some(AcpResolvedCommand {
+                program: folio_bin,
+                args: bin.args.clone(),
+                env: BTreeMap::new(),
+            });
+        }
+
+        let zed_agent_dir = zed_acp_root().join(&agent.id);
+        if let Ok(entries) = fs::read_dir(&zed_agent_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let candidate = path.join(rel_cmd);
+                    if candidate.is_file() {
+                        return Some(AcpResolvedCommand {
+                            program: candidate,
+                            args: bin.args.clone(),
+                            env: BTreeMap::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let marker = folio_acp_root().join(&agent.id).join(".installed");
+    if marker.is_file() {
+        if let Some(npx) = &agent.distribution.npx {
+            let mut args = vec!["-y".to_owned(), npx.package.clone()];
+            args.extend(npx.args.clone());
+            return Some(AcpResolvedCommand {
+                program: PathBuf::from("npx"),
+                args,
+                env: npx.env.clone(),
+            });
+        }
+        if let Some(uvx) = &agent.distribution.uvx {
+            let mut args = vec![uvx.package.clone()];
+            args.extend(uvx.args.clone());
+            return Some(AcpResolvedCommand {
+                program: PathBuf::from("uvx"),
+                args,
+                env: uvx.env.clone(),
+            });
+        }
+    }
+
+    None
+}
+
+/// Installs an agent from the ACP Registry into `~/.local/share/folio/acp-registry/<id>`.
+///
+/// # Errors
+///
+/// Returns [`AgentError`] on unsupported target, download failure, or extraction error.
+pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand, AgentError> {
+    if let Some(existing) = resolve_installed_acp_command(agent) {
+        return Ok(existing);
+    }
+
+    let target = current_target_key();
+    if let Some(bin) = agent.distribution.binary.get(target) {
+        let dest_dir = folio_acp_root().join(&agent.id).join(&agent.version);
+        fs::create_dir_all(&dest_dir)?;
+
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("Folio/0.1")
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .map_err(|err| AgentError::Provider(err.to_string()))?;
+        let resp = client
+            .get(&bin.archive)
+            .send()
+            .map_err(|err| AgentError::Provider(format!("Download failed: {err}")))?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Provider(format!(
+                "Download failed with HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = resp
+            .bytes()
+            .map_err(|err| AgentError::Provider(format!("Read archive failed: {err}")))?;
+
+        let archive_name = if Path::new(&bin.archive)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            "archive.zip"
+        } else {
+            "archive.tar.gz"
+        };
+        let archive_path = dest_dir.join(archive_name);
+        fs::write(&archive_path, &bytes)?;
+
+        extract_archive(&archive_path, &dest_dir)?;
+        let _ = fs::remove_file(&archive_path);
+
+        let rel_cmd = bin.cmd.trim_start_matches("./");
+        let cmd_path = dest_dir.join(rel_cmd);
+        if !cmd_path.is_file() {
+            return Err(AgentError::Config(format!(
+                "Expected executable '{}' not found after extraction",
+                cmd_path.display()
+            )));
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Ok(meta) = fs::metadata(&cmd_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&cmd_path, perms);
+            }
+        }
+
+        return Ok(AcpResolvedCommand {
+            program: cmd_path,
+            args: bin.args.clone(),
+            env: BTreeMap::new(),
+        });
+    }
+
+    if agent.distribution.npx.is_some() || agent.distribution.uvx.is_some() {
+        let dir = folio_acp_root().join(&agent.id);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(".installed"), &agent.version)?;
+        if let Some(cmd) = resolve_installed_acp_command(agent) {
+            return Ok(cmd);
+        }
+    }
+
+    Err(AgentError::Config(format!(
+        "No compatible ACP distribution found for {} on {target}",
+        agent.id
+    )))
+}
+
+/// Removes a Folio-installed ACP agent directory.
+///
+/// # Errors
+///
+/// Returns [`AgentError::Io`] if removal fails.
+pub fn remove_acp_agent(id: &str) -> Result<(), AgentError> {
+    let dir = folio_acp_root().join(id);
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), AgentError> {
+    let is_zip = archive_path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let status = if is_zip {
+        Command::new("unzip")
+            .arg("-o")
+            .arg(archive_path)
+            .arg("-d")
+            .arg(dest_dir)
+            .status()?
+    } else {
+        Command::new("tar")
+            .arg("-xzf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(dest_dir)
+            .status()?
+    };
+    if !status.success() {
+        return Err(AgentError::Config(format!(
+            "Failed to extract archive {}",
+            archive_path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Queries `antigravity usage --json` and parses account quota groups.
+#[must_use]
+pub fn fetch_antigravity_usage(program: &Path) -> Option<AcpQuotaSnapshot> {
+    let output = Command::new(program)
+        .args(["usage", "--json"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let root: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let groups_val = root.pointer("/command/data/groups")?;
+    let groups: Vec<AcpQuotaGroup> = serde_json::from_value(groups_val.clone()).ok()?;
+    Some(AcpQuotaSnapshot { groups })
+}
+
+/// Formats an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into a relative countdown like `4d 22h` or `3h 33m`.
+#[must_use]
+pub fn format_reset_countdown(iso_utc: &str) -> Option<String> {
+    let (date_part, time_part) = iso_utc.trim().strip_suffix('Z')?.split_once('T')?;
+    let mut d_it = date_part.split('-');
+    let year: i64 = d_it.next()?.parse().ok()?;
+    let month: i64 = d_it.next()?.parse().ok()?;
+    let day: i64 = d_it.next()?.parse().ok()?;
+    let mut t_it = time_part.split(':');
+    let hour: i64 = t_it.next()?.parse().ok()?;
+    let min: i64 = t_it.next()?.parse().ok()?;
+    let sec: i64 = t_it.next()?.split('.').next()?.parse().ok()?;
+
+    // Howard Hinnant civil-from-days inverse for UTC epoch seconds.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let target_secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+
+    let now_secs = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+    .ok()?;
+    let diff = target_secs - now_secs;
+    if diff <= 0 {
+        return Some("soon".to_owned());
+    }
+    let total_mins = diff / 60;
+    let total_hours = total_mins / 60;
+    let days_rem = total_hours / 24;
+    let hours_rem = total_hours % 24;
+    let mins_rem = total_mins % 60;
+    if days_rem > 0 {
+        Some(format!("{days_rem}d {hours_rem}h"))
+    } else if total_hours > 0 {
+        Some(format!("{total_hours}h {mins_rem}m"))
+    } else {
+        Some(format!("{mins_rem}m"))
+    }
+}

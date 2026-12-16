@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 folio-i18n = { path = "crates/folio-i18n" }
+folio-agent = { path = "crates/folio-agent" }
 folio-config = { path = "crates/folio-config" }
 folio-core = { path = "crates/folio-core" }
 folio-workspace = { path = "crates/folio-workspace" }
@@ -18,9 +19,11 @@ folio-analyzer = { path = "crates/folio-analyzer" }
 folio-engine-typst = { path = "crates/folio-engine-typst" }
 folio-runtime = { path = "crates/folio-runtime" }
 folio-vcs = { path = "crates/folio-vcs" }
+alacritty_terminal = "0.26"
 dirs = "7"
 gpui-kit = { version = "1.0.0", features = ["tree-sitter-languages"] }
 notify = "8"
+portable-pty = "0.9"
 ropey = "1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

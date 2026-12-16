@@ -408,6 +408,28 @@ pub mod keys {
     pub const PDF_OPTION_HEADER: MessageKey = MessageKey::from_static("pdf.option.header");
     /// Color popover section: Swatches.
     pub const PDF_COLOR_SWATCHES: MessageKey = MessageKey::from_static("pdf.color.swatches");
+    /// Agent panel title.
+    pub const AGENT_PANEL_TITLE: MessageKey = MessageKey::from_static("agent.panel.title");
+    /// Agent new thread button.
+    pub const AGENT_NEW_THREAD: MessageKey = MessageKey::from_static("agent.new_thread");
+    /// Agent prompt placeholder.
+    pub const AGENT_PROMPT_PLACEHOLDER: MessageKey =
+        MessageKey::from_static("agent.prompt.placeholder");
+    /// Agent send button.
+    pub const AGENT_SEND: MessageKey = MessageKey::from_static("agent.send");
+    /// Agent restore checkpoint button.
+    pub const AGENT_RESTORE_CHECKPOINT: MessageKey =
+        MessageKey::from_static("agent.restore_checkpoint");
+    /// Non-compliant project banner message.
+    pub const AGENT_MIGRATION_BANNER: MessageKey =
+        MessageKey::from_static("agent.migration.banner");
+    /// Non-compliant project banner CTA button.
+    pub const AGENT_MIGRATION_CTA: MessageKey = MessageKey::from_static("agent.migration.cta");
+    /// Settings category: Agent.
+    pub const SETTINGS_CAT_AGENT: MessageKey = MessageKey::from_static("settings.cat.agent");
+    /// Settings label: Agent provider.
+    pub const SETTINGS_AGENT_PROVIDER: MessageKey =
+        MessageKey::from_static("settings.agent.provider");
 }
 
 /// Returns the default English (`en`) baseline catalog.
@@ -690,6 +712,21 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::PDF_OPTION_CALLOUT_STYLE, "Callout boxes")
         .with_message(keys::PDF_OPTION_HEADER, "Running header")
         .with_message(keys::PDF_COLOR_SWATCHES, "Swatches")
+        .with_message(keys::AGENT_PANEL_TITLE, "Agent")
+        .with_message(keys::AGENT_NEW_THREAD, "New thread")
+        .with_message(
+            keys::AGENT_PROMPT_PLACEHOLDER,
+            "Ask Agent, type @ to attach files…",
+        )
+        .with_message(keys::AGENT_SEND, "Send")
+        .with_message(keys::AGENT_RESTORE_CHECKPOINT, "Restore checkpoint")
+        .with_message(
+            keys::AGENT_MIGRATION_BANNER,
+            "This folder doesn't follow Folio's Docs-as-Code structure yet.",
+        )
+        .with_message(keys::AGENT_MIGRATION_CTA, "Migrate with Agent")
+        .with_message(keys::SETTINGS_CAT_AGENT, "Agent")
+        .with_message(keys::SETTINGS_AGENT_PROVIDER, "Provider")
 }
 
 /// Returns the baseline Spanish (`es`) catalog.
@@ -1017,4 +1054,19 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::PDF_OPTION_CALLOUT_STYLE, "Cuadros")
         .with_message(keys::PDF_OPTION_HEADER, "Encabezado")
         .with_message(keys::PDF_COLOR_SWATCHES, "Paleta")
+        .with_message(keys::AGENT_PANEL_TITLE, "Agente")
+        .with_message(keys::AGENT_NEW_THREAD, "Nuevo hilo")
+        .with_message(
+            keys::AGENT_PROMPT_PLACEHOLDER,
+            "Pregunta al agente o escribe @ para adjuntar archivos…",
+        )
+        .with_message(keys::AGENT_SEND, "Enviar")
+        .with_message(keys::AGENT_RESTORE_CHECKPOINT, "Restaurar checkpoint")
+        .with_message(
+            keys::AGENT_MIGRATION_BANNER,
+            "Este proyecto aún no sigue la estructura Docs-as-Code de Folio.",
+        )
+        .with_message(keys::AGENT_MIGRATION_CTA, "Migrar con Agente")
+        .with_message(keys::SETTINGS_CAT_AGENT, "Agente")
+        .with_message(keys::SETTINGS_AGENT_PROVIDER, "Proveedor")
 }

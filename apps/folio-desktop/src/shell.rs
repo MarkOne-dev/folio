@@ -4,10 +4,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use folio_agent::acp::{AcpSessionHandle, AcpSessionOptions};
+use folio_agent::acp_registry::{
+    AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry, fetch_antigravity_usage,
+    install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
+};
+use folio_agent::migration::inspect_workspace_structure;
+use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
+use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
+use folio_agent::skills::{discover_skills, scaffold_migration_skill};
+use folio_agent::threads::{PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs};
+use folio_agent::tools::{AgentMode, restore_checkpoint};
 use folio_analyzer::default_analyzer;
 use folio_config::{
-    AutoSaveMode, DiffModePreference, FolioConfig, LocalePreference, PdfProjectConfig,
-    PreviewModePreference, ThemePreference,
+    AutoSaveMode, DiffModePreference, DockSide, ExternalAgentConfig, FolioConfig, LocalePreference,
+    McpServerConfig, PdfProjectConfig, PreviewModePreference, ThemePreference,
 };
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
@@ -36,7 +47,9 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    Editor, EditorState, Input, InputEvent, InputState, TextareaState,
+};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -44,13 +57,19 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
 };
 use gpui_kit::{
-    App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
-    Focusable as _, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, Window, div, img, point, px, relative,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId,
+    Entity, Focusable as _, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _,
+    IntoElement, KeyDownEvent, Keystroke, KeystrokeEvent, ObjectFit, ParentElement as _,
+    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
+    div, img, point, px, relative,
 };
 
+use crate::agent_panel::{
+    AgentChatEntry, AgentPanelCallbacks, AgentPanelLabels, AgentPanelState, AgentThread,
+    MentionItemKind, filtered_mention_items, filtered_slash_commands, render_agent_panel,
+    render_threads_sidebar_panel,
+};
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
@@ -72,12 +91,18 @@ use crate::preview::{
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
 };
 use crate::project_search::{SearchMatch, search_workspace};
-use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
-use crate::syntax_theme::apply_folio_highlight_theme;
-use crate::terminal_panel::{
-    TerminalActions, TerminalEntry, TerminalEvent, TerminalLabels, TerminalState,
-    render_terminal_panel, spawn_shell_command,
+use crate::pty_terminal::PtyTerminalSession;
+use crate::settings_view::{
+    AppearanceSubSection, SettingsCategory, render_action_row, render_settings_card,
+    render_stepper_control, render_toggle_row, render_zed_section_header, render_zed_setting_row,
 };
+use crate::syntax_theme::apply_folio_highlight_theme;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentSettingsTab {
+    Providers,
+    AcpRegistry,
+}
 
 /// Active view shown inside the left sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +144,11 @@ impl UiLocale {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FontPickerTarget {
+    UiSettings,
+    EditorSettings,
+    AgentUiSettings,
     PreviewSettings,
+    PreviewCodeSettings,
     PdfStudio,
 }
 
@@ -185,14 +214,45 @@ pub struct FolioShell {
     new_project_init_git: bool,
     new_project_error: Option<String>,
     terminal_open: bool,
-    terminal_state: TerminalState,
-    terminal_input: Entity<InputState>,
-    _terminal_sub: Subscription,
     pdf_studio: PdfStudioState,
+    agent_panel: AgentPanelState,
+    pty_sessions: HashMap<String, PtyTerminalSession>,
+    acp_sessions: HashMap<String, AcpSessionHandle>,
+    agent_prompt_input: Entity<TextareaState>,
+    _agent_prompt_sub: Subscription,
+    _keystroke_sub: Subscription,
+    agent_gemini_key_input: Entity<InputState>,
+    _agent_gemini_key_sub: Subscription,
+    agent_openai_key_input: Entity<InputState>,
+    _agent_openai_key_sub: Subscription,
+    agent_anthropic_key_input: Entity<InputState>,
+    _agent_anthropic_key_sub: Subscription,
+    agent_openrouter_key_input: Entity<InputState>,
+    _agent_openrouter_key_sub: Subscription,
+    agent_connection_status: Option<String>,
+    acp_registry_filter_input: Entity<InputState>,
+    _acp_filter_sub: Subscription,
+    acp_mcp_name_input: Entity<InputState>,
+    acp_mcp_target_input: Entity<InputState>,
+    custom_cli_name_input: Entity<InputState>,
+    custom_cli_cmd_input: Entity<InputState>,
+    voice_recorder: Option<crate::audio::VoiceRecorderHandle>,
+    voice_player: Option<crate::audio::VoicePlayerHandle>,
+    acp_registry_filter: String,
+    acp_registry_only_installed: Option<bool>,
+    acp_registry_status: Option<String>,
+    agent_settings_tab: AgentSettingsTab,
+    agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
+    agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
+    agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[allow(dead_code)]
+    agent_poll_task: Option<Task<()>>,
+    migration_banner_visible: bool,
     pdf_color_hex_input: Entity<InputState>,
     _pdf_color_hex_sub: Subscription,
     syncing_color_hex: bool,
     font_picker_target: Option<FontPickerTarget>,
+    preview_image_path: Option<PathBuf>,
     font_filter_input: Entity<InputState>,
     font_filter_query: String,
     _font_filter_sub: Subscription,
@@ -207,6 +267,11 @@ pub struct FolioShell {
     branch_query: String,
     branches: Vec<BranchInfo>,
     settings_category: SettingsCategory,
+    appearance_expanded: bool,
+    appearance_sub: AppearanceSubSection,
+    settings_filter_input: Entity<InputState>,
+    settings_filter: String,
+    _settings_filter_sub: Subscription,
     config: FolioConfig,
     palette_input: Entity<InputState>,
     palette_query: String,
@@ -280,6 +345,14 @@ impl FolioShell {
             ThemePreference::Dark => ThemeMode::Dark,
         };
         Theme::change(theme_mode, Some(window), cx);
+        {
+            let theme = Theme::global_mut(cx);
+            theme.font_size = px(f32::from(config.general.ui_font_size_px.clamp(11, 24)));
+            if let Some(ref family) = config.general.ui_font_family {
+                theme.font_family = family.clone().into();
+            }
+        }
+        window.set_rem_size(px(f32::from(config.general.ui_font_size_px.clamp(11, 24))));
         apply_folio_highlight_theme(cx, theme_mode == ThemeMode::Dark);
         let palette_input = cx.new(|cx| InputState::new(window, cx));
         let palette_sub = cx.subscribe(&palette_input, |this, input, event: &InputEvent, cx| {
@@ -313,9 +386,185 @@ impl FolioShell {
                     cx.notify();
                 }
             });
-        let terminal_input = cx.new(|cx| InputState::new(window, cx));
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
+        let agent_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 7)
+                .submit_on_enter(true)
+                .placeholder("Ask anything, @ to mention, / for actions (Shift+Enter for newline)")
+        });
+        let keystroke_sub = cx.observe_keystrokes(|this, event: &KeystrokeEvent, window, cx| {
+            if this.preview_image_path.is_some()
+                && event.keystroke.key.eq_ignore_ascii_case("escape")
+            {
+                this.preview_image_path = None;
+                cx.notify();
+                return;
+            }
+            if this.agent_panel.open
+                && this
+                    .agent_prompt_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            {
+                if this.agent_panel.mention_query.is_some()
+                    || this.agent_panel.slash_query.is_some()
+                {
+                    let key = event.keystroke.key.as_str();
+                    if key.eq_ignore_ascii_case("escape") {
+                        this.agent_panel.mention_query = None;
+                        this.agent_panel.slash_query = None;
+                        cx.notify();
+                        return;
+                    } else if key.eq_ignore_ascii_case("down") {
+                        this.move_popover_selection(1, cx);
+                        return;
+                    } else if key.eq_ignore_ascii_case("up") {
+                        this.move_popover_selection(-1, cx);
+                        return;
+                    } else if key.eq_ignore_ascii_case("tab") {
+                        if this.agent_panel.mention_query.is_some() {
+                            this.confirm_mention_selection(window, cx);
+                        } else {
+                            this.confirm_slash_selection(window, cx);
+                        }
+                        return;
+                    }
+                }
+                this.try_paste_clipboard_attachments(&event.keystroke, cx);
+            }
+        });
+        let agent_prompt_sub = cx.subscribe_in(
+            &agent_prompt_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift, .. } => {
+                    if !shift {
+                        if this.agent_panel.mention_query.is_some()
+                            && this.confirm_mention_selection(window, cx)
+                        {
+                            return;
+                        }
+                        if this.agent_panel.slash_query.is_some()
+                            && this.confirm_slash_selection(window, cx)
+                        {
+                            return;
+                        }
+                        this.send_agent_prompt(window, cx);
+                    }
+                }
+                InputEvent::Change => {
+                    let val = input.read(cx).value().to_string();
+                    this.agent_panel.mention_query = extract_at_mention_query(&val);
+                    this.agent_panel.mention_selected_idx = 0;
+                    this.agent_panel.slash_query = extract_slash_query(&val);
+                    this.agent_panel.slash_selected_idx = 0;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let init_gemini_key = config.agent.gemini_api_key.clone().unwrap_or_default();
+        let agent_gemini_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("GEMINI_API_KEY")
+                .masked(true)
+                .default_value(init_gemini_key)
+        });
+        let agent_gemini_key_sub = cx.subscribe(
+            &agent_gemini_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.gemini_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_openai_key = config.agent.openai_api_key.clone().unwrap_or_default();
+        let agent_openai_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("OPENAI_API_KEY")
+                .masked(true)
+                .default_value(init_openai_key)
+        });
+        let agent_openai_key_sub = cx.subscribe(
+            &agent_openai_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.openai_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_anthropic_key = config.agent.anthropic_api_key.clone().unwrap_or_default();
+        let agent_anthropic_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ANTHROPIC_API_KEY")
+                .masked(true)
+                .default_value(init_anthropic_key)
+        });
+        let agent_anthropic_key_sub = cx.subscribe(
+            &agent_anthropic_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.anthropic_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_openrouter_key = config.agent.openrouter_api_key.clone().unwrap_or_default();
+        let agent_openrouter_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("OPENROUTER_API_KEY")
+                .masked(true)
+                .default_value(init_openrouter_key)
+        });
+        let agent_openrouter_key_sub = cx.subscribe(
+            &agent_openrouter_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.openrouter_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let settings_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
+        let settings_filter_sub = cx.subscribe(
+            &settings_filter_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.settings_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let acp_registry_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search ACP agents…"));
+        let acp_mcp_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. docs)"));
+        let acp_mcp_target_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://... or command (e.g. npx ...)")
+        });
+        let custom_cli_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. Goose)"));
+        let custom_cli_cmd_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Command (e.g. goose)"));
+        let acp_filter_sub = cx.subscribe(
+            &acp_registry_filter_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.acp_registry_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -350,19 +599,6 @@ impl FolioShell {
         let new_project_parent_dir = std::env::current_dir()
             .or_else(|_| dirs::home_dir().ok_or(()))
             .unwrap_or_else(|()| PathBuf::from("."));
-        let terminal_sub = cx.subscribe_in(
-            &terminal_input,
-            window,
-            |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let cmd = input.read(cx).value().to_string();
-                    input.update(cx, |state, cx| {
-                        state.set_value("", window, cx);
-                    });
-                    this.run_terminal_command(&cmd, cx);
-                }
-            },
-        );
 
         let tokio_runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -419,14 +655,49 @@ impl FolioShell {
             new_project_init_git: true,
             new_project_error: None,
             terminal_open: false,
-            terminal_state: TerminalState::default(),
-            terminal_input,
-            _terminal_sub: terminal_sub,
             pdf_studio: PdfStudioState::new(),
+            agent_panel: AgentPanelState::default(),
+            pty_sessions: HashMap::new(),
+            acp_sessions: HashMap::new(),
+            agent_prompt_input,
+            _agent_prompt_sub: agent_prompt_sub,
+            _keystroke_sub: keystroke_sub,
+            agent_gemini_key_input,
+            _agent_gemini_key_sub: agent_gemini_key_sub,
+            agent_openai_key_input,
+            _agent_openai_key_sub: agent_openai_key_sub,
+            agent_anthropic_key_input,
+            _agent_anthropic_key_sub: agent_anthropic_key_sub,
+            agent_openrouter_key_input,
+            _agent_openrouter_key_sub: agent_openrouter_key_sub,
+            agent_connection_status: None,
+            acp_registry_filter_input,
+            _acp_filter_sub: acp_filter_sub,
+            appearance_expanded: true,
+            appearance_sub: AppearanceSubSection::All,
+            settings_filter_input,
+            settings_filter: String::new(),
+            _settings_filter_sub: settings_filter_sub,
+            acp_mcp_name_input,
+            acp_mcp_target_input,
+            custom_cli_name_input,
+            custom_cli_cmd_input,
+            voice_recorder: None,
+            voice_player: None,
+            acp_registry_filter: String::new(),
+            acp_registry_only_installed: None,
+            acp_registry_status: None,
+            agent_settings_tab: AgentSettingsTab::Providers,
+            agent_event_rx: None,
+            agent_perm_tx: None,
+            agent_cancel: None,
+            agent_poll_task: None,
+            migration_banner_visible: false,
             pdf_color_hex_input,
             _pdf_color_hex_sub: pdf_color_hex_sub,
             syncing_color_hex: false,
             font_picker_target: None,
+            preview_image_path: None,
             font_filter_input,
             font_filter_query: String::new(),
             _font_filter_sub: font_filter_sub,
@@ -497,6 +768,7 @@ impl FolioShell {
             _search_sub: search_sub,
             _file_find_sub: file_find_sub,
         };
+        Self::refresh_acp_registry(cx);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1001,102 +1273,21 @@ impl FolioShell {
     fn toggle_terminal(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = !self.terminal_open;
         if self.terminal_open {
-            let placeholder = self.t(&LocalizedMessage::new(keys::TERMINAL_PLACEHOLDER));
-            self.terminal_input.update(cx, |state, cx| {
-                state.set_placeholder(placeholder, window, cx);
-            });
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.ensure_pty_session_for_thread(
+                "__bottom_terminal__",
+                "Terminal",
+                &ThreadKind::Terminal,
+                ws_root,
+                Some(window),
+                cx,
+            );
         }
         cx.notify();
-    }
-
-    fn clear_terminal(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_state.clear();
-        cx.notify();
-    }
-
-    fn stop_terminal_command(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_state.stop_running();
-        cx.notify();
-    }
-
-    fn run_terminal_command(&mut self, raw: &str, cx: &mut Context<Self>) {
-        let command = raw.trim().to_owned();
-        if command.is_empty() || self.terminal_state.running {
-            return;
-        }
-        if command == "clear" || command == "cls" {
-            self.terminal_state.clear();
-            cx.notify();
-            return;
-        }
-        self.terminal_state.history.push(command.clone());
-
-        if let Some(cd_result) = self.terminal_state.try_builtin_cd(&command) {
-            let (output, exit_code) = match cd_result {
-                Ok(_) => (String::new(), 0),
-                Err(err) => (err, 1),
-            };
-            let cwd = self.terminal_state.cwd.display().to_string();
-            self.terminal_state.push_entry(TerminalEntry {
-                cwd,
-                command,
-                output,
-                exit_code: Some(exit_code),
-            });
-            cx.notify();
-            return;
-        }
-
-        let cwd = self.terminal_state.cwd.clone();
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.terminal_state.cancel_flag = Some(Arc::clone(&cancel));
-        self.terminal_state.running = true;
-        self.terminal_state.push_entry(TerminalEntry {
-            cwd: cwd.display().to_string(),
-            command: command.clone(),
-            output: String::new(),
-            exit_code: None,
-        });
-        cx.notify();
-
-        let rx = spawn_shell_command(command, cwd, cancel);
-        cx.spawn(async move |this, cx| {
-            loop {
-                let mut done = false;
-                let mut lines = Vec::new();
-                let mut exit_code = None;
-                while let Ok(ev) = rx.try_recv() {
-                    match ev {
-                        TerminalEvent::Line(line) => lines.push(line),
-                        TerminalEvent::Finished(code) => {
-                            exit_code = Some(code);
-                            done = true;
-                        }
-                    }
-                }
-                if !lines.is_empty() || done {
-                    let updated = this.update(cx, |shell, cx| {
-                        for line in &lines {
-                            shell.terminal_state.append_line(line);
-                        }
-                        if let Some(code) = exit_code {
-                            shell.terminal_state.finish_active(code);
-                        }
-                        cx.notify();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-                if done {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(30))
-                    .await;
-            }
-        })
-        .detach();
     }
 
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1688,14 +1879,46 @@ impl FolioShell {
         cx.notify();
     }
 
+    fn apply_ui_typography_to_theme(&self, cx: &mut Context<Self>) {
+        let size = px(f32::from(self.config.general.ui_font_size_px.clamp(11, 24)));
+        let theme = Theme::global_mut(cx);
+        theme.font_size = size;
+        if let Some(ref family) = self.config.general.ui_font_family {
+            theme.font_family = family.clone().into();
+        }
+    }
+
     fn apply_font_choice(&mut self, family: Option<String>, cx: &mut Context<Self>) {
         let Some(target) = self.font_picker_target.take() else {
             return;
         };
         match target {
+            FontPickerTarget::UiSettings => {
+                self.config.general.ui_font_family = family;
+                if self.config.general.ui_font_family.is_none() {
+                    let mode = cx.theme().mode;
+                    Theme::change(mode, None, cx);
+                    apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
+                }
+                self.apply_ui_typography_to_theme(cx);
+                self.persist_config();
+            }
+            FontPickerTarget::EditorSettings => {
+                self.config.editor.font_family = family;
+                self.persist_config();
+            }
+            FontPickerTarget::AgentUiSettings => {
+                self.config.agent.ui_font_family = family;
+                self.persist_config();
+            }
             FontPickerTarget::PreviewSettings => {
                 self.config.preview.font_family = family;
                 Arc::make_mut(&mut self.typst_block_cache).clear();
+                self.persist_config();
+                self.refresh_preview_for_active(cx);
+            }
+            FontPickerTarget::PreviewCodeSettings => {
+                self.config.preview.code_font_family = family;
                 self.persist_config();
                 self.refresh_preview_for_active(cx);
             }
@@ -1715,7 +1938,13 @@ impl FolioShell {
     ) -> impl IntoElement {
         let query = self.font_filter_query.trim().to_lowercase();
         let active_family = match target {
+            FontPickerTarget::UiSettings => self.config.general.ui_font_family.as_deref(),
+            FontPickerTarget::EditorSettings => self.config.editor.font_family.as_deref(),
+            FontPickerTarget::AgentUiSettings => self.config.agent.ui_font_family.as_deref(),
             FontPickerTarget::PreviewSettings => self.config.preview.font_family.as_deref(),
+            FontPickerTarget::PreviewCodeSettings => {
+                self.config.preview.code_font_family.as_deref()
+            }
             FontPickerTarget::PdfStudio => self.pdf_studio.config.font_family.as_deref(),
         };
         let default_label = self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION));
@@ -2521,6 +2750,7 @@ impl FolioShell {
         self.config.general.theme = pref;
         self.persist_config();
         Theme::change(next, Some(window), cx);
+        self.apply_ui_typography_to_theme(cx);
         apply_folio_highlight_theme(cx, next == ThemeMode::Dark);
         Arc::make_mut(&mut self.typst_block_cache).clear();
         if self.config.preview.auto_compile {
@@ -2578,7 +2808,7 @@ impl FolioShell {
         self.diagnostics.clear();
         self.preview = PreviewContent::Empty;
         self.status_error = None;
-        self.terminal_state.set_cwd(workspace.root().to_path_buf());
+        self.pty_sessions.remove("__bottom_terminal__");
         self.workspace_watcher = WorkspaceWatcher::watch(workspace.root()).ok();
         self.watcher_task = self.workspace_watcher.as_ref().map(|_| {
             cx.spawn(async move |this, cx| {
@@ -2597,6 +2827,16 @@ impl FolioShell {
                 }
             })
         });
+        let report = inspect_workspace_structure(workspace.root());
+        self.migration_banner_visible = !report.is_folio_compliant;
+        self.agent_panel.skills = discover_skills(workspace.root());
+        self.agent_panel.external_agents =
+            detect_external_agents(&self.config.agent.external_agents);
+        self.agent_panel
+            .thread_store
+            .register_workspace(workspace.root());
+        self.agent_panel.thread_store.save_default();
+        self.agent_panel.attached_files.clear();
         self.workspace = Some(workspace);
         if let Some(ws) = &self.workspace {
             let entries = ws
@@ -3012,6 +3252,7 @@ impl FolioShell {
         }
         if saved_any && self.config.git.auto_refresh_on_save {
             self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
         }
         cx.notify();
     }
@@ -3050,6 +3291,3171 @@ impl FolioShell {
             .zip(active.as_ref())
             .and_then(|(ws, id)| ws.buffer(id))
             .map(|buf| buf.format().as_str().to_owned())
+    }
+
+    fn toggle_agent_panel(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent_panel.open = !self.agent_panel.open;
+        if self.agent_panel.open
+            && let Some(ws) = &self.workspace
+        {
+            self.agent_panel.skills = discover_skills(ws.root());
+            self.agent_panel.external_agents =
+                detect_external_agents(&self.config.agent.external_agents);
+        }
+        cx.notify();
+    }
+
+    fn persist_active_agent_thread(&mut self) {
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let ws_root = ws.root().to_path_buf();
+        let thread = self.agent_panel.current_thread_mut();
+        if thread.workspace_root.as_os_str().is_empty() {
+            thread.workspace_root.clone_from(&ws_root);
+        }
+        let messages: Vec<(bool, String)> = thread
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                AgentChatEntry::User { text, .. } => Some((true, text.clone())),
+                AgentChatEntry::Assistant(text) => Some((false, text.clone())),
+                _ => None,
+            })
+            .collect();
+        let persisted = PersistedThread {
+            id: thread.id.clone(),
+            workspace_root: thread.workspace_root.clone(),
+            title: thread.title.clone(),
+            kind: thread.kind.clone(),
+            updated_epoch_secs: now_epoch_secs(),
+            acp_session_id: thread.acp_session_id.clone(),
+            messages,
+        };
+        self.agent_panel.thread_store.upsert_thread(persisted);
+    }
+
+    fn ensure_pty_session_for_thread(
+        &mut self,
+        thread_id: &str,
+        title: &str,
+        kind: &ThreadKind,
+        ws_root: PathBuf,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let command = match kind {
+            ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. } => return,
+            ThreadKind::Terminal => None,
+            ThreadKind::ExternalAgent { command, .. } => Some(command.clone()),
+        };
+
+        if !self.pty_sessions.contains_key(thread_id) {
+            let cwd = if ws_root.as_os_str().is_empty() {
+                std::env::current_dir()
+                    .or_else(|_| dirs::home_dir().ok_or(()))
+                    .unwrap_or_else(|()| PathBuf::from("."))
+            } else {
+                ws_root
+            };
+            if let Ok(session) = PtyTerminalSession::spawn(thread_id, title, command, cwd, cx) {
+                self.pty_sessions.insert(thread_id.to_owned(), session);
+            }
+        }
+
+        if let Some(window) = window
+            && let Some(session) = self.pty_sessions.get(thread_id)
+        {
+            session.focus_handle.focus(window, cx);
+        }
+    }
+
+    fn restart_pty_session(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if thread_id == "__bottom_terminal__" {
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.pty_sessions.remove(thread_id);
+            self.ensure_pty_session_for_thread(
+                thread_id,
+                "Terminal",
+                &ThreadKind::Terminal,
+                ws_root,
+                Some(window),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        let Some(thread) = self
+            .agent_panel
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.pty_sessions.remove(thread_id);
+        self.ensure_pty_session_for_thread(
+            &thread.id,
+            &thread.title,
+            &thread.kind,
+            thread.workspace_root,
+            Some(window),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn render_pty_session_element(
+        &self,
+        session_id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tid_restart = session_id.to_owned();
+        let tid_ctrl_c = tid_restart.clone();
+        let tid_key = tid_restart.clone();
+        let tid_down = tid_restart.clone();
+        let tid_move = tid_restart.clone();
+        let tid_up = tid_restart.clone();
+        let tid_scroll = tid_restart.clone();
+
+        self.pty_sessions.get(session_id).map(|session| {
+            session
+                .render(
+                    window,
+                    move |this: &mut Self, win, cx| {
+                        this.restart_pty_session(&tid_restart, win, cx);
+                    },
+                    move |this: &mut Self, _, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_ctrl_c) {
+                            s.write_bytes(b"\x03");
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, event, _, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_key)
+                            && s.handle_key_down(event, cx)
+                        {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, event, win, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_down) {
+                            s.focus_handle.focus(win, cx);
+                            s.start_selection(event);
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, event, _, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_move) {
+                            s.update_selection(event);
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, _, _cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_up) {
+                            s.end_selection();
+                        }
+                    },
+                    move |this: &mut Self, event, _, cx| {
+                        let delta_y: f32 = event.delta.pixel_delta(px(18.0)).y.into();
+                        let lines = if delta_y > 0.0 { 3 } else { -3 };
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_scroll) {
+                            s.scroll_by(lines);
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                )
+                .into_any_element()
+        })
+    }
+
+    fn start_new_agent_thread_kind(
+        &mut self,
+        kind: &ThreadKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws_root = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root().to_path_buf())
+            .unwrap_or_default();
+        let title = match kind {
+            ThreadKind::FolioAgent => "New thread".to_owned(),
+            ThreadKind::Terminal => "Terminal".to_owned(),
+            ThreadKind::ExternalAgent { name, .. } | ThreadKind::AcpAgent { name, .. } => {
+                name.clone()
+            }
+        };
+        let thread = AgentThread::with_kind(ws_root.clone(), title.clone(), kind.clone());
+        let thread_id = thread.id.clone();
+        self.agent_panel.threads.push(thread);
+        self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        self.agent_panel.new_thread_menu_open = false;
+        self.agent_panel.threads_open = false;
+        self.ensure_pty_session_for_thread(
+            &thread_id,
+            &title,
+            kind,
+            ws_root.clone(),
+            Some(window),
+            cx,
+        );
+        if let ThreadKind::AcpAgent { id, name } = kind {
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
+        }
+        self.persist_active_agent_thread();
+        cx.notify();
+    }
+
+    fn start_agent_migration(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ws) = &mut self.workspace {
+            let _ = scaffold_migration_skill(ws.root());
+            let _ = ws.refresh_index();
+            self.agent_panel.skills = discover_skills(ws.root());
+        }
+        self.migration_banner_visible = false;
+        self.agent_panel.open = true;
+        self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
+        self.agent_panel
+            .threads
+            .push(AgentThread::new("Migrate project to Folio"));
+        self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        self.agent_prompt_input.update(cx, |state, cx| {
+            state.set_value(
+                "Analyze this workspace and restructure it into Folio's Docs-as-Code layout without losing content or assets.",
+                window,
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn send_agent_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_panel.running {
+            return;
+        }
+        let prompt = self.agent_prompt_input.read(cx).value().trim().to_owned();
+        if prompt.is_empty() && self.agent_panel.attached_files.is_empty() {
+            return;
+        }
+        if let Some(player) = self.voice_player.take() {
+            player.stop();
+        }
+        self.agent_panel.playing_audio_path = None;
+        let ws_root = self.workspace.as_ref().map_or_else(
+            || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            |ws| ws.root().to_path_buf(),
+        );
+
+        self.agent_prompt_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.agent_panel.mention_query = None;
+        self.agent_panel.slash_query = None;
+
+        if let Some(cmd_name) = prompt.strip_prefix('/')
+            && !cmd_name.contains(char::is_whitespace)
+            && self.try_handle_local_slash_command(cmd_name, window, cx)
+        {
+            return;
+        }
+
+        let attached_files = std::mem::take(&mut self.agent_panel.attached_files);
+        let active_skill = self.agent_panel.active_skill.as_ref().and_then(|name| {
+            self.agent_panel
+                .skills
+                .iter()
+                .find(|s| &s.name == name)
+                .cloned()
+        });
+
+        let prior_messages: Vec<(bool, String)> = self
+            .agent_panel
+            .current_thread()
+            .map(|t| {
+                t.entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        AgentChatEntry::User { text, .. } => Some((true, text.clone())),
+                        AgentChatEntry::Assistant(text) => Some((false, text.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        {
+            let thread = self.agent_panel.current_thread_mut();
+            if thread.entries.is_empty() {
+                let short: String = prompt.chars().take(34).collect();
+                thread.title = short;
+            }
+            thread.entries.push(AgentChatEntry::User {
+                text: prompt.clone(),
+                files: attached_files.clone(),
+            });
+        }
+
+        let thread_kind = self
+            .agent_panel
+            .current_thread()
+            .map(|t| t.kind.clone())
+            .unwrap_or_default();
+
+        if let ThreadKind::AcpAgent { id, name } = &thread_kind {
+            let thread_id = self
+                .agent_panel
+                .current_thread()
+                .map(|t| t.id.clone())
+                .unwrap_or_default();
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
+            if let Some(session) = self.acp_sessions.get(&thread_id) {
+                self.agent_panel.running = true;
+                self.agent_panel.pulse_tick = 0;
+                self.agent_panel.turn_started_epoch = Some(now_epoch_secs());
+                self.agent_cancel = Some(Arc::clone(&session.cancelled));
+                session.send_prompt_with_attachments(prompt, attached_files);
+            }
+            cx.notify();
+            return;
+        }
+
+        if !matches!(thread_kind, ThreadKind::FolioAgent) {
+            return;
+        }
+
+        let extra_context = self.build_agent_extra_context(cx);
+        self.agent_panel.attach_diagnostics = false;
+        self.agent_panel.attach_selection = false;
+        self.agent_panel.attach_git = false;
+        self.agent_panel.model_picker_open = false;
+
+        let req = AgentTurnRequest {
+            workspace_root: ws_root,
+            provider: self.resolve_agent_provider_config(),
+            mode: self.agent_panel.mode,
+            prior_messages,
+            prompt,
+            attached_files,
+            extra_context,
+            active_skill,
+            available_skills: self.agent_panel.skills.clone(),
+        };
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.agent_event_rx = Some(event_rx);
+        self.agent_perm_tx = Some(perm_tx);
+        self.agent_cancel = Some(Arc::clone(&cancel));
+        self.agent_panel.running = true;
+        self.agent_panel.pulse_tick = 0;
+        self.agent_panel.turn_started_epoch = Some(now_epoch_secs());
+
+        std::thread::spawn(move || {
+            run_agent_turn(&req, &event_tx, &perm_rx, &cancel);
+        });
+
+        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn poll_agent_events(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(rx) = &self.agent_event_rx else {
+            return false;
+        };
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        if events.is_empty() {
+            if self.agent_panel.running {
+                self.agent_panel.pulse_tick = self.agent_panel.pulse_tick.wrapping_add(1);
+                cx.notify();
+            }
+            return self.agent_panel.running || !self.acp_sessions.is_empty();
+        }
+
+        let mut finished = false;
+        for ev in events {
+            match ev {
+                AgentEvent::AcpReady {
+                    session_id,
+                    models,
+                    current_model_id,
+                    modes,
+                    current_mode_id,
+                    config_options,
+                    tier,
+                    capabilities,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = None;
+                    thread.acp_session_id = Some(session_id);
+                    thread.acp_models = models;
+                    thread.acp_current_model = current_model_id;
+                    thread.acp_modes = modes;
+                    thread.acp_current_mode = current_mode_id;
+                    thread.acp_config_options = config_options;
+                    thread.acp_tier = tier;
+                    thread.acp_capabilities = capabilities;
+                    self.agent_panel.running = false;
+                    self.persist_active_agent_thread();
+                }
+                AgentEvent::AcpForked { session_id } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_session_id = Some(session_id.clone());
+                    thread.entries.push(AgentChatEntry::Assistant(format!(
+                        "Forked into new ACP session `{session_id}`."
+                    )));
+                    self.persist_active_agent_thread();
+                }
+                AgentEvent::AcpPlanUpdated(entries) => {
+                    self.agent_panel.current_thread_mut().acp_plan = entries;
+                }
+                AgentEvent::AcpModeUpdated(mode_id) => {
+                    self.agent_panel.current_thread_mut().acp_current_mode = Some(mode_id);
+                }
+                AgentEvent::AcpConfigOptionsUpdated(opts) => {
+                    self.agent_panel.current_thread_mut().acp_config_options = opts;
+                }
+                AgentEvent::AcpUserDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::User { text: existing, .. }) = entries.last_mut() {
+                        existing.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::User {
+                            text: delta,
+                            files: Vec::new(),
+                        });
+                    }
+                }
+                AgentEvent::AcpSessionTitleUpdated(title) => {
+                    self.agent_panel.current_thread_mut().title = title;
+                }
+                AgentEvent::AcpSessionsListed(sessions) => {
+                    self.agent_panel.acp_remote_sessions = sessions;
+                }
+                AgentEvent::AcpAuthRequired {
+                    agent_name,
+                    methods,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = Some((agent_name, methods));
+                    self.agent_panel.running = false;
+                }
+                AgentEvent::AssistantDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::Assistant(existing)) = entries.last_mut() {
+                        existing.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::Assistant(delta));
+                    }
+                }
+                AgentEvent::ThoughtDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::Thought { text, .. }) = entries.last_mut() {
+                        text.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::Thought {
+                            text: delta,
+                            collapsed: true,
+                        });
+                    }
+                }
+                AgentEvent::AcpCommandsUpdated(cmds) => {
+                    self.agent_panel.current_thread_mut().acp_commands = cmds;
+                }
+                AgentEvent::TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.input_tokens = thread.input_tokens.saturating_add(input_tokens);
+                    thread.output_tokens = thread.output_tokens.saturating_add(output_tokens);
+                }
+                AgentEvent::ToolStarted { id, name, summary } => {
+                    self.agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .push(AgentChatEntry::ToolCall {
+                            id,
+                            name,
+                            summary,
+                            ok: None,
+                            output: String::new(),
+                            expanded: false,
+                            diff: None,
+                        });
+                }
+                AgentEvent::ToolFinished {
+                    id,
+                    ok,
+                    output,
+                    file_diff,
+                    ..
+                } => {
+                    self.agent_panel.pending_permission = None;
+                    for entry in self
+                        .agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .iter_mut()
+                        .rev()
+                    {
+                        if let AgentChatEntry::ToolCall {
+                            id: cid,
+                            ok: cok,
+                            output: cout,
+                            diff: cdiff,
+                            ..
+                        } = entry
+                            && cid == &id
+                        {
+                            *cok = Some(ok);
+                            *cout = output;
+                            *cdiff = file_diff;
+                            break;
+                        }
+                    }
+                }
+                AgentEvent::PermissionRequired { id, command } => {
+                    self.agent_panel.pending_permission = Some((id, command));
+                }
+                AgentEvent::CheckpointUpdated(cp) => {
+                    self.agent_panel.current_thread_mut().checkpoint = Some(cp);
+                }
+                AgentEvent::TurnFinished => {
+                    let worked = self
+                        .agent_panel
+                        .turn_started_epoch
+                        .map(|s| now_epoch_secs().saturating_sub(s));
+                    self.agent_panel.current_thread_mut().last_worked_secs = worked;
+                    self.agent_panel.running = false;
+                    self.agent_panel.turn_started_epoch = None;
+                    self.agent_panel.pending_permission = None;
+                    finished = true;
+                }
+                AgentEvent::Error(err) => {
+                    self.agent_panel.running = false;
+                    self.agent_panel.turn_started_epoch = None;
+                    self.agent_panel.pending_permission = None;
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.entries.push(AgentChatEntry::Error(err));
+                    finished = true;
+                }
+            }
+        }
+
+        if finished && let Some(ws) = &mut self.workspace {
+            let _ = ws.refresh_index();
+            let entries = ws
+                .entries()
+                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                .chain(
+                    ws.asset_paths()
+                        .map(|path| (DocumentId::from_path(path), path.clone())),
+                );
+            self.file_tree = FileTree::from_entries(entries);
+            let report = inspect_workspace_structure(ws.root());
+            if report.is_folio_compliant {
+                self.migration_banner_visible = false;
+            }
+            self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
+        }
+
+        cx.notify();
+        let acp_active = !self.acp_sessions.is_empty();
+        !finished || acp_active
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn ensure_acp_session_for_thread(
+        &mut self,
+        thread_id: &str,
+        agent_id: &str,
+        agent_name: &str,
+        ws_root: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.acp_sessions.contains_key(thread_id) {
+            return;
+        }
+        let Some(agent) = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+        else {
+            self.agent_panel
+                .current_thread_mut()
+                .entries
+                .push(AgentChatEntry::Error(format!(
+                    "ACP agent '{agent_id}' not found in registry."
+                )));
+            return;
+        };
+        let Some(cmd) = resolve_installed_acp_command(&agent) else {
+            self.agent_panel
+                .current_thread_mut()
+                .entries
+                .push(AgentChatEntry::Error(format!(
+                    "ACP agent '{}' is not installed. Install it in Settings → Agent.",
+                    agent.name
+                )));
+            return;
+        };
+
+        let cwd = if ws_root.as_os_str().is_empty() {
+            std::env::current_dir()
+                .or_else(|_| dirs::home_dir().ok_or(()))
+                .unwrap_or_else(|()| PathBuf::from("."))
+        } else {
+            ws_root
+        };
+
+        let resume_session_id = self
+            .agent_panel
+            .threads
+            .iter_mut()
+            .find(|t| t.id == thread_id)
+            .and_then(|thread| {
+                thread.acp_connecting = true;
+                thread.acp_auth_prompt = None;
+                thread.acp_session_id.clone()
+            });
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+        self.agent_event_rx = Some(event_rx);
+        self.agent_perm_tx = Some(perm_tx);
+
+        let mcp_servers: Vec<serde_json::Value> = self
+            .config
+            .agent
+            .mcp_servers
+            .iter()
+            .filter_map(|srv| {
+                if let Some(url) = &srv.url {
+                    Some(serde_json::json!({ "type": "http", "name": srv.name, "url": url }))
+                } else {
+                    srv.command.as_ref().map(|cmd| {
+                        serde_json::json!({
+                            "name": srv.name,
+                            "command": cmd,
+                            "args": srv.args,
+                            "env": []
+                        })
+                    })
+                }
+            })
+            .collect();
+        let additional_directories: Vec<PathBuf> = self
+            .config
+            .agent
+            .additional_directories
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let options = AcpSessionOptions {
+            resume_session_id,
+            system_prompt_append: Some(
+                "You are running inside Folio IDE. Respect the Folio workspace layout (src/, assets/, typst/, templates/, folio.toml) and verify Typst builds when editing .typ files."
+                    .to_owned(),
+            ),
+            additional_directories,
+            mcp_servers,
+            auto_review: self.config.agent.auto_review,
+        };
+        let handle =
+            AcpSessionHandle::spawn_with_options(cmd, &cwd, agent_name, options, event_tx, perm_rx);
+        self.agent_cancel = Some(Arc::clone(&handle.cancelled));
+        self.acp_sessions.insert(thread_id.to_owned(), handle);
+
+        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn restore_agent_checkpoint(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let Some(cp) = self.agent_panel.current_thread_mut().checkpoint.take() else {
+            return;
+        };
+        if restore_checkpoint(ws.root(), &cp).is_ok() {
+            let _ = ws.refresh_index();
+            let entries = ws
+                .entries()
+                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                .chain(
+                    ws.asset_paths()
+                        .map(|path| (DocumentId::from_path(path), path.clone())),
+                );
+            self.file_tree = FileTree::from_entries(entries);
+            self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
+        }
+        cx.notify();
+    }
+
+    fn render_migration_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .py_1p5()
+            .bg(cx.theme().secondary)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .child(Icon::new(LucideIcon::Sparkles).xsmall())
+                    .child(self.t(&LocalizedMessage::new(keys::AGENT_MIGRATION_BANNER))),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        Button::new("migration-banner-cta")
+                            .primary()
+                            .xsmall()
+                            .label(self.t(&LocalizedMessage::new(keys::AGENT_MIGRATION_CTA)))
+                            .on_click(cx.listener(Self::start_agent_migration)),
+                    )
+                    .child(
+                        Button::new("migration-banner-dismiss")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.migration_banner_visible = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn render_agent_dock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let model_badge: SharedString = if self.config.agent.model.trim().is_empty() {
+            self.config.agent.provider.clone().into()
+        } else {
+            self.config.agent.model.clone().into()
+        };
+        let labels = AgentPanelLabels {
+            title: self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)),
+            send: self.t(&LocalizedMessage::new(keys::AGENT_SEND)),
+            restore_checkpoint: self.t(&LocalizedMessage::new(keys::AGENT_RESTORE_CHECKPOINT)),
+            model_badge,
+        };
+        let workspace_files: Vec<PathBuf> = self
+            .workspace
+            .as_ref()
+            .map(|ws| {
+                ws.entries()
+                    .map(|e| e.relative_path().to_path_buf())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let pty_terminal = if let Some(active) = self.agent_panel.current_thread().cloned()
+            && matches!(
+                active.kind,
+                ThreadKind::Terminal | ThreadKind::ExternalAgent { .. }
+            ) {
+            self.ensure_pty_session_for_thread(
+                &active.id,
+                &active.title,
+                &active.kind,
+                active.workspace_root.clone(),
+                None,
+                cx,
+            );
+            self.render_pty_session_element(&active.id, window, cx)
+        } else {
+            None
+        };
+
+        let active_ws = self
+            .workspace
+            .as_ref()
+            .map(folio_workspace::Workspace::root);
+
+        let active_provider = AgentProviderKind::from_id(&self.config.agent.provider);
+        let active_model = if self.config.agent.model.trim().is_empty() {
+            active_provider.default_model().to_owned()
+        } else {
+            self.config.agent.model.clone()
+        };
+        let configured_providers = self.configured_agent_providers();
+        let callbacks = Self::build_agent_panel_callbacks(cx);
+
+        let mut panel_wrap = div().size_full().child(render_agent_panel(
+            &self.agent_panel,
+            &labels,
+            &self.agent_prompt_input,
+            &workspace_files,
+            active_ws,
+            active_provider,
+            &active_model,
+            &configured_providers,
+            pty_terminal,
+            callbacks,
+            cx,
+        ));
+        if let Some(ref family) = self.config.agent.ui_font_family {
+            panel_wrap = panel_wrap.font_family(family.clone());
+        }
+        if let Some(size_px) = self.config.agent.ui_font_size_px {
+            panel_wrap = panel_wrap.text_size(px(f32::from(size_px)));
+        }
+        panel_wrap
+    }
+
+    fn configured_agent_providers(&self) -> Vec<AgentProviderKind> {
+        let has_env = |kind: AgentProviderKind| -> bool {
+            kind.env_var_name()
+                .and_then(|v| std::env::var(v).ok())
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        let mut out = Vec::new();
+        if self
+            .config
+            .agent
+            .gemini_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::Gemini)
+        {
+            out.push(AgentProviderKind::Gemini);
+        }
+        if self
+            .config
+            .agent
+            .openai_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::OpenAi)
+        {
+            out.push(AgentProviderKind::OpenAi);
+        }
+        if self
+            .config
+            .agent
+            .anthropic_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::Anthropic)
+        {
+            out.push(AgentProviderKind::Anthropic);
+        }
+        if self
+            .config
+            .agent
+            .openrouter_api_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_env(AgentProviderKind::OpenRouter)
+        {
+            out.push(AgentProviderKind::OpenRouter);
+        }
+        if self.config.agent.provider == AgentProviderKind::Ollama.id()
+            || !self.agent_panel.discovered_models.is_empty()
+        {
+            out.push(AgentProviderKind::Ollama);
+        }
+        out
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn build_agent_panel_callbacks(cx: &mut Context<Self>) -> AgentPanelCallbacks {
+        let entity = cx.entity();
+        let ent_sel = entity.clone();
+        let ent_kind = entity.clone();
+        let ent_perm = entity.clone();
+        let ent_skill = entity.clone();
+        let ent_attach = entity.clone();
+        let ent_remove = entity.clone();
+        let ent_pick_model = entity.clone();
+        let ent_diff = entity.clone();
+        let ent_auth_acp = entity.clone();
+        let ent_acp_model = entity.clone();
+        let ent_acp_mode = entity.clone();
+        let ent_expand = entity.clone();
+        let ent_slash = entity.clone();
+        let ent_copy = entity.clone();
+        let ent_work_group = entity.clone();
+        let ent_acp_cfg = entity.clone();
+        let ent_hover_model = entity.clone();
+        let ent_hover_usage = entity.clone();
+        let ent_resume_acp = entity.clone();
+        let ent_preview_img = entity.clone();
+        let ent_voice_play = entity;
+
+        AgentPanelCallbacks {
+            close: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.open = false;
+                this.agent_panel.new_thread_menu_open = false;
+                this.agent_panel.settings_menu_open = false;
+                cx.notify();
+            })),
+            open_settings: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.new_thread_menu_open = false;
+                this.agent_panel.settings_menu_open = false;
+                this.settings_category = SettingsCategory::Agent;
+                this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
+                this.settings_open = true;
+                cx.notify();
+            })),
+            toggle_threads: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.threads_open = !this.agent_panel.threads_open;
+                this.agent_panel.new_thread_menu_open = false;
+                this.agent_panel.settings_menu_open = false;
+                cx.notify();
+            })),
+            toggle_new_menu: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.new_thread_menu_open = !this.agent_panel.new_thread_menu_open;
+                this.agent_panel.settings_menu_open = false;
+                cx.notify();
+            })),
+            start_thread_kind: Box::new(move |kind: ThreadKind, win, app| {
+                ent_kind.update(app, |this, cx| {
+                    this.start_new_agent_thread_kind(&kind, win, cx);
+                });
+            }),
+            select_persisted_thread: Box::new(move |id: String, win, app| {
+                ent_sel.update(app, |this, cx| {
+                    this.select_persisted_agent_thread(&id, win, cx);
+                });
+            }),
+            send_or_stop: Box::new(cx.listener(|this, _, window, cx| {
+                if this.agent_panel.running {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.cancel();
+                    } else if let Some(cancel) = &this.agent_cancel {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    this.send_agent_prompt(window, cx);
+                }
+            })),
+            restore_checkpoint: Box::new(cx.listener(Self::restore_agent_checkpoint)),
+            respond_permission: Box::new(move |allowed: bool, _, app| {
+                ent_perm.update(app, |this, cx| {
+                    if let Some(tx) = &this.agent_perm_tx {
+                        let _ = tx.send(allowed);
+                    }
+                    this.agent_panel.pending_permission = None;
+                    cx.notify();
+                });
+            }),
+            toggle_skill: Box::new(move |name: String, _, app| {
+                ent_skill.update(app, |this, cx| {
+                    if this.agent_panel.active_skill.as_deref() == Some(name.as_str()) {
+                        this.agent_panel.active_skill = None;
+                    } else {
+                        this.agent_panel.active_skill = Some(name);
+                    }
+                    cx.notify();
+                });
+            }),
+            attach_file: Box::new(move |path: PathBuf, window, app| {
+                ent_attach.update(app, |this, cx| {
+                    if !this.agent_panel.attached_files.contains(&path) {
+                        this.agent_panel.attached_files.push(path);
+                    }
+                    this.agent_panel.mention_query = None;
+                    let current = this.agent_prompt_input.read(cx).value().to_string();
+                    if let Some(at_pos) = current.rfind('@') {
+                        let trimmed = current[..at_pos].to_owned();
+                        this.agent_prompt_input.update(cx, |state, cx| {
+                            state.set_value(&trimmed, window, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            }),
+            remove_attached_file: Box::new(move |idx: usize, _, app| {
+                ent_remove.update(app, |this, cx| {
+                    if idx < this.agent_panel.attached_files.len() {
+                        this.agent_panel.attached_files.remove(idx);
+                        cx.notify();
+                    }
+                });
+            }),
+            toggle_mode: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.mode = match this.agent_panel.mode {
+                    AgentMode::Write => AgentMode::Ask,
+                    AgentMode::Ask => AgentMode::Write,
+                };
+                cx.notify();
+            })),
+            toggle_model_picker: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.model_picker_open = !this.agent_panel.model_picker_open;
+                this.agent_panel.mode_picker_open = false;
+                this.agent_panel.hovered_acp_model_id = None;
+                this.agent_panel.hovered_usage = false;
+                if this.agent_panel.model_picker_open {
+                    if let Some(ThreadKind::AcpAgent { id, .. }) =
+                        this.agent_panel.current_thread().map(|t| t.kind.clone())
+                    {
+                        this.refresh_acp_usage(&id, cx);
+                    } else if matches!(
+                        AgentProviderKind::from_id(&this.config.agent.provider),
+                        AgentProviderKind::Ollama
+                    ) {
+                        this.refresh_agent_discovered_models(cx);
+                    }
+                }
+                cx.notify();
+            })),
+            select_provider_model: Box::new(move |provider, model, _, app| {
+                ent_pick_model.update(app, |this, cx| {
+                    provider.id().clone_into(&mut this.config.agent.provider);
+                    this.config.agent.model = model;
+                    this.agent_panel.model_picker_open = false;
+                    this.agent_panel.discovered_models.clear();
+                    this.persist_config();
+                    cx.notify();
+                });
+            }),
+            toggle_diagnostics_ctx: Box::new(cx.listener(|this, _, window, cx| {
+                this.agent_panel.attach_diagnostics = !this.agent_panel.attach_diagnostics;
+                this.agent_panel.mention_query = None;
+                let current = this.agent_prompt_input.read(cx).value().to_string();
+                if let Some(at_pos) = current.rfind('@') {
+                    let trimmed = current[..at_pos].to_owned();
+                    this.agent_prompt_input.update(cx, |state, cx| {
+                        state.set_value(&trimmed, window, cx);
+                    });
+                }
+                cx.notify();
+            })),
+            toggle_selection_ctx: Box::new(cx.listener(|this, _, window, cx| {
+                this.agent_panel.attach_selection = !this.agent_panel.attach_selection;
+                this.agent_panel.mention_query = None;
+                let current = this.agent_prompt_input.read(cx).value().to_string();
+                if let Some(at_pos) = current.rfind('@') {
+                    let trimmed = current[..at_pos].to_owned();
+                    this.agent_prompt_input.update(cx, |state, cx| {
+                        state.set_value(&trimmed, window, cx);
+                    });
+                }
+                cx.notify();
+            })),
+            open_tool_diff: Box::new(move |rel, before, after, _, app| {
+                ent_diff.update(app, |this, cx| {
+                    this.open_agent_tool_diff(&rel, &before, &after, cx);
+                });
+            }),
+            compact_thread: Box::new(cx.listener(|this, _, _, cx| {
+                this.compact_active_agent_thread(cx);
+            })),
+            authenticate_acp: Box::new(move |method_id: String, _, app| {
+                ent_auth_acp.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        let thread = this.agent_panel.current_thread_mut();
+                        thread.acp_connecting = true;
+                        thread.acp_auth_prompt = None;
+                        session.authenticate(method_id);
+                        cx.notify();
+                    }
+                });
+            }),
+            login_acp_terminal: Box::new(cx.listener(|this, _, win, cx| {
+                this.start_new_agent_thread_kind(&ThreadKind::Terminal, win, cx);
+            })),
+            select_acp_model: Box::new(move |model_id: String, _, app| {
+                ent_acp_model.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.set_model(model_id.clone());
+                    }
+                    this.agent_panel.current_thread_mut().acp_current_model = Some(model_id);
+                    this.agent_panel.model_picker_open = false;
+                    cx.notify();
+                });
+            }),
+            toggle_mode_picker: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.mode_picker_open = !this.agent_panel.mode_picker_open;
+                if this.agent_panel.mode_picker_open {
+                    this.agent_panel.model_picker_open = false;
+                    this.agent_panel.mention_query = None;
+                    this.agent_panel.slash_query = None;
+                }
+                cx.notify();
+            })),
+            select_acp_mode: Box::new(move |mode_id: String, _, app| {
+                ent_acp_mode.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.set_mode(mode_id.clone());
+                    }
+                    this.agent_panel.current_thread_mut().acp_current_mode = Some(mode_id);
+                    this.agent_panel.mode_picker_open = false;
+                    cx.notify();
+                });
+            }),
+            toggle_entry_expand: Box::new(move |idx: usize, _, app| {
+                ent_expand.update(app, |this, cx| {
+                    if let Some(entry) = this.agent_panel.current_thread_mut().entries.get_mut(idx)
+                    {
+                        match entry {
+                            AgentChatEntry::Thought { collapsed, .. } => *collapsed = !*collapsed,
+                            AgentChatEntry::ToolCall { expanded, .. } => *expanded = !*expanded,
+                            _ => {}
+                        }
+                        cx.notify();
+                    }
+                });
+            }),
+            toggle_git_ctx: Box::new(cx.listener(|this, _, window, cx| {
+                this.agent_panel.attach_git = !this.agent_panel.attach_git;
+                this.agent_panel.mention_query = None;
+                let current = this.agent_prompt_input.read(cx).value().to_string();
+                if let Some(at_pos) = current.rfind('@') {
+                    let trimmed = current[..at_pos].to_owned();
+                    this.agent_prompt_input.update(cx, |state, cx| {
+                        state.set_value(&trimmed, window, cx);
+                    });
+                }
+                cx.notify();
+            })),
+            run_slash_command: Box::new(move |cmd_name: String, window, app| {
+                ent_slash.update(app, |this, cx| {
+                    this.agent_panel.slash_query = None;
+                    if this.try_handle_local_slash_command(&cmd_name, window, cx) {
+                        this.agent_prompt_input.update(cx, |state, cx| {
+                            state.set_value("", window, cx);
+                        });
+                    } else {
+                        this.agent_prompt_input.update(cx, |state, cx| {
+                            state.set_value(format!("/{cmd_name} "), window, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            }),
+            copy_text: Box::new(move |text: String, _, app| {
+                ent_copy.update(app, |_, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                });
+            }),
+            toggle_work_group: Box::new(move |group_start: usize, _, app| {
+                ent_work_group.update(app, |this, cx| {
+                    let set = &mut this.agent_panel.current_thread_mut().expanded_work_groups;
+                    if !set.remove(&group_start) {
+                        set.insert(group_start);
+                    }
+                    cx.notify();
+                });
+            }),
+            toggle_attach_menu: Box::new(cx.listener(|this, _, _, cx| {
+                if this.agent_panel.mention_query.is_some() {
+                    this.agent_panel.mention_query = None;
+                } else {
+                    this.agent_panel.mention_query = Some(String::new());
+                    this.agent_panel.mention_selected_idx = 0;
+                }
+                this.agent_panel.slash_query = None;
+                this.agent_panel.model_picker_open = false;
+                this.agent_panel.mode_picker_open = false;
+                cx.notify();
+            })),
+            set_acp_config_option: Box::new(move |config_id: String, value: String, _, app| {
+                ent_acp_cfg.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.set_config_option(config_id.clone(), value.clone());
+                    }
+                    let thread = this.agent_panel.current_thread_mut();
+                    if let Some(opt) = thread
+                        .acp_config_options
+                        .iter_mut()
+                        .find(|o| o.id == config_id)
+                    {
+                        opt.current_value = value;
+                    }
+                    if config_id == "model" || config_id == "thought_level" {
+                        this.agent_panel.model_picker_open = false;
+                        this.agent_panel.hovered_acp_model_id = None;
+                        this.agent_panel.hovered_usage = false;
+                    } else if config_id == "mode" {
+                        this.agent_panel.mode_picker_open = false;
+                    }
+                    cx.notify();
+                });
+            }),
+            hover_acp_model: Box::new(move |model_id: Option<String>, _, app| {
+                ent_hover_model.update(app, |this, cx| {
+                    if this.agent_panel.hovered_acp_model_id != model_id
+                        || (model_id.is_some() && this.agent_panel.hovered_usage)
+                    {
+                        this.agent_panel.hovered_acp_model_id = model_id;
+                        if this.agent_panel.hovered_acp_model_id.is_some() {
+                            this.agent_panel.hovered_usage = false;
+                        }
+                        cx.notify();
+                    }
+                });
+            }),
+            hover_usage: Box::new(move |hovered: bool, _, app| {
+                ent_hover_usage.update(app, |this, cx| {
+                    if this.agent_panel.hovered_usage != hovered
+                        || (hovered && this.agent_panel.hovered_acp_model_id.is_some())
+                    {
+                        this.agent_panel.hovered_usage = hovered;
+                        if hovered {
+                            this.agent_panel.hovered_acp_model_id = None;
+                        }
+                        cx.notify();
+                    }
+                });
+            }),
+            toggle_settings_menu: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.settings_menu_open = !this.agent_panel.settings_menu_open;
+                this.agent_panel.new_thread_menu_open = false;
+                cx.notify();
+            })),
+            logout_acp: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.settings_menu_open = false;
+                this.agent_panel.model_picker_open = false;
+                let tid = this
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_default();
+                if let Some(session) = this.acp_sessions.get(&tid) {
+                    let thread = this.agent_panel.current_thread_mut();
+                    thread.acp_connecting = true;
+                    thread.acp_session_id = None;
+                    thread.acp_models.clear();
+                    thread.acp_current_model = None;
+                    thread.acp_config_options.clear();
+                    thread.acp_tier = None;
+                    session.logout();
+                    cx.notify();
+                }
+            })),
+            fork_acp_session: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.settings_menu_open = false;
+                let tid = this
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_default();
+                if let Some(session) = this.acp_sessions.get(&tid) {
+                    session.fork();
+                    cx.notify();
+                }
+            })),
+            open_external_url: Box::new(|url: String, _, app| {
+                app.open_url(&url);
+            }),
+            toggle_plan_expand: Box::new(cx.listener(|this, _, _, cx| {
+                let thread = this.agent_panel.current_thread_mut();
+                thread.plan_expanded = !thread.plan_expanded;
+                cx.notify();
+            })),
+            resume_acp_session: Box::new(move |summary, _, app| {
+                ent_resume_acp.update(app, |this, cx| {
+                    let active_kind = this.agent_panel.current_thread().map_or_else(
+                        || ThreadKind::AcpAgent {
+                            id: "antigravity-acp".to_owned(),
+                            name: "Google Antigravity".to_owned(),
+                        },
+                        |t| t.kind.clone(),
+                    );
+                    let ws_root = summary
+                        .cwd
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .or_else(|| this.workspace.as_ref().map(|w| w.root().to_path_buf()))
+                        .unwrap_or_default();
+                    let title = summary
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&summary.session_id)
+                        .to_owned();
+                    let mut thread =
+                        AgentThread::with_kind(ws_root.clone(), title, active_kind.clone());
+                    thread.acp_session_id = Some(summary.session_id);
+                    let thread_id = thread.id.clone();
+                    this.agent_panel.threads.push(thread);
+                    this.agent_panel.active_thread =
+                        this.agent_panel.threads.len().saturating_sub(1);
+                    this.agent_panel.threads_open = false;
+                    if let ThreadKind::AcpAgent { id, name } = active_kind {
+                        this.ensure_acp_session_for_thread(&thread_id, &id, &name, ws_root, cx);
+                    }
+                    this.persist_active_agent_thread();
+                    cx.notify();
+                });
+            }),
+            toggle_voice_recording: Box::new(cx.listener(|this, _, _, cx| {
+                this.toggle_agent_voice_recording(cx);
+            })),
+            discard_voice_recording: Box::new(cx.listener(|this, _, _, cx| {
+                this.discard_agent_voice_recording(cx);
+            })),
+            composer_key_down: Box::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if this.try_paste_clipboard_attachments(&ev.keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            })),
+            preview_attached_image: Box::new(move |path: PathBuf, _, app| {
+                ent_preview_img.update(app, |this, cx| {
+                    this.preview_image_path = Some(path);
+                    cx.notify();
+                });
+            }),
+            toggle_voice_playback: Box::new(move |path: PathBuf, _, app| {
+                ent_voice_play.update(app, |this, cx| {
+                    this.toggle_agent_voice_playback(path, cx);
+                });
+            }),
+            cycle_voice_device: Box::new(cx.listener(|this, _, _, cx| {
+                this.cycle_agent_voice_device(cx);
+            })),
+        }
+    }
+
+    fn render_threads_dock(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active_ws = self.workspace.as_ref().map(Workspace::root);
+        let entity = cx.entity();
+        let ent_sel = entity.clone();
+        let ent_new_in_ws = entity.clone();
+        let ent_resume_acp = entity;
+        render_threads_sidebar_panel(
+            &self.agent_panel,
+            active_ws,
+            Box::new(move |id: String, win, app| {
+                ent_sel.update(app, |this, cx| {
+                    this.agent_panel.open = true;
+                    this.select_persisted_agent_thread(&id, win, cx);
+                });
+            }),
+            Box::new(move |ws_path: PathBuf, _, app| {
+                ent_new_in_ws.update(app, |this, cx| {
+                    let thread =
+                        AgentThread::with_kind(ws_path, "New thread", ThreadKind::FolioAgent);
+                    this.agent_panel.threads.push(thread);
+                    this.agent_panel.active_thread = this.agent_panel.threads.len() - 1;
+                    this.agent_panel.open = true;
+                    this.agent_panel.new_thread_menu_open = false;
+                    this.persist_active_agent_thread();
+                    cx.notify();
+                });
+            }),
+            Box::new(move |summary, _, app| {
+                ent_resume_acp.update(app, |this, cx| {
+                    let active_kind = this.agent_panel.current_thread().map_or_else(
+                        || ThreadKind::AcpAgent {
+                            id: "antigravity-acp".to_owned(),
+                            name: "Google Antigravity".to_owned(),
+                        },
+                        |t| t.kind.clone(),
+                    );
+                    let ws_root = summary
+                        .cwd
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .or_else(|| this.workspace.as_ref().map(|w| w.root().to_path_buf()))
+                        .unwrap_or_default();
+                    let title = summary
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&summary.session_id)
+                        .to_owned();
+                    let mut thread =
+                        AgentThread::with_kind(ws_root.clone(), title, active_kind.clone());
+                    thread.acp_session_id = Some(summary.session_id);
+                    let thread_id = thread.id.clone();
+                    this.agent_panel.threads.push(thread);
+                    this.agent_panel.active_thread =
+                        this.agent_panel.threads.len().saturating_sub(1);
+                    this.agent_panel.open = true;
+                    if let ThreadKind::AcpAgent { id, name } = active_kind {
+                        this.ensure_acp_session_for_thread(&thread_id, &id, &name, ws_root, cx);
+                    }
+                    this.persist_active_agent_thread();
+                    cx.notify();
+                });
+            }),
+            Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.open = true;
+                this.agent_panel.new_thread_menu_open = true;
+                this.agent_panel.settings_menu_open = false;
+                cx.notify();
+            })),
+            cx,
+        )
+    }
+
+    fn try_handle_local_slash_command(
+        &mut self,
+        cmd_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match cmd_name.trim().to_ascii_lowercase().as_str() {
+            "compact" => {
+                self.compact_active_agent_thread(cx);
+                true
+            }
+            "clear" => {
+                self.agent_panel.current_thread_mut().entries.clear();
+                cx.notify();
+                true
+            }
+            "new" => {
+                let kind = self
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.kind.clone())
+                    .unwrap_or_default();
+                self.start_new_agent_thread_kind(&kind, window, cx);
+                true
+            }
+            "write" => {
+                self.agent_panel.mode = AgentMode::Write;
+                cx.notify();
+                true
+            }
+            "ask" => {
+                self.agent_panel.mode = AgentMode::Ask;
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn build_agent_extra_context(&self, cx: &Context<Self>) -> Option<String> {
+        let mut sections = Vec::new();
+        if self.agent_panel.attach_diagnostics {
+            if self.diagnostics.is_empty() {
+                sections.push("### Attached @diagnostics\nNo compiler diagnostics.".to_owned());
+            } else {
+                use std::fmt::Write as _;
+                let mut text = String::from("### Attached @diagnostics\n");
+                for d in self.diagnostics.iter().take(20) {
+                    let msg = self.t(d.message());
+                    let _ = writeln!(text, "- {:?} ({:?}): {}", d.source(), d.severity(), msg);
+                }
+                sections.push(text);
+            }
+        }
+        if self.agent_panel.attach_selection
+            && let Some(editor) = self.focused_editor()
+        {
+            let content = editor.read(cx).value().to_string();
+            let excerpt: String = content.chars().take(2500).collect();
+            let label = self
+                .active_doc()
+                .map_or_else(|| "active editor".to_owned(), |d| d.as_str().to_owned());
+            sections.push(format!(
+                "### Attached @selection ({label})\n```\n{excerpt}\n```"
+            ));
+        }
+        if self.agent_panel.attach_git
+            && let Some(ws) = &self.workspace
+            && let Ok(out) = std::process::Command::new("git")
+                .arg("diff")
+                .current_dir(ws.root())
+                .output()
+        {
+            let diff_text = String::from_utf8_lossy(&out.stdout);
+            let excerpt: String = diff_text.chars().take(3500).collect();
+            if !excerpt.trim().is_empty() {
+                sections.push(format!("### Attached @git diff\n```diff\n{excerpt}\n```"));
+            }
+        }
+        if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
+        }
+    }
+
+    fn open_agent_tool_diff(
+        &mut self,
+        rel: &Path,
+        before: &str,
+        after: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let patch = build_simple_unified_diff(rel, before, after);
+        let files = DiffFile::parse(&patch).unwrap_or_default();
+        self.diff_state.update(cx, |state, cx| {
+            state.set_files(files, cx);
+        });
+        self.selected_commit = None;
+        self.settings_open = false;
+        self.active_diff = Some(ActiveDiff {
+            path: rel.to_path_buf(),
+            staged: false,
+            label: format!("Agent edit: {}", rel.display()).into(),
+        });
+        cx.notify();
+    }
+
+    fn compact_active_agent_thread(&mut self, cx: &mut Context<Self>) {
+        use std::fmt::Write as _;
+        let thread = self.agent_panel.current_thread_mut();
+        if thread.entries.len() <= 2 {
+            return;
+        }
+        let mut summary = String::from("Compacted thread summary:\n");
+        for entry in &thread.entries {
+            match entry {
+                AgentChatEntry::User { text, .. } => {
+                    let short: String = text.chars().take(120).collect();
+                    let _ = writeln!(summary, "- User: {short}");
+                }
+                AgentChatEntry::Assistant(text) => {
+                    let short: String = text.chars().take(160).collect();
+                    let _ = writeln!(summary, "- Assistant: {short}");
+                }
+                AgentChatEntry::ToolCall {
+                    name, summary: s, ..
+                } => {
+                    let _ = writeln!(summary, "- Tool {name}: {s}");
+                }
+                AgentChatEntry::Thought { .. } | AgentChatEntry::Error(_) => {}
+            }
+        }
+        thread.entries = vec![AgentChatEntry::Assistant(summary)];
+        thread.input_tokens = 0;
+        thread.output_tokens = 0;
+        cx.notify();
+    }
+
+    fn refresh_agent_discovered_models(&mut self, cx: &mut Context<Self>) {
+        let cfg = self.resolve_agent_provider_config();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(discover_provider_models(&cfg));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(res) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    match res {
+                        Ok(models) => {
+                            let count = models.len();
+                            shell.agent_panel.discovered_models = models;
+                            shell.agent_connection_status =
+                                Some(format!("Connected ({count} models)"));
+                        }
+                        Err(err) => {
+                            shell.agent_connection_status = Some(format!("Error: {err}"));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_acp_usage(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        if agent_id != "antigravity-acp" {
+            return;
+        }
+        let Some(agent) = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(cmd) = resolve_installed_acp_command(&agent) else {
+            return;
+        };
+        self.agent_panel.acp_quota_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_antigravity_usage(&cmd.program));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(snapshot) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.agent_panel.acp_quota_loading = false;
+                    if let Some(snap) = snapshot {
+                        shell.agent_panel.acp_quota = Some(snap);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_acp_registry(cx: &mut Context<Self>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = fetch_acp_registry().map(|manifest| {
+                cache_acp_registry_icons(&manifest.agents);
+                let installed: BTreeSet<String> = manifest
+                    .agents
+                    .iter()
+                    .filter(|a| resolve_installed_acp_command(a).is_some())
+                    .map(|a| a.id.clone())
+                    .collect();
+                (manifest.agents, installed)
+            });
+            let _ = tx.send(res);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(res) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    match res {
+                        Ok((agents, installed)) => {
+                            shell.agent_panel.acp_registry = agents;
+                            shell.agent_panel.installed_acp_ids = installed;
+                            shell.acp_registry_status = None;
+                        }
+                        Err(err) => {
+                            shell.acp_registry_status = Some(err.to_string());
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn install_acp_registry_agent(&mut self, agent: AcpRegistryAgent, cx: &mut Context<Self>) {
+        self.acp_registry_status = Some(format!("Installing {}…", agent.name));
+        let agent_id = agent.id.clone();
+        let agent_name = agent.name.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(install_acp_agent(&agent));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(res) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    match res {
+                        Ok(_) => {
+                            shell.agent_panel.installed_acp_ids.insert(agent_id);
+                            shell.acp_registry_status = Some(format!("Installed {agent_name}"));
+                        }
+                        Err(err) => {
+                            shell.acp_registry_status = Some(format!("Install error: {err}"));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn remove_acp_registry_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        let _ = remove_acp_agent(id);
+        self.agent_panel.installed_acp_ids.remove(id);
+        self.acp_registry_status = Some(format!("Removed {id}"));
+        cx.notify();
+    }
+
+    fn render_agent_settings_tabbed(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_providers = self.agent_settings_tab == AgentSettingsTab::Providers;
+        let is_acp = self.agent_settings_tab == AgentSettingsTab::AcpRegistry;
+
+        let tab_bar = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                if is_providers {
+                    Button::new("agent-tab-providers").primary()
+                } else {
+                    Button::new("agent-tab-providers").ghost()
+                }
+                .xsmall()
+                .label("LLM Providers")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.agent_settings_tab = AgentSettingsTab::Providers;
+                    cx.notify();
+                })),
+            )
+            .child(
+                if is_acp {
+                    Button::new("agent-tab-acp").primary()
+                } else {
+                    Button::new("agent-tab-acp").ghost()
+                }
+                .xsmall()
+                .label(format!(
+                    "ACP Registry ({})",
+                    self.agent_panel.acp_registry.len()
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
+                    cx.notify();
+                })),
+            );
+
+        let content = if is_providers {
+            self.render_llm_providers_settings(cx).into_any_element()
+        } else {
+            self.render_acp_registry_settings(cx).into_any_element()
+        };
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_4()
+            .child(tab_bar)
+            .child(content)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_llm_providers_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_provider = AgentProviderKind::from_id(&self.config.agent.provider);
+        let active_model = if self.config.agent.model.trim().is_empty() {
+            active_provider.default_model().to_owned()
+        } else {
+            self.config.agent.model.clone()
+        };
+
+        let mut provider_pills = div().w_full().h_flex().flex_wrap().gap_1p5();
+        for (idx, provider) in AgentProviderKind::ALL.iter().enumerate() {
+            let selected = *provider == active_provider;
+            let prov = *provider;
+            provider_pills = provider_pills.child(
+                if selected {
+                    Button::new(ElementId::Name(format!("agent-prov-pill-{idx}").into())).primary()
+                } else {
+                    Button::new(ElementId::Name(format!("agent-prov-pill-{idx}").into())).outline()
+                }
+                .small()
+                .label(provider.display_name())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    prov.id().clone_into(&mut this.config.agent.provider);
+                    prov.default_model()
+                        .clone_into(&mut this.config.agent.model);
+                    this.agent_connection_status = None;
+                    this.persist_config();
+                    cx.notify();
+                })),
+            );
+        }
+
+        let key_configured = match active_provider {
+            AgentProviderKind::Gemini => self
+                .config
+                .agent
+                .gemini_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::OpenAi => self
+                .config
+                .agent
+                .openai_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::Anthropic => self
+                .config
+                .agent
+                .anthropic_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::OpenRouter => self
+                .config
+                .agent
+                .openrouter_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::Ollama => true,
+        };
+        let env_configured = active_provider
+            .env_var_name()
+            .and_then(|v| std::env::var(v).ok())
+            .is_some_and(|s| !s.trim().is_empty());
+
+        let (status_badge, status_color) = if active_provider == AgentProviderKind::Ollama {
+            ("Local (no key needed)", cx.theme().success)
+        } else if key_configured {
+            ("Key saved", cx.theme().success)
+        } else if env_configured {
+            ("Using env var", cx.theme().primary)
+        } else {
+            ("Missing API key", cx.theme().warning)
+        };
+
+        let key_row = match active_provider {
+            AgentProviderKind::Gemini => Some(render_action_row(
+                "Gemini API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_gemini_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::OpenAi => Some(render_action_row(
+                "OpenAI API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_openai_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::Anthropic => Some(render_action_row(
+                "Anthropic API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_anthropic_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::OpenRouter => Some(render_action_row(
+                "OpenRouter API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_openrouter_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::Ollama => None,
+        };
+
+        let card = div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .p_4()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(active_provider.display_name()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().background)
+                                    .text_color(status_color)
+                                    .child(status_badge),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .children(self.agent_connection_status.as_ref().map(|status| {
+                                div()
+                                    .text_xs()
+                                    .text_color(if status.starts_with("Error") {
+                                        cx.theme().danger
+                                    } else {
+                                        cx.theme().success
+                                    })
+                                    .child(status.clone())
+                            }))
+                            .child(
+                                Button::new("settings-agent-test-conn")
+                                    .outline()
+                                    .small()
+                                    .label("Test & Discover")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.agent_connection_status = Some("Checking…".to_owned());
+                                        this.refresh_agent_discovered_models(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(render_action_row(
+                "Default Model".into(),
+                Button::new("settings-agent-model")
+                    .outline()
+                    .small()
+                    .label(active_model)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let kind = AgentProviderKind::from_id(&this.config.agent.provider);
+                        let presets = kind.preset_models();
+                        let cur = this.config.agent.model.as_str();
+                        let next_idx = presets
+                            .iter()
+                            .position(|m| *m == cur)
+                            .map_or(0, |i| (i + 1) % presets.len());
+                        presets[next_idx].clone_into(&mut this.config.agent.model);
+                        this.persist_config();
+                        cx.notify();
+                    })),
+                cx,
+            ))
+            .children(key_row)
+            .children((active_provider == AgentProviderKind::Ollama).then(|| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Expects local Ollama server at http://localhost:11434. Click Test & Discover to load installed models.")
+            }));
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .child(provider_pills)
+            .child(card)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_acp_registry_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let total_count = self.agent_panel.acp_registry.len();
+        let installed_count = self.agent_panel.installed_acp_ids.len();
+        let needle = self.acp_registry_filter.trim().to_ascii_lowercase();
+        let filtered: Vec<&AcpRegistryAgent> = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .filter(|a| {
+                let installed = self.agent_panel.installed_acp_ids.contains(&a.id);
+                let matches_tab = match self.acp_registry_only_installed {
+                    None => true,
+                    Some(want) => installed == want,
+                };
+                let matches_query = needle.is_empty()
+                    || a.name.to_ascii_lowercase().contains(&needle)
+                    || a.id.to_ascii_lowercase().contains(&needle)
+                    || a.description.to_ascii_lowercase().contains(&needle);
+                matches_tab && matches_query
+            })
+            .take(50)
+            .collect();
+
+        let mut list = div()
+            .id("acp-registry-list")
+            .w_full()
+            .max_h(px(420.0))
+            .overflow_y_scrollbar()
+            .v_flex()
+            .gap_2();
+
+        if filtered.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .p_6()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No matching ACP agents found. Click Refresh to sync the official registry."),
+            );
+        } else {
+            for (idx, agent) in filtered.into_iter().enumerate() {
+                let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
+                let agent_owned = agent.clone();
+                let id_remove = agent.id.clone();
+                let kind_open = ThreadKind::AcpAgent {
+                    id: agent.id.clone(),
+                    name: agent.name.clone(),
+                };
+
+                list = list.child(
+                    div()
+                        .id(ElementId::Name(format!("acp-reg-row-{idx}").into()))
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3p5()
+                        .py_2p5()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(crate::icons::acp_agent_icon_element(
+                                            &agent.id, 16.0, cx,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().foreground)
+                                                .child(agent.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("v{}", agent.version)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("ID: {}", agent.id)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(agent.description.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .children(installed.then(|| {
+                                    Button::new(ElementId::Name(format!("acp-open-{idx}").into()))
+                                        .primary()
+                                        .small()
+                                        .label("Open")
+                                        .on_click(cx.listener(move |this, _, win, cx| {
+                                            this.settings_open = false;
+                                            this.agent_panel.open = true;
+                                            this.start_new_agent_thread_kind(&kind_open, win, cx);
+                                        }))
+                                }))
+                                .child(if installed {
+                                    Button::new(ElementId::Name(format!("acp-remove-{idx}").into()))
+                                        .outline()
+                                        .small()
+                                        .label("Remove")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_acp_registry_agent(&id_remove, cx);
+                                        }))
+                                } else {
+                                    Button::new(ElementId::Name(
+                                        format!("acp-install-{idx}").into(),
+                                    ))
+                                    .primary()
+                                    .small()
+                                    .label("Install")
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.install_acp_registry_agent(
+                                                agent_owned.clone(),
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                }),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{total_count} official ACP agents · {installed_count} installed"
+                            )),
+                    )
+                    .child(
+                        Button::new("acp-registry-refresh")
+                            .outline()
+                            .small()
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.acp_registry_status = Some("Syncing registry…".to_owned());
+                                Self::refresh_acp_registry(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(self.acp_registry_status.as_ref().map(|status| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().primary)
+                    .child(status.clone())
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.acp_registry_filter_input).small()),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                if self.acp_registry_only_installed.is_none() {
+                                    Button::new("acp-filter-all").primary()
+                                } else {
+                                    Button::new("acp-filter-all").outline()
+                                }
+                                .small()
+                                .label("All")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.acp_registry_only_installed = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                if self.acp_registry_only_installed == Some(true) {
+                                    Button::new("acp-filter-installed").primary()
+                                } else {
+                                    Button::new("acp-filter-installed").outline()
+                                }
+                                .small()
+                                .label("Installed")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.acp_registry_only_installed = Some(true);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                if self.acp_registry_only_installed == Some(false) {
+                                    Button::new("acp-filter-available").primary()
+                                } else {
+                                    Button::new("acp-filter-available").outline()
+                                }
+                                .small()
+                                .label("Not Installed")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.acp_registry_only_installed = Some(false);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .child(self.render_acp_options_card(cx))
+            .child(list)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_acp_options_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut mcp_rows = div().w_full().v_flex().gap_1();
+        for (idx, srv) in self.config.agent.mcp_servers.iter().enumerate() {
+            let target = srv.url.as_deref().or(srv.command.as_deref()).unwrap_or("");
+            mcp_rows = mcp_rows.child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(srv.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(target.to_owned()),
+                            ),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("acp-mcp-del-{idx}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if idx < this.config.agent.mcp_servers.len() {
+                                    this.config.agent.mcp_servers.remove(idx);
+                                    this.persist_config();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+
+        let mut dir_rows = div().w_full().v_flex().gap_1();
+        for (idx, dir) in self.config.agent.additional_directories.iter().enumerate() {
+            dir_rows = dir_rows.child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(dir.clone()),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("acp-dir-del-{idx}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if idx < this.config.agent.additional_directories.len() {
+                                    this.config.agent.additional_directories.remove(idx);
+                                    this.persist_config();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_2p5()
+            .p_3()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .v_flex()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child("Agent Dock Position"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Explorer, Terminal, Diagnostics & Git dock on the opposite side"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("agent-dock-side-left")
+                                    .xsmall()
+                                    .outline()
+                                    .selected(self.config.agent.dock_side == DockSide::Left)
+                                    .label("Left")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.agent.dock_side = DockSide::Left;
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("agent-dock-side-right")
+                                    .xsmall()
+                                    .outline()
+                                    .selected(self.config.agent.dock_side == DockSide::Right)
+                                    .label("Right")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.agent.dock_side = DockSide::Right;
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(render_toggle_row(
+                "acp-auto-review-toggle",
+                "Antigravity Auto-Review".into(),
+                self.config.agent.auto_review,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.agent.auto_review = *checked;
+                    this.persist_config();
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child("Additional Directories"),
+                            )
+                            .child(
+                                Button::new("acp-add-extra-dir")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .label("Add Folder")
+                                    .on_click(cx.listener(|_this, _, _, cx| {
+                                        Self::pick_acp_additional_directory(cx);
+                                    })),
+                            ),
+                    )
+                    .child(dir_rows),
+            )
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("MCP Servers"),
+                    )
+                    .child(mcp_rows)
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(140.0))
+                                    .child(Input::new(&self.acp_mcp_name_input)),
+                            )
+                            .child(div().flex_1().child(Input::new(&self.acp_mcp_target_input)))
+                            .child(
+                                Button::new("acp-add-mcp-btn")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label("Add")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let name = this
+                                            .acp_mcp_name_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        let target = this
+                                            .acp_mcp_target_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        if name.is_empty() || target.is_empty() {
+                                            return;
+                                        }
+                                        let entry = if target.starts_with("http://")
+                                            || target.starts_with("https://")
+                                        {
+                                            McpServerConfig {
+                                                name,
+                                                url: Some(target),
+                                                command: None,
+                                                args: Vec::new(),
+                                            }
+                                        } else {
+                                            let mut parts = target.split_whitespace();
+                                            let cmd = parts.next().unwrap_or("").to_owned();
+                                            let args = parts.map(str::to_owned).collect();
+                                            McpServerConfig {
+                                                name,
+                                                url: None,
+                                                command: Some(cmd),
+                                                args,
+                                            }
+                                        };
+                                        this.config.agent.mcp_servers.push(entry);
+                                        this.acp_mcp_name_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.acp_mcp_target_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child({
+                let mut cli_rows = div().w_full().v_flex().gap_1();
+                for (idx, ext) in self.config.agent.external_agents.iter().enumerate() {
+                    cli_rows = cli_rows.child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().background)
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().foreground)
+                                            .child(ext.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(ext.command.clone()),
+                                    ),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(format!("cli-agent-del-{idx}").into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if idx < this.config.agent.external_agents.len() {
+                                            this.config.agent.external_agents.remove(idx);
+                                            this.agent_panel.external_agents =
+                                                detect_external_agents(
+                                                    &this.config.agent.external_agents,
+                                                );
+                                            this.persist_config();
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    );
+                }
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("Custom CLI Agents"),
+                    )
+                    .child(cli_rows)
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(140.0))
+                                    .child(Input::new(&self.custom_cli_name_input)),
+                            )
+                            .child(div().flex_1().child(Input::new(&self.custom_cli_cmd_input)))
+                            .child(
+                                Button::new("acp-add-cli-btn")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label("Add")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let name = this
+                                            .custom_cli_name_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        let command = this
+                                            .custom_cli_cmd_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        if name.is_empty() || command.is_empty() {
+                                            return;
+                                        }
+                                        this.config.agent.external_agents.push(
+                                            ExternalAgentConfig {
+                                                name,
+                                                command,
+                                                args: Vec::new(),
+                                            },
+                                        );
+                                        this.agent_panel.external_agents = detect_external_agents(
+                                            &this.config.agent.external_agents,
+                                        );
+                                        this.custom_cli_name_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.custom_cli_cmd_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+            })
+    }
+
+    fn pick_acp_additional_directory(cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    let s = dir.to_string_lossy().into_owned();
+                    if !shell.config.agent.additional_directories.contains(&s) {
+                        shell.config.agent.additional_directories.push(s);
+                        shell.persist_config();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_agent_voice_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(recorder) = self.voice_recorder.take() {
+            let wav_path = recorder.stop_and_save();
+            self.agent_panel.voice_recording = false;
+            self.agent_panel.voice_started_epoch = None;
+            self.agent_panel.voice_levels = [0.15; 7];
+            if wav_path.is_file() && !self.agent_panel.attached_files.contains(&wav_path) {
+                self.agent_panel.attached_files.push(wav_path);
+            }
+            cx.notify();
+            return;
+        }
+
+        let devices = crate::audio::list_input_devices();
+        if self.agent_panel.selected_voice_device.is_none()
+            && let Some(usb_mic) = devices.iter().find(|d| {
+                let l = d.to_ascii_lowercase();
+                l.contains("fifine")
+                    || l.contains("omkara")
+                    || l.contains("yeti")
+                    || l.contains("rode")
+            })
+        {
+            self.agent_panel.selected_voice_device = Some(usb_mic.clone());
+        }
+        self.agent_panel.voice_input_devices = devices;
+
+        let wav_path = std::env::temp_dir().join(format!("folio-voice-{}.wav", now_epoch_secs()));
+        match crate::audio::VoiceRecorderHandle::start(
+            wav_path,
+            self.agent_panel.selected_voice_device.as_deref(),
+        ) {
+            Ok(recorder) => {
+                self.voice_recorder = Some(recorder);
+                self.agent_panel.voice_recording = true;
+                self.agent_panel.voice_started_epoch = Some(now_epoch_secs());
+                self.agent_panel.voice_levels = [0.12; 7];
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(33))
+                            .await;
+                        let keep_going = this
+                            .update(cx, |shell, cx| {
+                                let Some(ref rec) = shell.voice_recorder else {
+                                    return false;
+                                };
+                                if !shell.agent_panel.voice_recording {
+                                    return false;
+                                }
+                                let rms = (rec.rms_level() * 5.5).clamp(0.06, 1.0);
+                                let prev = shell.agent_panel.voice_levels;
+                                for i in 0..6 {
+                                    shell.agent_panel.voice_levels[i] =
+                                        prev[i] * 0.45 + prev[i + 1] * 0.55;
+                                }
+                                shell.agent_panel.voice_levels[6] = prev[6] * 0.35 + rms * 0.65;
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(err) => {
+                self.agent_panel
+                    .current_thread_mut()
+                    .entries
+                    .push(AgentChatEntry::Error(format!(
+                        "Voice recording unavailable: {err}"
+                    )));
+            }
+        }
+        cx.notify();
+    }
+
+    fn cycle_agent_voice_device(&mut self, cx: &mut Context<Self>) {
+        let devices = crate::audio::list_input_devices();
+        if devices.is_empty() {
+            return;
+        }
+        let next = match self.agent_panel.selected_voice_device.as_deref() {
+            Some(cur) => {
+                let idx = devices.iter().position(|d| d == cur).unwrap_or(0);
+                devices[(idx + 1) % devices.len()].clone()
+            }
+            None => devices[0].clone(),
+        };
+        self.agent_panel.selected_voice_device = Some(next);
+        self.agent_panel.voice_input_devices = devices;
+        if let Some(old) = self.voice_recorder.take() {
+            old.discard();
+            self.agent_panel.voice_recording = false;
+            self.toggle_agent_voice_recording(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn discard_agent_voice_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(recorder) = self.voice_recorder.take() {
+            recorder.discard();
+        }
+        self.agent_panel.voice_recording = false;
+        self.agent_panel.voice_started_epoch = None;
+        self.agent_panel.voice_levels = [0.15; 7];
+        cx.notify();
+    }
+
+    fn toggle_agent_voice_playback(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let was_same = self.agent_panel.playing_audio_path.as_ref() == Some(&path);
+        if let Some(player) = self.voice_player.take() {
+            player.stop();
+        }
+        self.agent_panel.playing_audio_path = None;
+        if was_same {
+            cx.notify();
+            return;
+        }
+
+        if let Ok(player) = crate::audio::VoicePlayerHandle::play(&path) {
+            self.voice_player = Some(player);
+            self.agent_panel.playing_audio_path = Some(path);
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(90))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |shell, cx| {
+                            if let Some(ref player) = shell.voice_player
+                                && !player.is_finished()
+                            {
+                                shell.agent_panel.voice_anim_tick =
+                                    shell.agent_panel.voice_anim_tick.wrapping_add(1);
+                                cx.notify();
+                                return true;
+                            }
+                            shell.voice_player = None;
+                            shell.agent_panel.playing_audio_path = None;
+                            cx.notify();
+                            false
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn agent_workspace_files(&self) -> Vec<PathBuf> {
+        self.workspace
+            .as_ref()
+            .map(|ws| {
+                ws.entries()
+                    .map(|e| e.relative_path().to_path_buf())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn clear_at_mention_suffix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.agent_prompt_input.read(cx).value().to_string();
+        if let Some(at_pos) = current.rfind('@') {
+            let trimmed = current[..at_pos].to_owned();
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value(&trimmed, window, cx);
+            });
+        }
+    }
+
+    fn move_popover_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let step = |cur: usize, len: usize| -> usize {
+            let cur = cur.min(len - 1);
+            if delta >= 0 {
+                (cur + delta.unsigned_abs()) % len
+            } else {
+                (cur + len - (delta.unsigned_abs() % len)) % len
+            }
+        };
+        if let Some(query) = self.agent_panel.mention_query.as_deref() {
+            let files = self.agent_workspace_files();
+            let len = filtered_mention_items(query, &files, &self.agent_panel.skills).len();
+            if len > 0 {
+                self.agent_panel.mention_selected_idx =
+                    step(self.agent_panel.mention_selected_idx, len);
+                cx.notify();
+            }
+        } else if let Some(query) = self.agent_panel.slash_query.as_deref() {
+            let acp_cmds = self
+                .agent_panel
+                .current_thread()
+                .map_or(&[][..], |t| t.acp_commands.as_slice());
+            let len = filtered_slash_commands(query, acp_cmds).len();
+            if len > 0 {
+                self.agent_panel.slash_selected_idx =
+                    step(self.agent_panel.slash_selected_idx, len);
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_mention_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(query) = self.agent_panel.mention_query.clone() else {
+            return false;
+        };
+        let files = self.agent_workspace_files();
+        let items = filtered_mention_items(&query, &files, &self.agent_panel.skills);
+        let Some(item) = items
+            .get(
+                self.agent_panel
+                    .mention_selected_idx
+                    .min(items.len().saturating_sub(1)),
+            )
+            .cloned()
+        else {
+            return false;
+        };
+
+        match item.kind {
+            MentionItemKind::Diagnostics => {
+                self.agent_panel.attach_diagnostics = !self.agent_panel.attach_diagnostics;
+            }
+            MentionItemKind::Selection => {
+                self.agent_panel.attach_selection = !self.agent_panel.attach_selection;
+            }
+            MentionItemKind::Git => {
+                self.agent_panel.attach_git = !self.agent_panel.attach_git;
+            }
+            MentionItemKind::Skill(name) => {
+                self.agent_panel.active_skill =
+                    if self.agent_panel.active_skill.as_deref() == Some(name.as_str()) {
+                        None
+                    } else {
+                        Some(name)
+                    };
+            }
+            MentionItemKind::File(path) => {
+                if !self.agent_panel.attached_files.contains(&path) {
+                    self.agent_panel.attached_files.push(path);
+                }
+            }
+        }
+        self.agent_panel.mention_query = None;
+        self.agent_panel.mention_selected_idx = 0;
+        self.clear_at_mention_suffix(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn confirm_slash_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(query) = self.agent_panel.slash_query.clone() else {
+            return false;
+        };
+        let cmd_name = {
+            let acp_cmds = self
+                .agent_panel
+                .current_thread()
+                .map_or(&[][..], |t| t.acp_commands.as_slice());
+            let items = filtered_slash_commands(&query, acp_cmds);
+            let Some((name, _, _)) = items.get(
+                self.agent_panel
+                    .slash_selected_idx
+                    .min(items.len().saturating_sub(1)),
+            ) else {
+                return false;
+            };
+            (*name).to_owned()
+        };
+
+        self.agent_panel.slash_query = None;
+        self.agent_panel.slash_selected_idx = 0;
+        if self.try_handle_local_slash_command(&cmd_name, window, cx) {
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        } else {
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value(format!("/{cmd_name} "), window, cx);
+            });
+        }
+        cx.notify();
+        true
+    }
+
+    fn try_paste_clipboard_attachments(
+        &mut self,
+        keystroke: &Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_paste = keystroke.key.eq_ignore_ascii_case("v")
+            && (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && !keystroke.modifiers.alt;
+        if !is_paste {
+            return false;
+        }
+        let mut attached_any = false;
+        if let Some(item) = cx.read_from_clipboard() {
+            for (idx, entry) in item.entries().iter().enumerate() {
+                match entry {
+                    gpui_kit::ClipboardEntry::Image(img) => {
+                        let ext = match img.format() {
+                            gpui_kit::ImageFormat::Jpeg => "jpg",
+                            gpui_kit::ImageFormat::Webp => "webp",
+                            gpui_kit::ImageFormat::Gif => "gif",
+                            _ => "png",
+                        };
+                        let path = std::env::temp_dir()
+                            .join(format!("folio-paste-{}-{idx}.{ext}", now_epoch_secs()));
+                        if std::fs::write(&path, img.bytes()).is_ok() {
+                            self.agent_panel.attached_files.push(path);
+                            attached_any = true;
+                        }
+                    }
+                    gpui_kit::ClipboardEntry::ExternalPaths(ext_paths) => {
+                        for p in ext_paths.paths() {
+                            if p.is_file() && !self.agent_panel.attached_files.contains(p) {
+                                self.agent_panel.attached_files.push(p.clone());
+                                attached_any = true;
+                            }
+                        }
+                    }
+                    gpui_kit::ClipboardEntry::String(_) => {}
+                }
+            }
+        }
+        if !attached_any {
+            for path in read_platform_clipboard_attachments() {
+                if !self.agent_panel.attached_files.contains(&path) {
+                    self.agent_panel.attached_files.push(path);
+                    attached_any = true;
+                }
+            }
+        }
+        if attached_any {
+            cx.notify();
+        }
+        attached_any
+    }
+
+    fn resolve_agent_provider_config(&self) -> ProviderRequestConfig {
+        let kind = AgentProviderKind::from_id(&self.config.agent.provider);
+        let explicit_key = match kind {
+            AgentProviderKind::Gemini => self
+                .config
+                .agent
+                .gemini_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::OpenAi => self
+                .config
+                .agent
+                .openai_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::Anthropic => self
+                .config
+                .agent
+                .anthropic_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::OpenRouter => self
+                .config
+                .agent
+                .openrouter_api_key
+                .clone()
+                .or_else(|| self.config.agent.api_key.clone()),
+            AgentProviderKind::Ollama => None,
+        };
+        ProviderRequestConfig {
+            kind,
+            model: self.config.agent.model.clone(),
+            api_key: explicit_key,
+            base_url: self.config.agent.base_url.clone(),
+        }
+    }
+
+    fn select_persisted_agent_thread(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pos) = self.agent_panel.threads.iter().position(|t| t.id == id) {
+            self.agent_panel.active_thread = pos;
+        } else if let Some(saved) = self
+            .agent_panel
+            .thread_store
+            .threads
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+        {
+            let mut thread = AgentThread::with_kind(saved.workspace_root, saved.title, saved.kind);
+            thread.id = saved.id;
+            thread.acp_session_id = saved.acp_session_id;
+            for (is_user, text) in saved.messages {
+                if is_user {
+                    thread.entries.push(AgentChatEntry::User {
+                        text,
+                        files: Vec::new(),
+                    });
+                } else {
+                    thread.entries.push(AgentChatEntry::Assistant(text));
+                }
+            }
+            self.agent_panel.threads.push(thread);
+            self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        }
+        if let Some(active) = self.agent_panel.current_thread().cloned() {
+            self.ensure_pty_session_for_thread(
+                &active.id,
+                &active.title,
+                &active.kind,
+                active.workspace_root.clone(),
+                Some(window),
+                cx,
+            );
+            if let ThreadKind::AcpAgent { id, name } = active.kind {
+                self.ensure_acp_session_for_thread(
+                    &active.id,
+                    &id,
+                    &name,
+                    active.workspace_root,
+                    cx,
+                );
+            }
+        }
+        self.agent_panel.threads_open = false;
+        cx.notify();
     }
 
     fn render_title_bar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4491,10 +7897,14 @@ impl FolioShell {
                 let body = match active {
                     Some(PaneTab::Document(_)) => {
                         if let Some(pe) = self.pane_editors.get(&pane_id) {
-                            Editor::new(&pe.editor)
+                            let mut editor_el = Editor::new(&pe.editor)
                                 .bordered(false)
                                 .h(relative(1.0))
-                                .into_any_element()
+                                .text_size(px(f32::from(self.config.editor.font_size_px)));
+                            if let Some(ref family) = self.config.editor.font_family {
+                                editor_el = editor_el.font_family(family.clone());
+                            }
+                            editor_el.into_any_element()
                         } else {
                             div().size_full().into_any_element()
                         }
@@ -4776,89 +8186,310 @@ impl FolioShell {
     fn render_settings_body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         match self.settings_category {
             SettingsCategory::General => {
-                let theme_label = if cx.theme().mode.is_dark() {
-                    self.t(&LocalizedMessage::new(keys::SHELL_THEME_DARK))
-                } else {
-                    self.t(&LocalizedMessage::new(keys::SHELL_THEME_LIGHT))
-                };
-                div()
-                    .v_flex()
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)),
-                        Button::new("settings-locale-btn")
-                            .ghost()
-                            .small()
-                            .label(self.locale.short_code())
-                            .on_click(cx.listener(Self::toggle_locale)),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME)),
-                        Button::new("settings-theme-btn")
-                            .ghost()
-                            .small()
-                            .label(theme_label)
-                            .on_click(cx.listener(Self::toggle_theme)),
-                        cx,
-                    ))
-                    .into_any_element()
-            }
-            SettingsCategory::Editor => {
-                let auto_save_mode = self.config.editor.effective_auto_save_mode();
-                let auto_save_label = self.auto_save_mode_label();
-                let delay_label = format!("{} ms", self.config.editor.auto_save_delay_ms);
-                div()
-                    .v_flex()
-                    .child(render_toggle_row(
-                        "settings-soft-wrap",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
-                        self.config.editor.soft_wrap,
-                        cx.listener(|this, checked: &bool, window, cx| {
-                            this.config.editor.soft_wrap = *checked;
-                            for pe in this.pane_editors.values() {
-                                pe.editor.update(cx, |state, cx| {
-                                    state.set_soft_wrap(*checked, window, cx);
-                                });
-                            }
+                let is_dark = cx.theme().mode.is_dark();
+                let is_es = self.locale == UiLocale::Spanish;
+                let ui_font_label: SharedString = self
+                    .config
+                    .general
+                    .ui_font_family
+                    .clone()
+                    .unwrap_or_else(|| {
+                        self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION))
+                            .to_string()
+                    })
+                    .into();
+                let ui_font_size_label = format!("{} px", self.config.general.ui_font_size_px);
+                render_settings_card(
+                    "Appearance & Language",
+                    "Interface theme, font family, size, language, and startup behavior",
+                    cx,
+                )
+                .child(render_action_row(
+                    "Interface font".into(),
+                    Button::new("settings-ui-font-family")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(ui_font_label)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::UiSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_action_row(
+                    "Interface font size".into(),
+                    render_stepper_control(
+                        "settings-ui-font-size",
+                        ui_font_size_label,
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px = this
+                                .config
+                                .general
+                                .ui_font_size_px
+                                .saturating_sub(1)
+                                .max(11);
+                            this.apply_ui_typography_to_theme(cx);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px =
+                                (this.config.general.ui_font_size_px + 1).min(24);
+                            this.apply_ui_typography_to_theme(cx);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
                             this.persist_config();
                             cx.notify();
                         }),
                         cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
-                        Button::new("settings-auto-save-mode")
-                            .outline()
-                            .xsmall()
-                            .label(auto_save_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_auto_save_mode(cx);
-                            })),
-                        cx,
-                    ))
-                    .children((auto_save_mode == AutoSaveMode::AfterDelay).then(|| {
-                        render_action_row(
-                            self.t(&LocalizedMessage::new(
-                                keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY,
-                            )),
-                            Button::new("settings-auto-save-delay")
+                    ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME)),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("settings-theme-dark")
                                 .outline()
                                 .xsmall()
-                                .label(delay_label)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.config.editor.auto_save_delay_ms =
-                                        match this.config.editor.auto_save_delay_ms {
-                                            0..=750 => 1000,
-                                            751..=1500 => 2000,
-                                            1501..=3500 => 5000,
-                                            _ => 500,
-                                        };
-                                    this.persist_config();
-                                    cx.notify();
+                                .selected(is_dark)
+                                .label(self.t(&LocalizedMessage::new(keys::SHELL_THEME_DARK)))
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if !cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
                                 })),
+                        )
+                        .child(
+                            Button::new("settings-theme-light")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_dark)
+                                .label(self.t(&LocalizedMessage::new(keys::SHELL_THEME_LIGHT)))
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
+                                })),
+                        ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("settings-locale-es")
+                                .outline()
+                                .xsmall()
+                                .selected(is_es)
+                                .label("ES")
+                                .on_click(cx.listener(|this, ev, win, cx| {
+                                    if this.locale != UiLocale::Spanish {
+                                        this.toggle_locale(ev, win, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-locale-en")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_es)
+                                .label("EN")
+                                .on_click(cx.listener(|this, ev, win, cx| {
+                                    if this.locale != UiLocale::English {
+                                        this.toggle_locale(ev, win, cx);
+                                    }
+                                })),
+                        ),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-restore-last-ws",
+                    "Restore last workspace on launch".into(),
+                    self.config.general.restore_last_workspace,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.general.restore_last_workspace = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .into_any_element()
+            }
+            SettingsCategory::Appearance => self.render_appearance_settings(cx).into_any_element(),
+            SettingsCategory::Editor => {
+                let auto_save_mode = self.config.editor.effective_auto_save_mode();
+                let auto_save_label = self.auto_save_mode_label();
+                let delay_label = format!("{} ms", self.config.editor.auto_save_delay_ms);
+                let editor_font_label = format!("{} px", self.config.editor.font_size_px);
+                let tab_label = format!("{} spaces", self.config.editor.tab_size);
+                let editor_font_family_label: SharedString = self
+                    .config
+                    .editor
+                    .font_family
+                    .clone()
+                    .unwrap_or_else(|| {
+                        self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION))
+                            .to_string()
+                    })
+                    .into();
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .child(
+                        render_settings_card(
+                            "Typography & Display",
+                            "Editor wrapping, line numbers, font family, size, and indentation",
                             cx,
                         )
-                    }))
+                        .child(render_action_row(
+                            "Font family".into(),
+                            Button::new("settings-editor-font-family")
+                                .outline()
+                                .xsmall()
+                                .max_w(px(180.0))
+                                .label(editor_font_family_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_font_picker(
+                                        FontPickerTarget::EditorSettings,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-soft-wrap",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
+                            self.config.editor.soft_wrap,
+                            cx.listener(|this, checked: &bool, window, cx| {
+                                this.config.editor.soft_wrap = *checked;
+                                for pe in this.pane_editors.values() {
+                                    pe.editor.update(cx, |state, cx| {
+                                        state.set_soft_wrap(*checked, window, cx);
+                                    });
+                                }
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-editor-line-numbers",
+                            "Show line numbers".into(),
+                            self.config.editor.show_line_numbers,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.editor.show_line_numbers = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            "Font size".into(),
+                            render_stepper_control(
+                                "settings-editor-font",
+                                editor_font_label,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.font_size_px =
+                                        this.config.editor.font_size_px.saturating_sub(1).max(11);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.font_size_px =
+                                        (this.config.editor.font_size_px + 1).min(24);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            "Tab size".into(),
+                            render_stepper_control(
+                                "settings-editor-tab",
+                                tab_label,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.tab_size = match this.config.editor.tab_size
+                                    {
+                                        8 => 4,
+                                        _ => 2,
+                                    };
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.editor.tab_size = match this.config.editor.tab_size
+                                    {
+                                        2 => 4,
+                                        _ => 8,
+                                    };
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        )),
+                    )
+                    .child(
+                        render_settings_card(
+                            "Auto Save",
+                            "Automatically persist modified buffers",
+                            cx,
+                        )
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
+                            Button::new("settings-auto-save-mode")
+                                .outline()
+                                .xsmall()
+                                .label(auto_save_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cycle_auto_save_mode(cx);
+                                })),
+                            cx,
+                        ))
+                        .children(
+                            (auto_save_mode == AutoSaveMode::AfterDelay).then(|| {
+                                render_action_row(
+                                    self.t(&LocalizedMessage::new(
+                                        keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY,
+                                    )),
+                                    render_stepper_control(
+                                        "settings-auto-save-delay",
+                                        delay_label,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.config.editor.auto_save_delay_ms = this
+                                                .config
+                                                .editor
+                                                .auto_save_delay_ms
+                                                .saturating_sub(250)
+                                                .max(250);
+                                            this.persist_config();
+                                            cx.notify();
+                                        }),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.config.editor.auto_save_delay_ms =
+                                                (this.config.editor.auto_save_delay_ms + 250)
+                                                    .min(10_000);
+                                            this.persist_config();
+                                            cx.notify();
+                                        }),
+                                        cx,
+                                    ),
+                                    cx,
+                                )
+                            }),
+                        ),
+                    )
                     .into_any_element()
             }
             SettingsCategory::Preview => {
@@ -4874,420 +8505,1173 @@ impl FolioShell {
                             .to_string()
                     })
                     .into();
-                let mode_label = match self.config.preview.mode {
-                    PreviewModePreference::FollowFocus => self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
-                    )),
-                    PreviewModePreference::IndependentTabs => self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
-                    )),
-                };
+                let is_follow = self.config.preview.mode == PreviewModePreference::FollowFocus;
                 div()
                     .v_flex()
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_MODE)),
-                        Button::new("settings-preview-mode")
-                            .outline()
-                            .xsmall()
-                            .label(mode_label)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.config.preview.mode = match this.config.preview.mode {
-                                    PreviewModePreference::FollowFocus => {
-                                        PreviewModePreference::IndependentTabs
-                                    }
-                                    PreviewModePreference::IndependentTabs => {
-                                        this.pane_tree.remove_preview_tabs();
-                                        this.sync_pane_editors(window, cx);
-                                        PreviewModePreference::FollowFocus
-                                    }
+                    .gap_3()
+                    .child(
+                        render_settings_card(
+                            "Behavior & Compilation",
+                            "Preview pane placement, live compilation, and scroll sync",
+                            cx,
+                        )
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_MODE)),
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("settings-preview-follow")
+                                        .outline()
+                                        .xsmall()
+                                        .selected(is_follow)
+                                        .label(self.t(&LocalizedMessage::new(
+                                            keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
+                                        )))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.config.preview.mode =
+                                                PreviewModePreference::FollowFocus;
+                                            this.pane_tree.remove_preview_tabs();
+                                            this.sync_pane_editors(window, cx);
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("settings-preview-tabs")
+                                        .outline()
+                                        .xsmall()
+                                        .selected(!is_follow)
+                                        .label(self.t(&LocalizedMessage::new(
+                                            keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
+                                        )))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.config.preview.mode =
+                                                PreviewModePreference::IndependentTabs;
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                ),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-default",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
+                            self.config.preview.open_by_default,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.open_by_default = *checked;
+                                this.preview_open = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-autocompile",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
+                            self.config.preview.auto_compile,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.auto_compile = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_DEBOUNCE)),
+                            render_stepper_control(
+                                "settings-preview-debounce",
+                                debounce_label,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.preview.debounce_ms =
+                                        this.config.preview.debounce_ms.saturating_sub(25).max(25);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.preview.debounce_ms =
+                                        (this.config.preview.debounce_ms + 25).min(1000);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-sync-scroll",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_SYNC_SCROLL)),
+                            self.config.preview.sync_scroll,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.sync_scroll = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        )),
+                    )
+                    .child(
+                        render_settings_card(
+                            "Content & Typography",
+                            "Markdown & Typst rendering options",
+                            cx,
+                        )
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_FAMILY)),
+                            Button::new("settings-preview-font-family")
+                                .outline()
+                                .xsmall()
+                                .max_w(px(180.0))
+                                .label(font_family_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_font_picker(
+                                        FontPickerTarget::PreviewSettings,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            cx,
+                        ))
+                        .child(render_action_row(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_SIZE)),
+                            render_stepper_control(
+                                "settings-preview-font",
+                                font_size_label,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.preview.font_size_px =
+                                        this.config.preview.font_size_px.saturating_sub(1).max(11);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.preview.font_size_px =
+                                        (this.config.preview.font_size_px + 1).min(24);
+                                    this.persist_config();
+                                    cx.notify();
+                                }),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-typst-blocks",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_TYPST_BLOCKS)),
+                            self.config.preview.render_typst_blocks,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.render_typst_blocks = *checked;
+                                this.persist_config();
+                                this.refresh_preview_for_active(cx);
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-html-blocks",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_HTML_BLOCKS)),
+                            self.config.preview.render_html_blocks,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.render_html_blocks = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-remote-images",
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_REMOTE_IMAGES)),
+                            self.config.preview.fetch_remote_images,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.fetch_remote_images = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        ))
+                        .child(render_toggle_row(
+                            "settings-preview-strip-pandoc",
+                            self.t(&LocalizedMessage::new(
+                                keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
+                            )),
+                            self.config.preview.strip_pandoc_image_attrs,
+                            cx.listener(|this, checked: &bool, _, cx| {
+                                this.config.preview.strip_pandoc_image_attrs = *checked;
+                                this.persist_config();
+                                cx.notify();
+                            }),
+                            cx,
+                        )),
+                    )
+                    .into_any_element()
+            }
+            SettingsCategory::Analyzer => render_settings_card(
+                "Cross-Document Analyzer",
+                "Toggle real-time diagnostic rules across your workspace",
+                cx,
+            )
+            .child(render_toggle_row(
+                "settings-rule-broken-link",
+                self.t(&LocalizedMessage::new(keys::SETTINGS_ANALYZER_BROKEN_LINK)),
+                self.config.analyzer.broken_link_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.broken_link_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-missing-asset",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_MISSING_ASSET,
+                )),
+                self.config.analyzer.missing_asset_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.missing_asset_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-format-mismatch",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
+                )),
+                self.config.analyzer.format_mismatch_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.format_mismatch_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-unclosed-block",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
+                )),
+                self.config.analyzer.unclosed_block_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.unclosed_block_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(render_toggle_row(
+                "settings-rule-non-portable-path",
+                self.t(&LocalizedMessage::new(
+                    keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
+                )),
+                self.config.analyzer.non_portable_path_rule,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.analyzer.non_portable_path_rule = *checked;
+                    this.persist_config();
+                    this.refresh_preview_for_active(cx);
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .into_any_element(),
+            SettingsCategory::Git => {
+                let is_unified = self.config.git.default_diff_mode == DiffModePreference::Unified;
+                let limit_label = format!("{} KB", self.config.git.large_patch_limit_kb);
+                render_settings_card(
+                    "Repository & Diffs",
+                    "Status badges, background refresh, avatars, and diff layout",
+                    cx,
+                )
+                .child(render_toggle_row(
+                    "settings-git-tree-badges",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
+                    self.config.git.show_tree_badges,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.show_tree_badges = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-git-auto-refresh",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
+                    self.config.git.auto_refresh_on_save,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.auto_refresh_on_save = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_toggle_row(
+                    "settings-git-remote-avatars",
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_REMOTE_AVATARS)),
+                    self.config.git.fetch_remote_avatars,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.config.git.fetch_remote_avatars = *checked;
+                        this.persist_config();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE)),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("settings-git-diff-unified")
+                                .outline()
+                                .xsmall()
+                                .selected(is_unified)
+                                .label(self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.git.default_diff_mode = DiffModePreference::Unified;
+                                    this.diff_state
+                                        .update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                                    this.persist_config();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-git-diff-split")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_unified)
+                                .label(self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.git.default_diff_mode = DiffModePreference::Split;
+                                    this.diff_state
+                                        .update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                                    this.persist_config();
+                                    cx.notify();
+                                })),
+                        ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_LARGE_PATCH_LIMIT)),
+                    render_stepper_control(
+                        "settings-git-patch-limit",
+                        limit_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.git.large_patch_limit_kb = this
+                                .config
+                                .git
+                                .large_patch_limit_kb
+                                .saturating_sub(128)
+                                .max(128);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.git.large_patch_limit_kb =
+                                (this.config.git.large_patch_limit_kb + 128).min(2048);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .into_any_element()
+            }
+            SettingsCategory::Terminal => {
+                let lines_label = self.config.terminal.max_output_lines.to_string();
+                let entries_label = self.config.terminal.max_entries.to_string();
+                let term_font_label = format!("{} px", self.config.terminal.font_size_px);
+                let shell_label = self
+                    .config
+                    .terminal
+                    .default_shell
+                    .clone()
+                    .unwrap_or_else(|| "System ($SHELL)".to_owned());
+                render_settings_card(
+                    "Terminal & Scrollback",
+                    "Shell executable, typography, and output retention limits",
+                    cx,
+                )
+                .child(render_action_row(
+                    "Default shell".into(),
+                    Button::new("settings-terminal-shell")
+                        .outline()
+                        .xsmall()
+                        .label(shell_label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.config.terminal.default_shell =
+                                match this.config.terminal.default_shell.as_deref() {
+                                    None => Some("/bin/bash".to_owned()),
+                                    Some("/bin/bash") => Some("/bin/zsh".to_owned()),
+                                    Some("/bin/zsh") => Some("fish".to_owned()),
+                                    _ => None,
                                 };
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_FAMILY)),
-                        Button::new("settings-preview-font-family")
-                            .outline()
-                            .xsmall()
-                            .max_w(px(180.0))
-                            .label(font_family_label)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_font_picker(
-                                    FontPickerTarget::PreviewSettings,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_SIZE)),
-                        Button::new("settings-preview-font-size")
-                            .outline()
-                            .xsmall()
-                            .label(font_size_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.preview.font_size_px =
-                                    match this.config.preview.font_size_px {
-                                        13 => 14,
-                                        14 => 15,
-                                        15 => 16,
-                                        16 => 18,
-                                        _ => 13,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-default",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
-                        self.config.preview.open_by_default,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.open_by_default = *checked;
-                            this.preview_open = *checked;
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                    cx,
+                ))
+                .child(render_action_row(
+                    "Font size".into(),
+                    render_stepper_control(
+                        "settings-terminal-font",
+                        term_font_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.font_size_px =
+                                this.config.terminal.font_size_px.saturating_sub(1).max(10);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.font_size_px =
+                                (this.config.terminal.font_size_px + 1).min(22);
                             this.persist_config();
                             cx.notify();
                         }),
                         cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-autocompile",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
-                        self.config.preview.auto_compile,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.auto_compile = *checked;
+                    ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_LINES)),
+                    render_stepper_control(
+                        "settings-terminal-max-lines",
+                        lines_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_output_lines = this
+                                .config
+                                .terminal
+                                .max_output_lines
+                                .saturating_sub(250)
+                                .max(250);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_output_lines =
+                                (this.config.terminal.max_output_lines + 250).min(5000);
                             this.persist_config();
                             cx.notify();
                         }),
                         cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-sync-scroll",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_SYNC_SCROLL)),
-                        self.config.preview.sync_scroll,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.sync_scroll = *checked;
+                    ),
+                    cx,
+                ))
+                .child(render_action_row(
+                    self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_ENTRIES)),
+                    render_stepper_control(
+                        "settings-terminal-max-entries",
+                        entries_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_entries =
+                                this.config.terminal.max_entries.saturating_sub(50).max(50);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.max_entries =
+                                (this.config.terminal.max_entries + 50).min(1000);
                             this.persist_config();
                             cx.notify();
                         }),
                         cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-typst-blocks",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_TYPST_BLOCKS)),
-                        self.config.preview.render_typst_blocks,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.render_typst_blocks = *checked;
+                    ),
+                    cx,
+                ))
+                .into_any_element()
+            }
+            SettingsCategory::Agent => self.render_agent_settings_tabbed(cx).into_any_element(),
+            SettingsCategory::Keybindings => {
+                let shortcuts = [
+                    ("Save active document", "Ctrl + S"),
+                    ("Command Palette", "Ctrl + Shift + P"),
+                    ("Find in project", "Ctrl + Shift + F"),
+                    ("Toggle file explorer", "Ctrl + B"),
+                    ("Toggle integrated terminal", "Ctrl + J"),
+                    ("Toggle Agent panel", "Ctrl + Shift + A"),
+                    ("Mention files, skills, or context", "@"),
+                    ("Run or insert slash command", "/"),
+                    ("Send / confirm selection", "Enter / Tab"),
+                    ("Insert newline in Agent prompt", "Shift + Enter"),
+                ];
+                let mut card = render_settings_card(
+                    "Keyboard Shortcuts",
+                    "Core navigation, editing, and Agent Panel bindings",
+                    cx,
+                );
+                for (desc, keys_label) in shortcuts {
+                    card = card.child(render_action_row(
+                        desc.into(),
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().foreground)
+                            .child(keys_label),
+                        cx,
+                    ));
+                }
+                card.into_any_element()
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_appearance_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sub = self.appearance_sub;
+        let show = |target: AppearanceSubSection| sub == AppearanceSubSection::All || sub == target;
+        let is_dark = cx.theme().mode.is_dark();
+        let default_label = self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION));
+        let buf_family: SharedString = self
+            .config
+            .editor
+            .font_family
+            .clone()
+            .unwrap_or_else(|| default_label.to_string())
+            .into();
+        let ui_family: SharedString = self
+            .config
+            .general
+            .ui_font_family
+            .clone()
+            .unwrap_or_else(|| default_label.to_string())
+            .into();
+        let agent_family: SharedString = self
+            .config
+            .agent
+            .ui_font_family
+            .clone()
+            .unwrap_or_else(|| "Inherits UI Font".to_owned())
+            .into();
+        let preview_family: SharedString = self
+            .config
+            .preview
+            .font_family
+            .clone()
+            .unwrap_or_else(|| default_label.to_string())
+            .into();
+        let preview_code_family: SharedString = self
+            .config
+            .preview
+            .code_font_family
+            .clone()
+            .unwrap_or_else(|| "Inherits Buffer Font".to_owned())
+            .into();
+        let agent_size_label = self.config.agent.ui_font_size_px.map_or_else(
+            || format!("{} (UI)", self.config.general.ui_font_size_px),
+            |s| format!("{s}.00"),
+        );
+
+        let mut col = div().w_full().v_flex().gap_1();
+
+        if show(AppearanceSubSection::Theme) {
+            col = col
+                .child(render_zed_section_header("Theme", cx))
+                .child(render_zed_setting_row(
+                    "app-theme",
+                    "Theme".into(),
+                    "Color theme for editor, panels, and syntax highlighting".into(),
+                    self.config.general.theme != ThemePreference::Dark,
+                    Some(Box::new(cx.listener(|this, ev, window, cx| {
+                        if !cx.theme().mode.is_dark() {
+                            this.toggle_theme(ev, window, cx);
+                        }
+                    }))),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("app-theme-dark")
+                                .outline()
+                                .xsmall()
+                                .selected(is_dark)
+                                .label("Dark")
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if !cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("app-theme-light")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_dark)
+                                .label("Light")
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
+                                })),
+                        ),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::BufferFont) {
+            col = col
+                .child(render_zed_section_header("Buffer Font", cx))
+                .child(render_zed_setting_row(
+                    "app-buf-family",
+                    "Font Family".into(),
+                    "Font family for editor text.".into(),
+                    self.config.editor.font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.editor.font_family = None;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-buf-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(buf_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::EditorSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-buf-size",
+                    "Font Size".into(),
+                    "Font size for editor text.".into(),
+                    self.config.editor.font_size_px != 14,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.editor.font_size_px = 14;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-buf-size-step",
+                        format!("{}.00", self.config.editor.font_size_px),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_size_px =
+                                this.config.editor.font_size_px.saturating_sub(1).max(10);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_size_px =
+                                (this.config.editor.font_size_px + 1).min(28);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-buf-weight",
+                    "Font Weight".into(),
+                    "Font weight for editor text (100-900).".into(),
+                    self.config.editor.font_weight != 400,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.editor.font_weight = 400;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-buf-weight-step",
+                        self.config.editor.font_weight.to_string(),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_weight =
+                                this.config.editor.font_weight.saturating_sub(100).max(100);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_weight =
+                                (this.config.editor.font_weight + 100).min(900);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-buf-lh",
+                    "Line Height".into(),
+                    "Line height for editor text.".into(),
+                    self.config.editor.line_height != "comfortable",
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        "comfortable".clone_into(&mut this.config.editor.line_height);
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-buf-lh-btn")
+                        .outline()
+                        .xsmall()
+                        .label(match self.config.editor.line_height.as_str() {
+                            "compact" => "Compact",
+                            "spacious" => "Spacious",
+                            _ => "Comfortable",
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = match this.config.editor.line_height.as_str() {
+                                "compact" => "comfortable",
+                                "comfortable" => "spacious",
+                                _ => "compact",
+                            };
+                            next.clone_into(&mut this.config.editor.line_height);
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::UiFont) {
+            col = col
+                .child(render_zed_section_header("UI Font", cx))
+                .child(render_zed_setting_row(
+                    "app-ui-family",
+                    "Font Family".into(),
+                    "Font family for UI elements.".into(),
+                    self.config.general.ui_font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.config.general.ui_font_family = None;
+                        let mode = cx.theme().mode;
+                        Theme::change(mode, Some(window), cx);
+                        apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
+                        this.apply_ui_typography_to_theme(cx);
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-ui-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(ui_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::UiSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-ui-size",
+                    "Font Size".into(),
+                    "Font size for UI elements.".into(),
+                    self.config.general.ui_font_size_px != 16,
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.config.general.ui_font_size_px = 16;
+                        this.apply_ui_typography_to_theme(cx);
+                        window.set_rem_size(px(16.0));
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-ui-size-step",
+                        format!("{}.00", self.config.general.ui_font_size_px),
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px = this
+                                .config
+                                .general
+                                .ui_font_size_px
+                                .saturating_sub(1)
+                                .max(11);
+                            this.apply_ui_typography_to_theme(cx);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px =
+                                (this.config.general.ui_font_size_px + 1).min(24);
+                            this.apply_ui_typography_to_theme(cx);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-ui-weight",
+                    "Font Weight".into(),
+                    "Font weight for UI elements (100-900).".into(),
+                    self.config.general.ui_font_weight != 400,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.general.ui_font_weight = 400;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-ui-weight-step",
+                        self.config.general.ui_font_weight.to_string(),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.general.ui_font_weight = this
+                                .config
+                                .general
+                                .ui_font_weight
+                                .saturating_sub(100)
+                                .max(100);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.general.ui_font_weight =
+                                (this.config.general.ui_font_weight + 100).min(900);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::AgentFont) {
+            col = col
+                .child(render_zed_section_header("Agent Panel Font", cx))
+                .child(render_zed_setting_row(
+                    "app-agent-family",
+                    "Font Family".into(),
+                    "Font family for the Agent Panel. Falls back to the UI font family.".into(),
+                    self.config.agent.ui_font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.agent.ui_font_family = None;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-agent-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(agent_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::AgentUiSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-agent-size",
+                    "Font Size".into(),
+                    "Font size for the Agent Panel. Falls back to the UI font size.".into(),
+                    self.config.agent.ui_font_size_px.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.agent.ui_font_size_px = None;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-agent-size-step",
+                        agent_size_label,
+                        cx.listener(|this, _, _, cx| {
+                            let cur = this
+                                .config
+                                .agent
+                                .ui_font_size_px
+                                .unwrap_or(this.config.general.ui_font_size_px);
+                            this.config.agent.ui_font_size_px = Some(cur.saturating_sub(1).max(11));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let cur = this
+                                .config
+                                .agent
+                                .ui_font_size_px
+                                .unwrap_or(this.config.general.ui_font_size_px);
+                            this.config.agent.ui_font_size_px = Some((cur + 1).min(24));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::PreviewFont) {
+            col = col
+                .child(render_zed_section_header("Markdown Preview Font", cx))
+                .child(render_zed_setting_row(
+                    "app-prev-family",
+                    "Font Family".into(),
+                    "Font family for the markdown preview. Falls back to the UI font family."
+                        .into(),
+                    self.config.preview.font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.font_family = None;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }))),
+                    Button::new("app-prev-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(preview_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::PreviewSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-prev-code-family",
+                    "Code Font Family".into(),
+                    "Font family for code blocks in the markdown preview. Falls back to the editor font family.".into(),
+                    self.config.preview.code_font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.code_font_family = None;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }))),
+                    Button::new("app-prev-code-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(preview_code_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(
+                                FontPickerTarget::PreviewCodeSettings,
+                                window,
+                                cx,
+                            );
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-prev-size",
+                    "Font Size".into(),
+                    "Font size for the markdown preview.".into(),
+                    self.config.preview.font_size_px != 15,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.font_size_px = 15;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-prev-size-step",
+                        format!("{}.00", self.config.preview.font_size_px),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.font_size_px =
+                                this.config.preview.font_size_px.saturating_sub(1).max(11);
+                            this.persist_config();
+                            this.refresh_preview_for_active(cx);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.font_size_px =
+                                (this.config.preview.font_size_px + 1).min(24);
                             this.persist_config();
                             this.refresh_preview_for_active(cx);
                             cx.notify();
                         }),
                         cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-html-blocks",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_HTML_BLOCKS)),
-                        self.config.preview.render_html_blocks,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.render_html_blocks = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-remote-images",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_REMOTE_IMAGES)),
-                        self.config.preview.fetch_remote_images,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.fetch_remote_images = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-preview-strip-pandoc",
-                        self.t(&LocalizedMessage::new(
-                            keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
-                        )),
-                        self.config.preview.strip_pandoc_image_attrs,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.preview.strip_pandoc_image_attrs = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_DEBOUNCE)),
-                        div().h_flex().items_center().gap_1().child(
-                            Button::new("settings-debounce-cycle")
-                                .outline()
-                                .small()
-                                .label(debounce_label)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.config.preview.debounce_ms =
-                                        match this.config.preview.debounce_ms {
-                                            0..=75 => 100,
-                                            76..=150 => 200,
-                                            151..=250 => 300,
-                                            _ => 50,
-                                        };
-                                    this.persist_config();
-                                    cx.notify();
-                                })),
-                        ),
-                        cx,
-                    ))
-                    .into_any_element()
-            }
-            SettingsCategory::Analyzer => div()
-                .v_flex()
-                .child(render_toggle_row(
-                    "settings-rule-broken-link",
-                    self.t(&LocalizedMessage::new(keys::SETTINGS_ANALYZER_BROKEN_LINK)),
-                    self.config.analyzer.broken_link_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.broken_link_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
+                    ),
                     cx,
                 ))
-                .child(render_toggle_row(
-                    "settings-rule-missing-asset",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_MISSING_ASSET,
-                    )),
-                    self.config.analyzer.missing_asset_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.missing_asset_rule = *checked;
+                .child(render_zed_setting_row(
+                    "app-prev-heading-weight",
+                    "Heading Font Weight".into(),
+                    "Font weight for headings in the markdown preview, in CSS units from 100 to 900.".into(),
+                    self.config.preview.heading_font_weight != 600,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.heading_font_weight = 600;
                         this.persist_config();
-                        this.refresh_preview_for_active(cx);
                         cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-rule-format-mismatch",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
-                    )),
-                    self.config.analyzer.format_mismatch_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.format_mismatch_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-rule-unclosed-block",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
-                    )),
-                    self.config.analyzer.unclosed_block_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.unclosed_block_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(render_toggle_row(
-                    "settings-rule-non-portable-path",
-                    self.t(&LocalizedMessage::new(
-                        keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
-                    )),
-                    self.config.analyzer.non_portable_path_rule,
-                    cx.listener(|this, checked: &bool, _, cx| {
-                        this.config.analyzer.non_portable_path_rule = *checked;
-                        this.persist_config();
-                        this.refresh_preview_for_active(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .into_any_element(),
-            SettingsCategory::Git => {
-                let diff_mode_label = match self.config.git.default_diff_mode {
-                    DiffModePreference::Unified => {
-                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED))
-                    }
-                    DiffModePreference::Split => {
-                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT))
-                    }
-                };
-                let limit_label = format!("{} KB", self.config.git.large_patch_limit_kb);
-                div()
-                    .v_flex()
-                    .child(render_toggle_row(
-                        "settings-git-tree-badges",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
-                        self.config.git.show_tree_badges,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.git.show_tree_badges = *checked;
+                    }))),
+                    render_stepper_control(
+                        "app-prev-heading-weight-step",
+                        self.config.preview.heading_font_weight.to_string(),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.heading_font_weight = this
+                                .config
+                                .preview
+                                .heading_font_weight
+                                .saturating_sub(100)
+                                .max(100);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.heading_font_weight =
+                                (this.config.preview.heading_font_weight + 100).min(900);
                             this.persist_config();
                             cx.notify();
                         }),
                         cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-git-auto-refresh",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
-                        self.config.git.auto_refresh_on_save,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.git.auto_refresh_on_save = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_toggle_row(
-                        "settings-git-remote-avatars",
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_REMOTE_AVATARS)),
-                        self.config.git.fetch_remote_avatars,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.config.git.fetch_remote_avatars = *checked;
-                            this.persist_config();
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE)),
-                        Button::new("settings-git-diff-mode")
-                            .outline()
-                            .small()
-                            .label(diff_mode_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.git.default_diff_mode =
-                                    match this.config.git.default_diff_mode {
-                                        DiffModePreference::Unified => DiffModePreference::Split,
-                                        DiffModePreference::Split => DiffModePreference::Unified,
-                                    };
-                                let mode = match this.config.git.default_diff_mode {
-                                    DiffModePreference::Unified => DiffMode::Unified,
-                                    DiffModePreference::Split => DiffMode::Split,
-                                };
-                                this.diff_state.update(cx, |s, cx| s.set_mode(mode, cx));
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_LARGE_PATCH_LIMIT)),
-                        Button::new("settings-git-patch-limit")
-                            .outline()
-                            .small()
-                            .label(limit_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.git.large_patch_limit_kb =
-                                    match this.config.git.large_patch_limit_kb {
-                                        0..=256 => 512,
-                                        257..=512 => 1024,
-                                        _ => 256,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .into_any_element()
-            }
-            SettingsCategory::Terminal => {
-                let lines_label = self.config.terminal.max_output_lines.to_string();
-                let entries_label = self.config.terminal.max_entries.to_string();
-                div()
-                    .v_flex()
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_LINES)),
-                        Button::new("settings-terminal-max-lines")
-                            .outline()
-                            .small()
-                            .label(lines_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.terminal.max_output_lines =
-                                    match this.config.terminal.max_output_lines {
-                                        0..=500 => 1000,
-                                        501..=1000 => 2000,
-                                        _ => 500,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_ENTRIES)),
-                        Button::new("settings-terminal-max-entries")
-                            .outline()
-                            .small()
-                            .label(entries_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config.terminal.max_entries =
-                                    match this.config.terminal.max_entries {
-                                        0..=100 => 250,
-                                        101..=250 => 500,
-                                        _ => 100,
-                                    };
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .into_any_element()
-            }
+                    ),
+                    cx,
+                ));
         }
+
+        col
     }
 
+    #[expect(clippy::too_many_lines)]
     fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
-        let mut categories = div().v_flex().w(px(180.0)).gap_1().pr_4();
+        let filter = self.settings_filter.trim().to_ascii_lowercase();
+        let mut categories = div()
+            .v_flex()
+            .w(px(220.0))
+            .flex_shrink_0()
+            .gap_0p5()
+            .pr_4()
+            .child(div().pb_2().child(Input::new(&self.settings_filter_input)));
         for cat in SettingsCategory::ALL {
-            let active = self.settings_category == *cat;
-            let bg = if active {
-                cx.theme().secondary
-            } else {
-                cx.theme().background
+            let active = self.settings_category == *cat
+                && (*cat != SettingsCategory::Appearance
+                    || self.appearance_sub == AppearanceSubSection::All);
+            let label: SharedString = match *cat {
+                SettingsCategory::Appearance => "Appearance".into(),
+                SettingsCategory::Keybindings => "Keybindings".into(),
+                _ => self.t(&LocalizedMessage::new(cat.label_key())),
             };
-            let fg = if active {
-                cx.theme().foreground
-            } else {
-                cx.theme().muted_foreground
-            };
-            let label = self.t(&LocalizedMessage::new(cat.label_key()));
+            let matches_filter = filter.is_empty()
+                || label.to_ascii_lowercase().contains(&filter)
+                || (*cat == SettingsCategory::Appearance
+                    && AppearanceSubSection::ITEMS
+                        .iter()
+                        .any(|(_, _, n)| n.to_ascii_lowercase().contains(&filter)));
+            if !matches_filter {
+                continue;
+            }
             let selected = *cat;
             categories = categories.child(
                 div()
                     .id(ElementId::Name(cat.id().into()))
                     .w_full()
-                    .px_3()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2p5()
                     .py_1p5()
                     .rounded(cx.theme().radius)
-                    .bg(bg)
-                    .text_sm()
-                    .text_color(fg)
+                    .bg(if active {
+                        cx.theme().secondary
+                    } else {
+                        cx.theme().background
+                    })
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().secondary))
-                    .child(label)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(cat.icon()).xsmall())
+                            .child(label),
+                    )
+                    .children((*cat == SettingsCategory::Appearance).then(|| {
+                        Icon::new(if self.appearance_expanded {
+                            LucideIcon::ChevronDown
+                        } else {
+                            LucideIcon::ChevronRight
+                        })
+                        .xsmall()
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if selected == SettingsCategory::Appearance {
+                            if this.settings_category == SettingsCategory::Appearance
+                                && this.appearance_sub == AppearanceSubSection::All
+                            {
+                                this.appearance_expanded = !this.appearance_expanded;
+                            } else {
+                                this.appearance_expanded = true;
+                            }
+                            this.appearance_sub = AppearanceSubSection::All;
+                        }
                         this.settings_category = selected;
                         cx.notify();
                     })),
             );
+
+            if *cat == SettingsCategory::Appearance
+                && (self.appearance_expanded || !filter.is_empty())
+            {
+                for (sub, id, sub_label) in AppearanceSubSection::ITEMS {
+                    if !filter.is_empty() && !sub_label.to_ascii_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let sub_active = self.settings_category == SettingsCategory::Appearance
+                        && self.appearance_sub == *sub;
+                    let sub_val = *sub;
+                    categories = categories.child(
+                        div()
+                            .id(ElementId::Name((*id).into()))
+                            .w_full()
+                            .pl_7()
+                            .pr_2p5()
+                            .py_1()
+                            .rounded(cx.theme().radius)
+                            .bg(if sub_active {
+                                cx.theme().secondary
+                            } else {
+                                cx.theme().background
+                            })
+                            .text_xs()
+                            .text_color(if sub_active {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().secondary))
+                            .child(*sub_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_category = SettingsCategory::Appearance;
+                                this.appearance_sub = sub_val;
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
         }
 
-        let heading = self.t(&LocalizedMessage::new(self.settings_category.label_key()));
+        categories = categories
+            .child(div().my_2().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(
+                Button::new("settings-reset-defaults")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::RefreshCw)
+                    .label("Reset defaults")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.config = FolioConfig::default();
+                        let mode = cx.theme().mode;
+                        Theme::change(mode, Some(window), cx);
+                        apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
+                        this.apply_ui_typography_to_theme(cx);
+                        window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                        this.persist_config();
+                        cx.notify();
+                    })),
+            );
+
+        let heading: SharedString = match self.settings_category {
+            SettingsCategory::Appearance => "Appearance".into(),
+            SettingsCategory::Keybindings => "Keybindings".into(),
+            _ => self.t(&LocalizedMessage::new(self.settings_category.label_key())),
+        };
         let body = self.render_settings_body(cx);
 
         div()
@@ -5329,23 +9713,76 @@ impl FolioShell {
                     .w_full()
                     .h_flex()
                     .px_6()
-                    .py_6()
+                    .py_5()
                     .gap_6()
                     .child(categories)
                     .child(
                         div()
+                            .id("settings-body-scroll")
                             .flex_1()
-                            .max_w(px(640.0))
+                            .min_h_0()
+                            .overflow_y_scrollbar()
                             .v_flex()
-                            .gap_2()
+                            .gap_3()
+                            .pr_2()
                             .child(
                                 div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().foreground)
-                                    .child(heading),
-                            )
-                            .child(body),
+                                    .max_w(px(680.0))
+                                    .v_flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded(cx.theme().radius)
+                                                            .bg(cx.theme().primary)
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(
+                                                                cx.theme().primary_foreground,
+                                                            )
+                                                            .child("User"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_base()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(cx.theme().foreground)
+                                                            .child(heading),
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("settings-edit-toml")
+                                                    .outline()
+                                                    .xsmall()
+                                                    .label("Edit in settings.toml")
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            if let Ok(path) =
+                                                                FolioConfig::default_path()
+                                                            {
+                                                                this.settings_open = false;
+                                                                this.open_document_path(
+                                                                    &path, window, cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(body),
+                            ),
                     ),
             )
     }
@@ -6282,106 +10719,154 @@ impl FolioShell {
         let git_active = self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl;
         let settings_active = self.settings_open;
 
-        div()
-            .w_full()
-            .h(px(28.0))
+        let tools_dock = div()
             .h_flex()
             .items_center()
-            .justify_between()
-            .px_3()
-            .bg(cx.theme().sidebar)
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
+            .gap_1()
             .child(
+                Button::new("status-dock-explorer")
+                    .ghost()
+                    .xsmall()
+                    .selected(explorer_active)
+                    .icon(LucideIcon::FolderTree)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE)))
+                    .on_click(cx.listener(Self::show_explorer)),
+            )
+            .child(
+                Button::new("status-dock-terminal")
+                    .ghost()
+                    .xsmall()
+                    .selected(self.terminal_open)
+                    .icon(LucideIcon::Terminal)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE)))
+                    .on_click(cx.listener(Self::toggle_terminal)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .h_flex()
+                    .items_center()
+                    .child(
+                        Button::new("status-dock-diagnostics")
+                            .ghost()
+                            .xsmall()
+                            .selected(self.diagnostics_open)
+                            .icon(LucideIcon::Bug)
+                            .tooltip(
+                                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_ACTION_TOGGLE)),
+                            )
+                            .on_click(cx.listener(Self::toggle_diagnostics)),
+                    )
+                    .children((diag_count > 0).then(|| {
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(cx.theme().danger)
+                    })),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .child(
+                        Button::new("status-dock-git")
+                            .ghost()
+                            .xsmall()
+                            .selected(git_active)
+                            .icon(LucideIcon::GitBranch)
+                            .tooltip(self.t(&LocalizedMessage::new(keys::GIT_TITLE)))
+                            .on_click(cx.listener(Self::toggle_git_view)),
+                    )
+                    .children((git_count > 0).then(|| {
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().primary)
+                            .child(git_count.to_string())
+                    })),
+            )
+            .child(
+                Button::new("status-dock-settings")
+                    .ghost()
+                    .xsmall()
+                    .selected(settings_active)
+                    .icon(LucideIcon::Settings)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE)))
+                    .on_click(cx.listener(Self::toggle_settings)),
+            );
+
+        let agent_dock_btns = self.workspace.is_some().then(|| {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new("status-dock-agent-threads")
+                        .ghost()
+                        .xsmall()
+                        .selected(self.agent_panel.threads_open)
+                        .icon(LucideIcon::PanelLeft)
+                        .tooltip("Threads sidebar")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.agent_panel.threads_open = !this.agent_panel.threads_open;
+                            this.agent_panel.new_thread_menu_open = false;
+                            this.agent_panel.settings_menu_open = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("status-dock-agent")
+                        .ghost()
+                        .xsmall()
+                        .selected(self.agent_panel.open)
+                        .icon(LucideIcon::Sparkles)
+                        .tooltip(self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)))
+                        .on_click(cx.listener(Self::toggle_agent_panel)),
+                )
+        });
+
+        let (left_group, right_group) = match self.config.agent.dock_side {
+            DockSide::Right => (
                 div()
                     .h_flex()
                     .items_center()
                     .gap_3()
+                    .child(tools_dock)
                     .child(state_label)
                     .children(format_label),
-            )
-            .child(
                 div()
                     .h_flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        Button::new("status-dock-explorer")
-                            .ghost()
-                            .xsmall()
-                            .selected(explorer_active)
-                            .icon(LucideIcon::FolderTree)
-                            .tooltip(self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE)))
-                            .on_click(cx.listener(Self::show_explorer)),
-                    )
-                    .child(
-                        Button::new("status-dock-terminal")
-                            .ghost()
-                            .xsmall()
-                            .selected(self.terminal_open)
-                            .icon(LucideIcon::Terminal)
-                            .tooltip(self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE)))
-                            .on_click(cx.listener(Self::toggle_terminal)),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .h_flex()
-                            .items_center()
-                            .child(
-                                Button::new("status-dock-diagnostics")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(self.diagnostics_open)
-                                    .icon(LucideIcon::Bug)
-                                    .tooltip(
-                                        self.t(&LocalizedMessage::new(
-                                            keys::DIAGNOSTICS_ACTION_TOGGLE,
-                                        )),
-                                    )
-                                    .on_click(cx.listener(Self::toggle_diagnostics)),
-                            )
-                            .children((diag_count > 0).then(|| {
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(cx.theme().danger)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .child(
-                                Button::new("status-dock-git")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(git_active)
-                                    .icon(LucideIcon::GitBranch)
-                                    .tooltip(self.t(&LocalizedMessage::new(keys::GIT_TITLE)))
-                                    .on_click(cx.listener(Self::toggle_git_view)),
-                            )
-                            .children((git_count > 0).then(|| {
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().primary)
-                                    .child(git_count.to_string())
-                            })),
-                    )
-                    .child(
-                        Button::new("status-dock-settings")
-                            .ghost()
-                            .xsmall()
-                            .selected(settings_active)
-                            .icon(LucideIcon::Settings)
-                            .tooltip(self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE)))
-                            .on_click(cx.listener(Self::toggle_settings)),
-                    ),
-            )
+                    .children(agent_dock_btns),
+            ),
+            DockSide::Left => (
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_3()
+                    .children(agent_dock_btns)
+                    .child(state_label)
+                    .children(format_label),
+                tools_dock,
+            ),
+        };
+
+        div()
+            .h(px(28.0))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(left_group)
+            .child(right_group)
     }
 }
 
@@ -6402,18 +10887,89 @@ impl Render for FolioShell {
             self.save_all_dirty_buffers(cx);
         }
         self.was_window_active = window_active;
-        let workspace = if self.sidebar_open {
-            h_resizable("shell-workspace-split")
+        let center_with_banner = if self.migration_banner_visible && self.workspace.is_some() {
+            div()
+                .size_full()
+                .v_flex()
+                .child(self.render_migration_banner(cx))
                 .child(
-                    resizable_panel()
-                        .size(px(240.0))
-                        .size_range(px(180.0)..px(420.0))
-                        .child(self.render_sidebar(cx)),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_editor_area(cx)),
                 )
-                .child(resizable_panel().child(self.render_editor_area(cx)))
                 .into_any_element()
         } else {
             self.render_editor_area(cx).into_any_element()
+        };
+
+        let agent_dock_side = self.config.agent.dock_side;
+        let show_threads = self.workspace.is_some() && self.agent_panel.threads_open;
+        let center_and_agent = if self.agent_panel.open || show_threads {
+            let center_res = resizable_panel().child(center_with_banner);
+            let threads_res = show_threads.then(|| {
+                resizable_panel()
+                    .size(px(230.0))
+                    .size_range(px(180.0)..px(360.0))
+                    .child(self.render_threads_dock(cx))
+            });
+            let agent_res = self.agent_panel.open.then(|| {
+                resizable_panel()
+                    .size(px(360.0))
+                    .size_range(px(280.0)..px(560.0))
+                    .child(self.render_agent_dock(window, cx))
+            });
+            let split_id = match (self.agent_panel.open, show_threads) {
+                (true, true) => "shell-agent-and-threads-split",
+                (true, false) => "shell-agent-split",
+                (false, true) => "shell-threads-split",
+                (false, false) => unreachable!(),
+            };
+            let mut split = h_resizable(split_id);
+            match agent_dock_side {
+                DockSide::Right => {
+                    split = split.child(center_res);
+                    if let Some(t) = threads_res {
+                        split = split.child(t);
+                    }
+                    if let Some(a) = agent_res {
+                        split = split.child(a);
+                    }
+                }
+                DockSide::Left => {
+                    if let Some(t) = threads_res {
+                        split = split.child(t);
+                    }
+                    if let Some(a) = agent_res {
+                        split = split.child(a);
+                    }
+                    split = split.child(center_res);
+                }
+            }
+            split.into_any_element()
+        } else {
+            center_with_banner
+        };
+
+        let workspace = if self.sidebar_open {
+            let sidebar_res = resizable_panel()
+                .size(px(240.0))
+                .size_range(px(180.0)..px(420.0))
+                .child(self.render_sidebar(cx));
+            let main_res = resizable_panel().child(center_and_agent);
+            match agent_dock_side.opposite() {
+                DockSide::Left => h_resizable("shell-workspace-split")
+                    .child(sidebar_res)
+                    .child(main_res)
+                    .into_any_element(),
+                DockSide::Right => h_resizable("shell-workspace-split")
+                    .child(main_res)
+                    .child(sidebar_res)
+                    .into_any_element(),
+            }
+        } else {
+            center_and_agent
         };
 
         let title_bar = self.render_title_bar(cx).into_any_element();
@@ -6453,28 +11009,24 @@ impl Render for FolioShell {
             .into_any_element()
         });
 
-        let terminal_panel = self.terminal_open.then(|| {
-            let labels = TerminalLabels {
-                title: self.t(&LocalizedMessage::new(keys::TERMINAL_TITLE)),
-                empty: self.t(&LocalizedMessage::new(keys::TERMINAL_EMPTY)),
-                running: self.t(&LocalizedMessage::new(keys::TERMINAL_RUNNING)),
-                clear_tooltip: self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_CLEAR)),
-                stop_tooltip: self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_STOP)),
-            };
-            let actions = TerminalActions {
-                stop: cx.listener(Self::stop_terminal_command),
-                clear: cx.listener(Self::clear_terminal),
-                close: cx.listener(Self::toggle_terminal),
-            };
-            render_terminal_panel(
-                &self.terminal_state,
-                &self.terminal_input,
-                &labels,
-                actions,
+        let terminal_panel = if self.terminal_open {
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.ensure_pty_session_for_thread(
+                "__bottom_terminal__",
+                "Terminal",
+                &ThreadKind::Terminal,
+                ws_root,
+                None,
                 cx,
-            )
-            .into_any_element()
-        });
+            );
+            self.render_pty_session_element("__bottom_terminal__", window, cx)
+        } else {
+            None
+        };
 
         let center = if self.terminal_open || self.diagnostics_open {
             let mut split = v_resizable("shell-bottom-split").child(
@@ -6548,7 +11100,84 @@ impl Render for FolioShell {
             .font_picker_target
             .map(|target| self.render_font_picker_modal(target, cx).into_any_element());
 
-        div()
+        let image_lightbox_modal = self.preview_image_path.as_ref().map(|path| {
+            let name = path.file_name().map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            div()
+                .id("agent-image-lightbox-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(cx.theme().background.opacity(0.82))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.preview_image_path = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("agent-image-lightbox-card")
+                        .max_w(px(860.0))
+                        .max_h(px(680.0))
+                        .v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .shadow_lg()
+                        .on_click(|_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .child(
+                                    Button::new("agent-image-lightbox-close")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.preview_image_path = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(820.0))
+                                .max_h(px(600.0))
+                                .rounded(cx.theme().radius)
+                                .overflow_hidden()
+                                .child(
+                                    img(path.clone())
+                                        .max_w(px(820.0))
+                                        .max_h(px(600.0))
+                                        .object_fit(ObjectFit::Contain),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        let mut root = div()
             .size_full()
             .relative()
             .v_flex()
@@ -6562,6 +11191,11 @@ impl Render for FolioShell {
             .children(branch_switcher)
             .children(new_project_modal)
             .children(font_picker_modal)
+            .children(image_lightbox_modal);
+        if let Some(ref ui_font) = self.config.general.ui_font_family {
+            root = root.font_family(ui_font.clone());
+        }
+        root
     }
 }
 
@@ -6691,4 +11325,121 @@ fn editor_language_for(format: &DocumentFormat, path: Option<&Path>) -> &'static
         "zig" => "zig",
         _ => "",
     }
+}
+
+fn extract_at_mention_query(input: &str) -> Option<String> {
+    let pos = input.rfind('@')?;
+    let before_ok = pos == 0 || input.as_bytes()[pos - 1].is_ascii_whitespace();
+    if !before_ok {
+        return None;
+    }
+    let query = &input[pos + 1..];
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(query.to_owned())
+}
+
+fn extract_slash_query(input: &str) -> Option<String> {
+    let trimmed = input.trim_start();
+    let rest = trimmed.strip_prefix('/')?;
+    if rest.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.to_owned())
+}
+
+fn build_simple_unified_diff(rel: &Path, before: &str, after: &str) -> String {
+    use std::fmt::Write as _;
+
+    let before_lines: Vec<&str> = before.lines().collect();
+    let after_lines: Vec<&str> = after.lines().collect();
+    let path_str = rel.to_string_lossy();
+    let mut patch = format!(
+        "diff --git a/{path_str} b/{path_str}\n--- a/{path_str}\n+++ b/{path_str}\n@@ -1,{} +1,{} @@\n",
+        before_lines.len().max(1),
+        after_lines.len().max(1)
+    );
+    for line in before_lines {
+        let _ = writeln!(patch, "-{line}");
+    }
+    for line in after_lines {
+        let _ = writeln!(patch, "+{line}");
+    }
+    patch
+}
+
+#[cfg(target_os = "linux")]
+fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let types_out = std::process::Command::new("wl-paste")
+        .arg("--list-types")
+        .output();
+    if let Ok(list) = types_out
+        && list.status.success()
+    {
+        let types = String::from_utf8_lossy(&list.stdout);
+        for (mime, ext) in [
+            ("image/png", "png"),
+            ("image/jpeg", "jpg"),
+            ("image/webp", "webp"),
+            ("image/gif", "gif"),
+        ] {
+            if types.lines().any(|l| l.trim() == mime)
+                && let Ok(img) = std::process::Command::new("wl-paste")
+                    .args(["--no-newline", "--type", mime])
+                    .output()
+                && img.status.success()
+                && !img.stdout.is_empty()
+            {
+                let path =
+                    std::env::temp_dir().join(format!("folio-paste-{}.{ext}", now_epoch_secs()));
+                if std::fs::write(&path, &img.stdout).is_ok() {
+                    out.push(path);
+                    return out;
+                }
+            }
+        }
+        if types.lines().any(|l| l.trim() == "text/uri-list")
+            && let Ok(uris) = std::process::Command::new("wl-paste")
+                .args(["--no-newline", "--type", "text/uri-list"])
+                .output()
+            && uris.status.success()
+        {
+            for line in String::from_utf8_lossy(&uris.stdout).lines() {
+                let trimmed = line.trim();
+                if let Some(raw_path) = trimmed.strip_prefix("file://") {
+                    let path = PathBuf::from(raw_path);
+                    if path.is_file() {
+                        out.push(path);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    // X11 fallback via xclip if Wayland wl-paste wasn't available.
+    for (mime, ext) in [("image/png", "png"), ("image/jpeg", "jpg")] {
+        if let Ok(img) = std::process::Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", mime, "-o"])
+            .output()
+            && img.status.success()
+            && !img.stdout.is_empty()
+        {
+            let path = std::env::temp_dir().join(format!("folio-paste-{}.{ext}", now_epoch_secs()));
+            if std::fs::write(&path, &img.stdout).is_ok() {
+                out.push(path);
+                return out;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
+    // macOS and Windows populate GPUI's native ClipboardEntry::Image / ExternalPaths directly.
+    Vec::new()
 }

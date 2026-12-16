@@ -49,13 +49,34 @@ pub enum LocalePreference {
 }
 
 /// General appearance and localization settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     /// Active UI language.
     pub locale: LocalePreference,
     /// Active UI theme.
     pub theme: ThemePreference,
+    /// Optional interface font family (`None` = system/theme default).
+    pub ui_font_family: Option<String>,
+    /// Base UI font size in logical pixels (maps to GPUI `rem_size`).
+    pub ui_font_size_px: u16,
+    /// UI font weight (100–900).
+    pub ui_font_weight: u16,
+    /// Reopen the most recent workspace automatically on launch.
+    pub restore_last_workspace: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            locale: LocalePreference::default(),
+            theme: ThemePreference::default(),
+            ui_font_family: None,
+            ui_font_size_px: 16,
+            ui_font_weight: 400,
+            restore_last_workspace: true,
+        }
+    }
 }
 
 /// Automatic file saving strategy in the editor.
@@ -79,8 +100,14 @@ pub enum AutoSaveMode {
 pub struct EditorConfig {
     /// Wrap long lines inside the viewport.
     pub soft_wrap: bool,
+    /// Optional editor font family (`None` = default monospace).
+    pub font_family: Option<String>,
     /// Editor font size in logical pixels.
     pub font_size_px: u16,
+    /// Editor font weight (100–900).
+    pub font_weight: u16,
+    /// Editor line height preset (`compact`, `comfortable`, `spacious`).
+    pub line_height: String,
     /// Show line number gutter.
     pub show_line_numbers: bool,
     /// Legacy boolean auto-save flag kept for backwards-compatible TOML loading.
@@ -89,17 +116,23 @@ pub struct EditorConfig {
     pub auto_save_mode: AutoSaveMode,
     /// Debounce delay in milliseconds when `auto_save_mode` is `after_delay`.
     pub auto_save_delay_ms: u32,
+    /// Number of spaces per indentation tab stop.
+    pub tab_size: u8,
 }
 
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
             soft_wrap: true,
+            font_family: None,
             font_size_px: 14,
+            font_weight: 400,
+            line_height: "comfortable".to_owned(),
             show_line_numbers: true,
             auto_save: false,
             auto_save_mode: AutoSaveMode::Off,
             auto_save_delay_ms: 1000,
+            tab_size: 4,
         }
     }
 }
@@ -154,8 +187,12 @@ pub struct PreviewConfig {
     pub strip_pandoc_image_attrs: bool,
     /// Optional font family used in the live preview renderer (`None` = theme default).
     pub font_family: Option<String>,
+    /// Optional font family for code blocks in Markdown preview (`None` = editor font).
+    pub code_font_family: Option<String>,
     /// Base font size in logical pixels for the live Markdown preview.
     pub font_size_px: u16,
+    /// Heading font weight in Markdown preview (100–900).
+    pub heading_font_weight: u16,
 }
 
 impl Default for PreviewConfig {
@@ -171,7 +208,9 @@ impl Default for PreviewConfig {
             fetch_remote_images: true,
             strip_pandoc_image_attrs: true,
             font_family: None,
+            code_font_family: None,
             font_size_px: 15,
+            heading_font_weight: 600,
         }
     }
 }
@@ -252,6 +291,10 @@ pub struct TerminalConfig {
     pub max_output_lines: usize,
     /// Maximum command entries kept in scrollback history.
     pub max_entries: usize,
+    /// Optional shell binary override (`None` = system default `$SHELL`).
+    pub default_shell: Option<String>,
+    /// Terminal font size in logical pixels.
+    pub font_size_px: u16,
 }
 
 impl Default for TerminalConfig {
@@ -259,6 +302,122 @@ impl Default for TerminalConfig {
         Self {
             max_output_lines: 500,
             max_entries: 100,
+            default_shell: None,
+            font_size_px: 13,
+        }
+    }
+}
+
+/// User-configured external CLI/ACP agent entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalAgentConfig {
+    /// Display name shown in the `+` New Thread menu.
+    pub name: String,
+    /// Executable command (e.g., `agy`, `claude`, `codex`).
+    pub command: String,
+    /// Optional default CLI arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Side of the window where the Agent panel docks (Explorer/Tools dock uses the opposite side).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSide {
+    /// Agent on the left; Explorer, Terminal, Diagnostics & Git on the right.
+    Left,
+    /// Agent on the right; Explorer, Terminal, Diagnostics & Git on the left.
+    #[default]
+    Right,
+}
+
+impl DockSide {
+    /// Returns the opposite side so the two docks never occupy the same side.
+    #[must_use]
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// AI Agent panel provider and model preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    /// Provider identifier (`gemini`, `openai`, or `anthropic`).
+    pub provider: String,
+    /// Model name (empty uses provider default).
+    pub model: String,
+    /// Legacy single API key fallback.
+    pub api_key: Option<String>,
+    /// Google Gemini API key (overrides `api_key` when provider is `gemini`).
+    pub gemini_api_key: Option<String>,
+    /// `OpenAI` API key (overrides `api_key` when provider is `openai`).
+    pub openai_api_key: Option<String>,
+    /// Anthropic Claude API key (overrides `api_key` when provider is `anthropic`).
+    pub anthropic_api_key: Option<String>,
+    /// `OpenRouter` API key (overrides `api_key` when provider is `open_router`).
+    pub openrouter_api_key: Option<String>,
+    /// Optional OpenAI-compatible base URL.
+    pub base_url: Option<String>,
+    /// Custom external CLI/ACP agents configured by the user.
+    pub external_agents: Vec<ExternalAgentConfig>,
+    /// External MCP servers passed to ACP sessions (`session/new` `mcpServers`).
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
+    /// Whether to request Antigravity `autoReview` in ACP sessions.
+    #[serde(default)]
+    pub auto_review: bool,
+    /// Additional workspace directories passed to ACP `session/new`.
+    #[serde(default)]
+    pub additional_directories: Vec<String>,
+    /// Side where the Agent panel docks (`left` or `right`); other docks use the opposite side.
+    #[serde(default)]
+    pub dock_side: DockSide,
+    /// Optional font family override for the Agent Panel (`None` = inherits UI font).
+    #[serde(default)]
+    pub ui_font_family: Option<String>,
+    /// Optional font size override for the Agent Panel (`None` = inherits UI font size).
+    #[serde(default)]
+    pub ui_font_size_px: Option<u16>,
+}
+
+/// External MCP server entry passed to ACP `mcpServers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    /// Display name / server identifier.
+    pub name: String,
+    /// Optional HTTP/SSE endpoint URL.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Optional stdio command binary.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Optional stdio command arguments.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            provider: "gemini".to_owned(),
+            model: "gemini-2.5-flash".to_owned(),
+            api_key: None,
+            gemini_api_key: None,
+            openai_api_key: None,
+            anthropic_api_key: None,
+            openrouter_api_key: None,
+            base_url: None,
+            external_agents: Vec::new(),
+            mcp_servers: Vec::new(),
+            auto_review: false,
+            additional_directories: Vec::new(),
+            dock_side: DockSide::Right,
+            ui_font_family: None,
+            ui_font_size_px: None,
         }
     }
 }
@@ -279,6 +438,8 @@ pub struct FolioConfig {
     pub git: GitConfig,
     /// Integrated terminal settings.
     pub terminal: TerminalConfig,
+    /// AI Agent panel settings.
+    pub agent: AgentConfig,
 }
 
 impl FolioConfig {
