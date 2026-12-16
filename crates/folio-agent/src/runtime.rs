@@ -26,6 +26,10 @@ pub enum AgentEvent {
     AcpCommandsUpdated(Vec<AcpSlashCommand>),
     /// Live execution plan / task checklist streamed via `sessionUpdate: "plan"`.
     AcpPlanUpdated(Vec<AcpPlanEntry>),
+    /// Active ACP mode changed by the server (`current_mode_update`).
+    AcpModeUpdated(String),
+    /// Dynamic ACP config options updated (`config_option_update` or `set_config_option`).
+    AcpConfigOptionsUpdated(Vec<AcpConfigOption>),
     /// Persistent ACP session initialized and ready for prompts.
     AcpReady {
         /// Server-assigned ACP session ID.

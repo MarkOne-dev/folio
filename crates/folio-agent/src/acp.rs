@@ -464,14 +464,18 @@ fn run_acp_actor(
                             "params": { "sessionId": sid, "modelId": model_id }
                         }),
                     );
-                    let _ = wait_for_response(
+                    if let Ok(resp) = wait_for_response(
                         &mut reader,
                         &writer,
                         req_id,
                         event_tx,
                         permission_rx,
                         cancelled,
-                    );
+                    ) && let Some(opts) = resp.get("configOptions").and_then(|v| {
+                        serde_json::from_value::<Vec<AcpConfigOption>>(v.clone()).ok()
+                    }) {
+                        let _ = event_tx.send(AgentEvent::AcpConfigOptionsUpdated(opts));
+                    }
                 }
             }
             AcpSessionCommand::SetMode(mode_id) => {
@@ -486,14 +490,18 @@ fn run_acp_actor(
                             "params": { "sessionId": sid, "modeId": mode_id }
                         }),
                     );
-                    let _ = wait_for_response(
+                    if let Ok(resp) = wait_for_response(
                         &mut reader,
                         &writer,
                         req_id,
                         event_tx,
                         permission_rx,
                         cancelled,
-                    );
+                    ) && let Some(opts) = resp.get("configOptions").and_then(|v| {
+                        serde_json::from_value::<Vec<AcpConfigOption>>(v.clone()).ok()
+                    }) {
+                        let _ = event_tx.send(AgentEvent::AcpConfigOptionsUpdated(opts));
+                    }
                 }
             }
             AcpSessionCommand::SetConfigOption { config_id, value } => {
@@ -512,14 +520,18 @@ fn run_acp_actor(
                             }
                         }),
                     );
-                    let _ = wait_for_response(
+                    if let Ok(resp) = wait_for_response(
                         &mut reader,
                         &writer,
                         req_id,
                         event_tx,
                         permission_rx,
                         cancelled,
-                    );
+                    ) && let Some(opts) = resp.get("configOptions").and_then(|v| {
+                        serde_json::from_value::<Vec<AcpConfigOption>>(v.clone()).ok()
+                    }) {
+                        let _ = event_tx.send(AgentEvent::AcpConfigOptionsUpdated(opts));
+                    }
                 }
             }
             AcpSessionCommand::SendPrompt { text, attachments } => {
@@ -1026,6 +1038,19 @@ fn handle_session_update(params: &Value, event_tx: &Sender<AgentEvent>) {
                 .and_then(|v| serde_json::from_value::<Vec<AcpPlanEntry>>(v.clone()).ok())
             {
                 let _ = event_tx.send(AgentEvent::AcpPlanUpdated(entries));
+            }
+        }
+        "current_mode_update" => {
+            if let Some(mode_id) = update.get("currentModeId").and_then(Value::as_str) {
+                let _ = event_tx.send(AgentEvent::AcpModeUpdated(mode_id.to_owned()));
+            }
+        }
+        "config_option_update" => {
+            if let Some(opts) = update
+                .get("configOptions")
+                .and_then(|v| serde_json::from_value::<Vec<AcpConfigOption>>(v.clone()).ok())
+            {
+                let _ = event_tx.send(AgentEvent::AcpConfigOptionsUpdated(opts));
             }
         }
         "tool_call" => {

@@ -203,6 +203,8 @@ pub struct AgentPanelState {
     pub mode: AgentMode,
     /// Active provider/model picker popover is open.
     pub model_picker_open: bool,
+    /// Active ACP execution mode picker popover (`Default`, `Plan`, etc.) is open.
+    pub mode_picker_open: bool,
     /// ACP model ID currently hovered in the model picker (opens `Thinking effort` submenu).
     pub hovered_acp_model_id: Option<String>,
     /// Whether `View Usage` is currently hovered in the model picker (opens `Usage` submenu).
@@ -266,6 +268,7 @@ impl Default for AgentPanelState {
             pending_permission: None,
             mode: AgentMode::Write,
             model_picker_open: false,
+            mode_picker_open: false,
             hovered_acp_model_id: None,
             hovered_usage: false,
             acp_quota: None,
@@ -379,8 +382,10 @@ pub struct AgentPanelCallbacks {
     pub login_acp_terminal: AgentClickCb,
     /// Select an ACP model (`session/set_model`).
     pub select_acp_model: AgentArgCb<String>,
-    /// Cycle through ACP execution modes (`session/set_mode`).
-    pub cycle_acp_mode: AgentClickCb,
+    /// Toggle the ACP execution mode picker popover.
+    pub toggle_mode_picker: AgentClickCb,
+    /// Select an ACP execution mode (`session/set_mode` or `mode` config option).
+    pub select_acp_mode: AgentArgCb<String>,
     /// Expand or collapse a `Thought` or `ToolCall` entry by index.
     pub toggle_entry_expand: AgentArgCb<usize>,
     /// Toggle `@git` diff context attachment.
@@ -462,6 +467,7 @@ pub fn render_agent_panel<V: 'static>(
     let auth_acp_rc = Rc::new(callbacks.authenticate_acp);
     let login_term_rc = Rc::new(callbacks.login_acp_terminal);
     let select_acp_model_rc = Rc::new(callbacks.select_acp_model);
+    let select_acp_mode_rc = Rc::new(callbacks.select_acp_mode);
     let copy_text_rc = Rc::new(callbacks.copy_text);
     let toggle_work_group_rc = Rc::new(callbacks.toggle_work_group);
     let set_acp_cfg_rc = Rc::new(callbacks.set_acp_config_option);
@@ -848,6 +854,20 @@ pub fn render_agent_panel<V: 'static>(
     });
     let is_acp_thread = acp_agent_name.is_some();
 
+    let mode_picker_popover = (state.mode_picker_open && is_acp_thread).then(|| {
+        let modes = active_thread.map_or(&[][..], |t| t.acp_modes.as_slice());
+        let current_mode_id = active_thread.and_then(|t| t.acp_current_mode.as_deref());
+        let cfg_opts = active_thread.map_or(&[][..], |t| t.acp_config_options.as_slice());
+        render_acp_mode_picker_popover(
+            modes,
+            current_mode_id,
+            cfg_opts,
+            &select_acp_mode_rc,
+            &set_acp_cfg_rc,
+            cx,
+        )
+    });
+
     let model_picker_popover = state.model_picker_open.then(|| {
         if is_acp_thread {
             let models = active_thread.map_or(&[][..], |t| t.acp_models.as_slice());
@@ -1158,16 +1178,31 @@ pub fn render_agent_panel<V: 'static>(
         .map(|t| render_context_meter(t, active_provider, callbacks.compact_thread, cx));
 
     let footer_left = if let Some(acp_name) = acp_agent_name {
-        let mode_label = active_thread
-            .and_then(|t| {
-                let cur = t.acp_current_mode.as_deref()?;
-                t.acp_modes
+        let mode_cfg = active_thread.and_then(|t| {
+            t.acp_config_options
+                .iter()
+                .find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
+        });
+        let mode_label = mode_cfg
+            .and_then(|opt| {
+                opt.options
                     .iter()
-                    .find(|m| m.id == cur)
-                    .map(|m| m.name.clone())
+                    .find(|v| v.value == opt.current_value)
+                    .map(|v| v.name.clone())
+                    .or_else(|| Some(opt.current_value.clone()))
+            })
+            .or_else(|| {
+                active_thread.and_then(|t| {
+                    let cur = t.acp_current_mode.as_deref()?;
+                    t.acp_modes
+                        .iter()
+                        .find(|m| m.id == cur)
+                        .map(|m| m.name.clone())
+                })
             })
             .unwrap_or_else(|| "Default".to_owned());
-        let has_modes = active_thread.is_some_and(|t| !t.acp_modes.is_empty());
+        let has_modes =
+            mode_cfg.is_some() || active_thread.is_some_and(|t| !t.acp_modes.is_empty());
 
         let model_label = active_thread
             .and_then(|t| {
@@ -1230,8 +1265,8 @@ pub fn render_agent_panel<V: 'static>(
                 Button::new("agent-acp-mode-toggle")
                     .ghost()
                     .xsmall()
-                    .label(mode_label)
-                    .on_click(callbacks.cycle_acp_mode)
+                    .label(format!("{mode_label} ▾"))
+                    .on_click(callbacks.toggle_mode_picker)
             }))
             .child(if has_models {
                 Button::new("agent-acp-model-picker-btn")
@@ -1400,6 +1435,7 @@ pub fn render_agent_panel<V: 'static>(
         .gap_1p5()
         .children(mention_popover)
         .children(slash_popover)
+        .children(mode_picker_popover)
         .children(model_picker_popover)
         .child(
             div()
@@ -3047,6 +3083,149 @@ fn render_context_meter<V: 'static>(
                 .label("Compact")
                 .on_click(on_compact),
         )
+}
+
+#[expect(clippy::too_many_lines)]
+fn render_acp_mode_picker_popover<V: 'static>(
+    modes: &[AcpModeInfo],
+    current_mode_id: Option<&str>,
+    config_options: &[AcpConfigOption],
+    on_select_mode: &Rc<AgentArgCb<String>>,
+    on_set_config_option: &Rc<AgentConfigOptionCb>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    struct ModeEntry {
+        id: String,
+        name: String,
+        desc: Option<String>,
+        active: bool,
+        cfg_id: Option<String>,
+    }
+
+    let mode_cfg = config_options
+        .iter()
+        .find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"));
+
+    let entries: Vec<ModeEntry> = if let Some(opt) = mode_cfg {
+        opt.options
+            .iter()
+            .map(|v| ModeEntry {
+                id: v.value.clone(),
+                name: v.name.clone(),
+                desc: None,
+                active: opt.current_value == v.value,
+                cfg_id: Some(opt.id.clone()),
+            })
+            .collect()
+    } else {
+        modes
+            .iter()
+            .map(|m| ModeEntry {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                desc: m.description.clone(),
+                active: current_mode_id == Some(m.id.as_str()),
+                cfg_id: None,
+            })
+            .collect()
+    };
+
+    let mut box_el = div()
+        .id("agent-acp-mode-picker-popover")
+        .w(px(260.0))
+        .max_h(px(260.0))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_md()
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().muted_foreground)
+                .child("Mode"),
+        );
+
+    for (idx, entry) in entries.into_iter().enumerate() {
+        let icon = if entry.id.eq_ignore_ascii_case("plan") {
+            LucideIcon::ListTodo
+        } else if entry.id.eq_ignore_ascii_case("auto") || entry.id.eq_ignore_ascii_case("code") {
+            LucideIcon::Sparkles
+        } else {
+            LucideIcon::Terminal
+        };
+        let mut row = div()
+            .id(ElementId::Name(format!("agent-acp-mode-item-{idx}").into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1p5()
+            .rounded(cx.theme().radius)
+            .text_xs()
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().secondary))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(if entry.active {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(Icon::new(icon).xsmall()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .v_flex()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().popover_foreground)
+                            .child(entry.name),
+                    )
+                    .children(entry.desc.filter(|d| !d.trim().is_empty()).map(|d| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(cx.theme().muted_foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(d)
+                    })),
+            )
+            .children(entry.active.then(|| {
+                div()
+                    .flex_shrink_0()
+                    .text_color(cx.theme().foreground)
+                    .child(Icon::new(IconName::Check).xsmall())
+            }));
+        if entry.active {
+            row = row.bg(cx.theme().secondary);
+        }
+        row = if let Some(cid) = entry.cfg_id {
+            let cb = Rc::clone(on_set_config_option);
+            let val = entry.id;
+            row.on_click(move |_, win, app| cb(cid.clone(), val.clone(), win, app))
+        } else {
+            let cb = Rc::clone(on_select_mode);
+            let val = entry.id;
+            row.on_click(move |_, win, app| cb(val.clone(), win, app))
+        };
+        box_el = box_el.child(row);
+    }
+
+    box_el
 }
 
 fn render_model_picker_popover<V: 'static>(

@@ -3658,6 +3658,12 @@ impl FolioShell {
                 AgentEvent::AcpPlanUpdated(entries) => {
                     self.agent_panel.current_thread_mut().acp_plan = entries;
                 }
+                AgentEvent::AcpModeUpdated(mode_id) => {
+                    self.agent_panel.current_thread_mut().acp_current_mode = Some(mode_id);
+                }
+                AgentEvent::AcpConfigOptionsUpdated(opts) => {
+                    self.agent_panel.current_thread_mut().acp_config_options = opts;
+                }
                 AgentEvent::AcpSessionsListed(sessions) => {
                     self.agent_panel.acp_remote_sessions = sessions;
                 }
@@ -4125,6 +4131,7 @@ impl FolioShell {
         let ent_diff = entity.clone();
         let ent_auth_acp = entity.clone();
         let ent_acp_model = entity.clone();
+        let ent_acp_mode = entity.clone();
         let ent_expand = entity.clone();
         let ent_slash = entity.clone();
         let ent_copy = entity.clone();
@@ -4234,6 +4241,7 @@ impl FolioShell {
             })),
             toggle_model_picker: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.model_picker_open = !this.agent_panel.model_picker_open;
+                this.agent_panel.mode_picker_open = false;
                 this.agent_panel.hovered_acp_model_id = None;
                 this.agent_panel.hovered_usage = false;
                 if this.agent_panel.model_picker_open {
@@ -4326,35 +4334,30 @@ impl FolioShell {
                     cx.notify();
                 });
             }),
-            cycle_acp_mode: Box::new(cx.listener(|this, _, _, cx| {
-                let tid = this
-                    .agent_panel
-                    .current_thread()
-                    .map(|t| t.id.clone())
-                    .unwrap_or_default();
-                let next_mode_id = {
-                    let thread = this.agent_panel.current_thread();
-                    thread.and_then(|t| {
-                        if t.acp_modes.is_empty() {
-                            return None;
-                        }
-                        let cur = t.acp_current_mode.as_deref().unwrap_or("");
-                        let next_idx = t
-                            .acp_modes
-                            .iter()
-                            .position(|m| m.id == cur)
-                            .map_or(0, |i| (i + 1) % t.acp_modes.len());
-                        Some(t.acp_modes[next_idx].id.clone())
-                    })
-                };
-                if let Some(mode_id) = next_mode_id {
+            toggle_mode_picker: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.mode_picker_open = !this.agent_panel.mode_picker_open;
+                if this.agent_panel.mode_picker_open {
+                    this.agent_panel.model_picker_open = false;
+                    this.agent_panel.mention_query = None;
+                    this.agent_panel.slash_query = None;
+                }
+                cx.notify();
+            })),
+            select_acp_mode: Box::new(move |mode_id: String, _, app| {
+                ent_acp_mode.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
                     if let Some(session) = this.acp_sessions.get(&tid) {
                         session.set_mode(mode_id.clone());
                     }
                     this.agent_panel.current_thread_mut().acp_current_mode = Some(mode_id);
+                    this.agent_panel.mode_picker_open = false;
                     cx.notify();
-                }
-            })),
+                });
+            }),
             toggle_entry_expand: Box::new(move |idx: usize, _, app| {
                 ent_expand.update(app, |this, cx| {
                     if let Some(entry) = this.agent_panel.current_thread_mut().entries.get_mut(idx)
@@ -4418,6 +4421,7 @@ impl FolioShell {
                 }
                 this.agent_panel.slash_query = None;
                 this.agent_panel.model_picker_open = false;
+                this.agent_panel.mode_picker_open = false;
                 cx.notify();
             })),
             set_acp_config_option: Box::new(move |config_id: String, value: String, _, app| {
@@ -4442,6 +4446,8 @@ impl FolioShell {
                         this.agent_panel.model_picker_open = false;
                         this.agent_panel.hovered_acp_model_id = None;
                         this.agent_panel.hovered_usage = false;
+                    } else if config_id == "mode" {
+                        this.agent_panel.mode_picker_open = false;
                     }
                     cx.notify();
                 });
