@@ -2129,6 +2129,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "folio-agent"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "folio-core",
+ "folio-engine-typst",
+ "folio-workspace",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "folio-analyzer"
 version = "0.1.0"
 dependencies = [
@@ -2160,6 +2174,7 @@ version = "0.1.0"
 dependencies = [
  "arborium-typst",
  "dirs 7.0.0",
+ "folio-agent",
  "folio-analyzer",
  "folio-config",
  "folio-core",

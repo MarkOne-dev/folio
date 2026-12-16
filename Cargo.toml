@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 folio-i18n = { path = "crates/folio-i18n" }
+folio-agent = { path = "crates/folio-agent" }
 folio-config = { path = "crates/folio-config" }
 folio-core = { path = "crates/folio-core" }
 folio-workspace = { path = "crates/folio-workspace" }

@@ -25,6 +25,8 @@ pub enum SettingsCategory {
     Git,
     /// Integrated terminal panel settings.
     Terminal,
+    /// AI Agent provider and model settings.
+    Agent,
 }
 
 impl SettingsCategory {
@@ -36,6 +38,7 @@ impl SettingsCategory {
         Self::Analyzer,
         Self::Git,
         Self::Terminal,
+        Self::Agent,
     ];
 
     /// Stable identifier used for `ElementId`s.
@@ -48,6 +51,7 @@ impl SettingsCategory {
             Self::Analyzer => "settings-cat:analyzer",
             Self::Git => "settings-cat:git",
             Self::Terminal => "settings-cat:terminal",
+            Self::Agent => "settings-cat:agent",
         }
     }
 
@@ -61,6 +65,7 @@ impl SettingsCategory {
             Self::Analyzer => keys::SETTINGS_CAT_ANALYZER,
             Self::Git => keys::SETTINGS_CAT_GIT,
             Self::Terminal => keys::SETTINGS_CAT_TERMINAL,
+            Self::Agent => keys::SETTINGS_CAT_AGENT,
         }
     }
 }

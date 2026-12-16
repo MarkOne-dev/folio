@@ -4,6 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use folio_agent::migration::inspect_workspace_structure;
+use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig};
+use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
+use folio_agent::skills::{discover_skills, scaffold_migration_skill};
+use folio_agent::tools::restore_checkpoint;
 use folio_analyzer::default_analyzer;
 use folio_config::{
     AutoSaveMode, DiffModePreference, FolioConfig, LocalePreference, PdfProjectConfig,
@@ -51,6 +56,10 @@ use gpui_kit::{
     StyledImage as _, Subscription, Task, Window, div, img, point, px, relative,
 };
 
+use crate::agent_panel::{
+    AgentChatEntry, AgentPanelCallbacks, AgentPanelLabels, AgentPanelState, AgentThread,
+    render_agent_panel,
+};
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
@@ -189,6 +198,15 @@ pub struct FolioShell {
     terminal_input: Entity<InputState>,
     _terminal_sub: Subscription,
     pdf_studio: PdfStudioState,
+    agent_panel: AgentPanelState,
+    agent_prompt_input: Entity<InputState>,
+    _agent_prompt_sub: Subscription,
+    agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
+    agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
+    agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[allow(dead_code)]
+    agent_poll_task: Option<Task<()>>,
+    migration_banner_visible: bool,
     pdf_color_hex_input: Entity<InputState>,
     _pdf_color_hex_sub: Subscription,
     syncing_color_hex: bool,
@@ -316,6 +334,24 @@ impl FolioShell {
         let terminal_input = cx.new(|cx| InputState::new(window, cx));
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
+        let agent_prompt_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Ask Agent, type @ to attach files…")
+        });
+        let agent_prompt_sub = cx.subscribe_in(
+            &agent_prompt_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.send_agent_prompt(window, cx);
+                }
+                InputEvent::Change => {
+                    let val = input.read(cx).value().to_string();
+                    this.agent_panel.mention_query = extract_at_mention_query(&val);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -423,6 +459,14 @@ impl FolioShell {
             terminal_input,
             _terminal_sub: terminal_sub,
             pdf_studio: PdfStudioState::new(),
+            agent_panel: AgentPanelState::default(),
+            agent_prompt_input,
+            _agent_prompt_sub: agent_prompt_sub,
+            agent_event_rx: None,
+            agent_perm_tx: None,
+            agent_cancel: None,
+            agent_poll_task: None,
+            migration_banner_visible: false,
             pdf_color_hex_input,
             _pdf_color_hex_sub: pdf_color_hex_sub,
             syncing_color_hex: false,
@@ -2597,6 +2641,10 @@ impl FolioShell {
                 }
             })
         });
+        let report = inspect_workspace_structure(workspace.root());
+        self.migration_banner_visible = !report.is_folio_compliant;
+        self.agent_panel.skills = discover_skills(workspace.root());
+        self.agent_panel.attached_files.clear();
         self.workspace = Some(workspace);
         if let Some(ws) = &self.workspace {
             let entries = ws
@@ -3052,6 +3100,433 @@ impl FolioShell {
             .map(|buf| buf.format().as_str().to_owned())
     }
 
+    fn toggle_agent_panel(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent_panel.open = !self.agent_panel.open;
+        if self.agent_panel.open
+            && let Some(ws) = &self.workspace
+        {
+            self.agent_panel.skills = discover_skills(ws.root());
+        }
+        cx.notify();
+    }
+
+    fn start_agent_migration(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ws) = &mut self.workspace {
+            let _ = scaffold_migration_skill(ws.root());
+            let _ = ws.refresh_index();
+            self.agent_panel.skills = discover_skills(ws.root());
+        }
+        self.migration_banner_visible = false;
+        self.agent_panel.open = true;
+        self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
+        self.agent_panel
+            .threads
+            .push(AgentThread::new("Migrate project to Folio"));
+        self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        self.agent_prompt_input.update(cx, |state, cx| {
+            state.set_value(
+                "Analyze this workspace and restructure it into Folio's Docs-as-Code layout without losing content or assets.",
+                window,
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    fn send_agent_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_panel.running {
+            return;
+        }
+        let prompt = self.agent_prompt_input.read(cx).value().trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+
+        self.agent_prompt_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.agent_panel.mention_query = None;
+
+        let attached_files = std::mem::take(&mut self.agent_panel.attached_files);
+        let active_skill = self.agent_panel.active_skill.as_ref().and_then(|name| {
+            self.agent_panel
+                .skills
+                .iter()
+                .find(|s| &s.name == name)
+                .cloned()
+        });
+
+        let prior_messages: Vec<(bool, String)> = self
+            .agent_panel
+            .current_thread()
+            .map(|t| {
+                t.entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        AgentChatEntry::User { text, .. } => Some((true, text.clone())),
+                        AgentChatEntry::Assistant(text) => Some((false, text.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        {
+            let thread = self.agent_panel.current_thread_mut();
+            if thread.entries.is_empty() {
+                let short: String = prompt.chars().take(34).collect();
+                thread.title = short;
+            }
+            thread.entries.push(AgentChatEntry::User {
+                text: prompt.clone(),
+                files: attached_files.clone(),
+            });
+        }
+
+        let kind = match self.config.agent.provider.as_str() {
+            "openai" => AgentProviderKind::OpenAi,
+            _ => AgentProviderKind::Gemini,
+        };
+        let req = AgentTurnRequest {
+            workspace_root: ws.root().to_path_buf(),
+            provider: ProviderRequestConfig {
+                kind,
+                model: self.config.agent.model.clone(),
+                api_key: self.config.agent.api_key.clone(),
+                base_url: self.config.agent.base_url.clone(),
+            },
+            prior_messages,
+            prompt,
+            attached_files,
+            active_skill,
+            available_skills: self.agent_panel.skills.clone(),
+        };
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.agent_event_rx = Some(event_rx);
+        self.agent_perm_tx = Some(perm_tx);
+        self.agent_cancel = Some(Arc::clone(&cancel));
+        self.agent_panel.running = true;
+
+        std::thread::spawn(move || {
+            run_agent_turn(&req, &event_tx, &perm_rx, &cancel);
+        });
+
+        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn poll_agent_events(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(rx) = &self.agent_event_rx else {
+            return false;
+        };
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        if events.is_empty() {
+            return self.agent_panel.running;
+        }
+
+        let mut finished = false;
+        for ev in events {
+            match ev {
+                AgentEvent::AssistantText(text) => {
+                    self.agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .push(AgentChatEntry::Assistant(text));
+                }
+                AgentEvent::ToolStarted { id, name, summary } => {
+                    self.agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .push(AgentChatEntry::ToolCall {
+                            id,
+                            name,
+                            summary,
+                            ok: None,
+                            output: String::new(),
+                        });
+                }
+                AgentEvent::ToolFinished { id, ok, output, .. } => {
+                    self.agent_panel.pending_permission = None;
+                    for entry in self
+                        .agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .iter_mut()
+                        .rev()
+                    {
+                        if let AgentChatEntry::ToolCall {
+                            id: cid,
+                            ok: cok,
+                            output: cout,
+                            ..
+                        } = entry
+                            && cid == &id
+                        {
+                            *cok = Some(ok);
+                            *cout = output;
+                            break;
+                        }
+                    }
+                }
+                AgentEvent::PermissionRequired { id, command } => {
+                    self.agent_panel.pending_permission = Some((id, command));
+                }
+                AgentEvent::CheckpointUpdated(cp) => {
+                    self.agent_panel.current_thread_mut().checkpoint = Some(cp);
+                }
+                AgentEvent::TurnFinished => {
+                    self.agent_panel.running = false;
+                    self.agent_panel.pending_permission = None;
+                    finished = true;
+                }
+                AgentEvent::Error(err) => {
+                    self.agent_panel.running = false;
+                    self.agent_panel.pending_permission = None;
+                    self.agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .push(AgentChatEntry::Error(err));
+                    finished = true;
+                }
+            }
+        }
+
+        if finished && let Some(ws) = &mut self.workspace {
+            let _ = ws.refresh_index();
+            let entries = ws
+                .entries()
+                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                .chain(
+                    ws.asset_paths()
+                        .map(|path| (DocumentId::from_path(path), path.clone())),
+                );
+            self.file_tree = FileTree::from_entries(entries);
+            let report = inspect_workspace_structure(ws.root());
+            if report.is_folio_compliant {
+                self.migration_banner_visible = false;
+            }
+            self.refresh_git_data(cx);
+        }
+
+        cx.notify();
+        !finished
+    }
+
+    fn restore_agent_checkpoint(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let Some(cp) = self.agent_panel.current_thread_mut().checkpoint.take() else {
+            return;
+        };
+        if restore_checkpoint(ws.root(), &cp).is_ok() {
+            let _ = ws.refresh_index();
+            let entries = ws
+                .entries()
+                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                .chain(
+                    ws.asset_paths()
+                        .map(|path| (DocumentId::from_path(path), path.clone())),
+                );
+            self.file_tree = FileTree::from_entries(entries);
+            self.refresh_git_data(cx);
+        }
+        cx.notify();
+    }
+
+    fn render_migration_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .py_1p5()
+            .bg(cx.theme().secondary)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .child(Icon::new(LucideIcon::Sparkles).xsmall())
+                    .child(self.t(&LocalizedMessage::new(keys::AGENT_MIGRATION_BANNER))),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        Button::new("migration-banner-cta")
+                            .primary()
+                            .xsmall()
+                            .label(self.t(&LocalizedMessage::new(keys::AGENT_MIGRATION_CTA)))
+                            .on_click(cx.listener(Self::start_agent_migration)),
+                    )
+                    .child(
+                        Button::new("migration-banner-dismiss")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.migration_banner_visible = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn render_agent_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let model_badge: SharedString = if self.config.agent.model.trim().is_empty() {
+            self.config.agent.provider.clone().into()
+        } else {
+            self.config.agent.model.clone().into()
+        };
+        let labels = AgentPanelLabels {
+            title: self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)),
+            new_thread: self.t(&LocalizedMessage::new(keys::AGENT_NEW_THREAD)),
+            send: self.t(&LocalizedMessage::new(keys::AGENT_SEND)),
+            restore_checkpoint: self.t(&LocalizedMessage::new(keys::AGENT_RESTORE_CHECKPOINT)),
+            model_badge,
+        };
+        let workspace_files: Vec<PathBuf> = self
+            .workspace
+            .as_ref()
+            .map(|ws| {
+                ws.entries()
+                    .map(|e| e.relative_path().to_path_buf())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let callbacks = Self::build_agent_panel_callbacks(cx);
+
+        render_agent_panel(
+            &self.agent_panel,
+            &labels,
+            &self.agent_prompt_input,
+            &workspace_files,
+            callbacks,
+            cx,
+        )
+    }
+
+    fn build_agent_panel_callbacks(cx: &mut Context<Self>) -> AgentPanelCallbacks {
+        let entity = cx.entity();
+        let ent_sel = entity.clone();
+        let ent_perm = entity.clone();
+        let ent_skill = entity.clone();
+        let ent_attach = entity.clone();
+        let ent_remove = entity;
+
+        AgentPanelCallbacks {
+            close: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.open = false;
+                cx.notify();
+            })),
+            toggle_threads: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.threads_open = !this.agent_panel.threads_open;
+                cx.notify();
+            })),
+            new_thread: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel
+                    .threads
+                    .push(AgentThread::new("New thread"));
+                this.agent_panel.active_thread = this.agent_panel.threads.len().saturating_sub(1);
+                this.agent_panel.threads_open = false;
+                cx.notify();
+            })),
+            select_thread: Box::new(move |idx: usize, _, app| {
+                ent_sel.update(app, |this, cx| {
+                    if idx < this.agent_panel.threads.len() {
+                        this.agent_panel.active_thread = idx;
+                        this.agent_panel.threads_open = false;
+                        cx.notify();
+                    }
+                });
+            }),
+            send_or_stop: Box::new(cx.listener(|this, _, window, cx| {
+                if this.agent_panel.running {
+                    if let Some(cancel) = &this.agent_cancel {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    this.send_agent_prompt(window, cx);
+                }
+            })),
+            restore_checkpoint: Box::new(cx.listener(Self::restore_agent_checkpoint)),
+            respond_permission: Box::new(move |allowed: bool, _, app| {
+                ent_perm.update(app, |this, cx| {
+                    if let Some(tx) = &this.agent_perm_tx {
+                        let _ = tx.send(allowed);
+                    }
+                    this.agent_panel.pending_permission = None;
+                    cx.notify();
+                });
+            }),
+            toggle_skill: Box::new(move |name: String, _, app| {
+                ent_skill.update(app, |this, cx| {
+                    if this.agent_panel.active_skill.as_deref() == Some(name.as_str()) {
+                        this.agent_panel.active_skill = None;
+                    } else {
+                        this.agent_panel.active_skill = Some(name);
+                    }
+                    cx.notify();
+                });
+            }),
+            attach_file: Box::new(move |path: PathBuf, window, app| {
+                ent_attach.update(app, |this, cx| {
+                    if !this.agent_panel.attached_files.contains(&path) {
+                        this.agent_panel.attached_files.push(path);
+                    }
+                    this.agent_panel.mention_query = None;
+                    let current = this.agent_prompt_input.read(cx).value().to_string();
+                    if let Some(at_pos) = current.rfind('@') {
+                        let trimmed = current[..at_pos].to_owned();
+                        this.agent_prompt_input.update(cx, |state, cx| {
+                            state.set_value(&trimmed, window, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            }),
+            remove_attached_file: Box::new(move |idx: usize, _, app| {
+                ent_remove.update(app, |this, cx| {
+                    if idx < this.agent_panel.attached_files.len() {
+                        this.agent_panel.attached_files.remove(idx);
+                        cx.notify();
+                    }
+                });
+            }),
+        }
+    }
+
     fn render_title_bar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let preview_tooltip = self.t(&LocalizedMessage::new(keys::PREVIEW_ACTION_TOGGLE));
         let theme_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME));
@@ -3099,6 +3574,15 @@ impl FolioShell {
                     .tooltip(preview_tooltip)
                     .on_click(cx.listener(Self::toggle_preview)),
             )
+            .children(self.workspace.is_some().then(|| {
+                Button::new("shell-toggle-agent")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::Bot)
+                    .selected(self.agent_panel.open)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)))
+                    .on_click(cx.listener(Self::toggle_agent_panel))
+            }))
             .children(self.workspace.is_some().then(|| {
                 Button::new("shell-open-pdf-studio")
                     .ghost()
@@ -5247,6 +5731,65 @@ impl FolioShell {
                     ))
                     .into_any_element()
             }
+            SettingsCategory::Agent => {
+                let provider_label: SharedString = match self.config.agent.provider.as_str() {
+                    "openai" => "OpenAI",
+                    _ => "Gemini",
+                }
+                .into();
+                let model_label: SharedString = if self.config.agent.model.trim().is_empty() {
+                    "Default".into()
+                } else {
+                    self.config.agent.model.clone().into()
+                };
+                div()
+                    .v_flex()
+                    .child(render_action_row(
+                        self.t(&LocalizedMessage::new(keys::SETTINGS_AGENT_PROVIDER)),
+                        Button::new("settings-agent-provider")
+                            .outline()
+                            .small()
+                            .label(provider_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.config.agent.provider == "openai" {
+                                    "gemini".clone_into(&mut this.config.agent.provider);
+                                    AgentProviderKind::Gemini
+                                        .default_model()
+                                        .clone_into(&mut this.config.agent.model);
+                                } else {
+                                    "openai".clone_into(&mut this.config.agent.provider);
+                                    AgentProviderKind::OpenAi
+                                        .default_model()
+                                        .clone_into(&mut this.config.agent.model);
+                                }
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
+                    .child(render_action_row(
+                        "Model".into(),
+                        Button::new("settings-agent-model")
+                            .outline()
+                            .small()
+                            .label(model_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.agent.model = match (
+                                    this.config.agent.provider.as_str(),
+                                    this.config.agent.model.as_str(),
+                                ) {
+                                    ("openai", "gpt-4o-mini") => "gpt-4o".to_owned(),
+                                    ("openai", _) => "gpt-4o-mini".to_owned(),
+                                    (_, "gemini-2.5-flash") => "gemini-2.5-pro".to_owned(),
+                                    _ => "gemini-2.5-flash".to_owned(),
+                                };
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                        cx,
+                    ))
+                    .into_any_element()
+            }
         }
     }
 
@@ -6402,6 +6945,37 @@ impl Render for FolioShell {
             self.save_all_dirty_buffers(cx);
         }
         self.was_window_active = window_active;
+        let center_with_banner = if self.migration_banner_visible && self.workspace.is_some() {
+            div()
+                .size_full()
+                .v_flex()
+                .child(self.render_migration_banner(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_editor_area(cx)),
+                )
+                .into_any_element()
+        } else {
+            self.render_editor_area(cx).into_any_element()
+        };
+
+        let center_and_agent = if self.agent_panel.open {
+            h_resizable("shell-agent-split")
+                .child(resizable_panel().child(center_with_banner))
+                .child(
+                    resizable_panel()
+                        .size(px(360.0))
+                        .size_range(px(280.0)..px(560.0))
+                        .child(self.render_agent_dock(cx)),
+                )
+                .into_any_element()
+        } else {
+            center_with_banner
+        };
+
         let workspace = if self.sidebar_open {
             h_resizable("shell-workspace-split")
                 .child(
@@ -6410,10 +6984,10 @@ impl Render for FolioShell {
                         .size_range(px(180.0)..px(420.0))
                         .child(self.render_sidebar(cx)),
                 )
-                .child(resizable_panel().child(self.render_editor_area(cx)))
+                .child(resizable_panel().child(center_and_agent))
                 .into_any_element()
         } else {
-            self.render_editor_area(cx).into_any_element()
+            center_and_agent
         };
 
         let title_bar = self.render_title_bar(cx).into_any_element();
@@ -6691,4 +7265,17 @@ fn editor_language_for(format: &DocumentFormat, path: Option<&Path>) -> &'static
         "zig" => "zig",
         _ => "",
     }
+}
+
+fn extract_at_mention_query(input: &str) -> Option<String> {
+    let pos = input.rfind('@')?;
+    let before_ok = pos == 0 || input.as_bytes()[pos - 1].is_ascii_whitespace();
+    if !before_ok {
+        return None;
+    }
+    let query = &input[pos + 1..];
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(query.to_owned())
 }

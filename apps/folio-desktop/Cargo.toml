@@ -13,6 +13,7 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 arborium-typst = "2"
 dirs.workspace = true
+folio-agent.workspace = true
 folio-analyzer.workspace = true
 folio-config.workspace = true
 folio-core.workspace = true

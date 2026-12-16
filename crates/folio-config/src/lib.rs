@@ -263,6 +263,31 @@ impl Default for TerminalConfig {
     }
 }
 
+/// AI Agent panel provider and model preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    /// Provider identifier (`gemini` or `openai`).
+    pub provider: String,
+    /// Model name (empty uses provider default).
+    pub model: String,
+    /// Optional explicit API key (falls back to `GEMINI_API_KEY` / `OPENAI_API_KEY`).
+    pub api_key: Option<String>,
+    /// Optional OpenAI-compatible base URL.
+    pub base_url: Option<String>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            provider: "gemini".to_owned(),
+            model: "gemini-2.5-flash".to_owned(),
+            api_key: None,
+            base_url: None,
+        }
+    }
+}
+
 /// Complete typed Folio configuration document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -279,6 +304,8 @@ pub struct FolioConfig {
     pub git: GitConfig,
     /// Integrated terminal settings.
     pub terminal: TerminalConfig,
+    /// AI Agent panel settings.
+    pub agent: AgentConfig,
 }
 
 impl FolioConfig {
