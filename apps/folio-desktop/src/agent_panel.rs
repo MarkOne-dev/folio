@@ -341,7 +341,6 @@ pub fn render_agent_panel<V: 'static>(
 
     let new_thread_menu = state.new_thread_menu_open.then(|| {
         render_new_thread_menu(
-            &state.external_agents,
             &state.acp_registry,
             &state.installed_acp_ids,
             &start_kind_rc,
@@ -670,7 +669,6 @@ pub fn render_agent_panel<V: 'static>(
 
 #[expect(clippy::too_many_lines)]
 fn render_new_thread_menu<V: 'static>(
-    external_agents: &[ExternalAgentSpec],
     acp_registry: &[AcpRegistryAgent],
     installed_acp_ids: &BTreeSet<String>,
     on_start: &Rc<AgentArgCb<ThreadKind>>,
@@ -741,85 +739,54 @@ fn render_new_thread_menu<V: 'static>(
                 .child("External Agents"),
         );
 
-    for (idx, agent) in acp_registry
+    let installed_acp: Vec<&AcpRegistryAgent> = acp_registry
         .iter()
         .filter(|a| installed_acp_ids.contains(&a.id))
-        .enumerate()
-    {
-        let cb = Rc::clone(on_start);
-        let kind = ThreadKind::AcpAgent {
-            id: agent.id.clone(),
-            name: agent.name.clone(),
-        };
-        menu = menu.child(
-            div()
-                .id(ElementId::Name(format!("agent-acp-{idx}").into()))
-                .w_full()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_2()
-                .py_1p5()
-                .rounded(cx.theme().radius)
-                .text_xs()
-                .text_color(cx.theme().popover_foreground)
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().secondary))
-                .on_click(move |_, win, app| cb(kind.clone(), win, app))
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(Icon::new(LucideIcon::Bot).xsmall())
-                        .child(agent.name.clone()),
-                )
-                .child(div().text_xs().text_color(cx.theme().primary).child("ACP")),
-        );
-    }
+        .collect();
 
-    for (idx, spec) in external_agents.iter().enumerate() {
-        let cb = Rc::clone(on_start);
-        let kind = ThreadKind::ExternalAgent {
-            name: spec.name.clone(),
-            command: spec.command.clone(),
-        };
+    if installed_acp.is_empty() {
         menu = menu.child(
             div()
-                .id(ElementId::Name(format!("agent-ext-{idx}").into()))
-                .w_full()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
                 .px_2()
-                .py_1p5()
-                .rounded(cx.theme().radius)
+                .py_1()
                 .text_xs()
-                .text_color(if spec.installed {
-                    cx.theme().popover_foreground
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().secondary))
-                .on_click(move |_, win, app| cb(kind.clone(), win, app))
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(Icon::new(LucideIcon::Bot).xsmall())
-                        .child(spec.name.clone()),
-                )
-                .children((!spec.installed).then(|| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("CLI")
-                })),
+                .text_color(cx.theme().muted_foreground)
+                .child("No ACP agents installed"),
         );
+    } else {
+        for (idx, agent) in installed_acp.into_iter().enumerate() {
+            let cb = Rc::clone(on_start);
+            let kind = ThreadKind::AcpAgent {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+            };
+            menu = menu.child(
+                div()
+                    .id(ElementId::Name(format!("agent-acp-{idx}").into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .text_xs()
+                    .text_color(cx.theme().popover_foreground)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary))
+                    .on_click(move |_, win, app| cb(kind.clone(), win, app))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(LucideIcon::Bot).xsmall())
+                            .child(agent.name.clone()),
+                    )
+                    .child(div().text_xs().text_color(cx.theme().primary).child("ACP")),
+            );
+        }
     }
 
     menu.child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
@@ -839,7 +806,7 @@ fn render_new_thread_menu<V: 'static>(
                 .hover(|s| s.bg(cx.theme().secondary))
                 .on_click(move |ev, win, app| cb_settings(ev, win, app))
                 .child(Icon::new(IconName::Plus).xsmall())
-                .child("Add More Agents / Keys"),
+                .child("ACP Registry…"),
         )
         .into_any_element()
 }

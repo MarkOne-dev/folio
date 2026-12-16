@@ -165,6 +165,7 @@ pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, AgentError> {
     let cache_path = folio_acp_root().join("registry.json");
 
     if let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent("Folio/0.1")
         .timeout(std::time::Duration::from_secs(12))
         .build()
         && let Ok(resp) = client.get(ACP_REGISTRY_URL).send()
@@ -273,6 +274,7 @@ pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand,
         fs::create_dir_all(&dest_dir)?;
 
         let client = reqwest::blocking::Client::builder()
+            .user_agent("Folio/0.1")
             .timeout(std::time::Duration::from_secs(120))
             .build()
             .map_err(|err| AgentError::Provider(err.to_string()))?;

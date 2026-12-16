@@ -91,6 +91,12 @@ use crate::pty_terminal::PtyTerminalSession;
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
 use crate::syntax_theme::apply_folio_highlight_theme;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentSettingsTab {
+    Providers,
+    AcpRegistry,
+}
+
 /// Active view shown inside the left sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarMode {
@@ -216,6 +222,7 @@ pub struct FolioShell {
     acp_registry_filter: String,
     acp_registry_only_installed: Option<bool>,
     acp_registry_status: Option<String>,
+    agent_settings_tab: AgentSettingsTab,
     agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
     agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
     agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -554,6 +561,7 @@ impl FolioShell {
             acp_registry_filter: String::new(),
             acp_registry_only_installed: None,
             acp_registry_status: None,
+            agent_settings_tab: AgentSettingsTab::Providers,
             agent_event_rx: None,
             agent_perm_tx: None,
             agent_cancel: None,
@@ -3806,6 +3814,7 @@ impl FolioShell {
             open_settings: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.new_thread_menu_open = false;
                 this.settings_category = SettingsCategory::Agent;
+                this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
                 this.settings_open = true;
                 cx.notify();
             })),
@@ -4140,8 +4149,283 @@ impl FolioShell {
         cx.notify();
     }
 
+    fn render_agent_settings_tabbed(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_providers = self.agent_settings_tab == AgentSettingsTab::Providers;
+        let is_acp = self.agent_settings_tab == AgentSettingsTab::AcpRegistry;
+
+        let tab_bar = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                if is_providers {
+                    Button::new("agent-tab-providers").primary()
+                } else {
+                    Button::new("agent-tab-providers").ghost()
+                }
+                .xsmall()
+                .label("LLM Providers")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.agent_settings_tab = AgentSettingsTab::Providers;
+                    cx.notify();
+                })),
+            )
+            .child(
+                if is_acp {
+                    Button::new("agent-tab-acp").primary()
+                } else {
+                    Button::new("agent-tab-acp").ghost()
+                }
+                .xsmall()
+                .label(format!(
+                    "ACP Registry ({})",
+                    self.agent_panel.acp_registry.len()
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
+                    cx.notify();
+                })),
+            );
+
+        let content = if is_providers {
+            self.render_llm_providers_settings(cx).into_any_element()
+        } else {
+            self.render_acp_registry_settings(cx).into_any_element()
+        };
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_4()
+            .child(tab_bar)
+            .child(content)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_llm_providers_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_provider = AgentProviderKind::from_id(&self.config.agent.provider);
+        let active_model = if self.config.agent.model.trim().is_empty() {
+            active_provider.default_model().to_owned()
+        } else {
+            self.config.agent.model.clone()
+        };
+
+        let mut provider_pills = div().w_full().h_flex().flex_wrap().gap_1p5();
+        for (idx, provider) in AgentProviderKind::ALL.iter().enumerate() {
+            let selected = *provider == active_provider;
+            let prov = *provider;
+            provider_pills = provider_pills.child(
+                if selected {
+                    Button::new(ElementId::Name(format!("agent-prov-pill-{idx}").into())).primary()
+                } else {
+                    Button::new(ElementId::Name(format!("agent-prov-pill-{idx}").into())).outline()
+                }
+                .small()
+                .label(provider.display_name())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    prov.id().clone_into(&mut this.config.agent.provider);
+                    prov.default_model()
+                        .clone_into(&mut this.config.agent.model);
+                    this.agent_connection_status = None;
+                    this.persist_config();
+                    cx.notify();
+                })),
+            );
+        }
+
+        let key_configured = match active_provider {
+            AgentProviderKind::Gemini => self
+                .config
+                .agent
+                .gemini_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::OpenAi => self
+                .config
+                .agent
+                .openai_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::Anthropic => self
+                .config
+                .agent
+                .anthropic_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::OpenRouter => self
+                .config
+                .agent
+                .openrouter_api_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            AgentProviderKind::Ollama => true,
+        };
+        let env_configured = active_provider
+            .env_var_name()
+            .and_then(|v| std::env::var(v).ok())
+            .is_some_and(|s| !s.trim().is_empty());
+
+        let (status_badge, status_color) = if active_provider == AgentProviderKind::Ollama {
+            ("Local (no key needed)", cx.theme().success)
+        } else if key_configured {
+            ("Key saved", cx.theme().success)
+        } else if env_configured {
+            ("Using env var", cx.theme().primary)
+        } else {
+            ("Missing API key", cx.theme().warning)
+        };
+
+        let key_row = match active_provider {
+            AgentProviderKind::Gemini => Some(render_action_row(
+                "Gemini API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_gemini_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::OpenAi => Some(render_action_row(
+                "OpenAI API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_openai_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::Anthropic => Some(render_action_row(
+                "Anthropic API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_anthropic_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::OpenRouter => Some(render_action_row(
+                "OpenRouter API Key".into(),
+                div().w(px(280.0)).child(
+                    Input::new(&self.agent_openrouter_key_input)
+                        .small()
+                        .mask_toggle(),
+                ),
+                cx,
+            )),
+            AgentProviderKind::Ollama => None,
+        };
+
+        let card = div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .p_4()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(active_provider.display_name()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().background)
+                                    .text_color(status_color)
+                                    .child(status_badge),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .children(self.agent_connection_status.as_ref().map(|status| {
+                                div()
+                                    .text_xs()
+                                    .text_color(if status.starts_with("Error") {
+                                        cx.theme().danger
+                                    } else {
+                                        cx.theme().success
+                                    })
+                                    .child(status.clone())
+                            }))
+                            .child(
+                                Button::new("settings-agent-test-conn")
+                                    .outline()
+                                    .small()
+                                    .label("Test & Discover")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.agent_connection_status = Some("Checking…".to_owned());
+                                        this.refresh_agent_discovered_models(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(render_action_row(
+                "Default Model".into(),
+                Button::new("settings-agent-model")
+                    .outline()
+                    .small()
+                    .label(active_model)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let kind = AgentProviderKind::from_id(&this.config.agent.provider);
+                        let presets = kind.preset_models();
+                        let cur = this.config.agent.model.as_str();
+                        let next_idx = presets
+                            .iter()
+                            .position(|m| *m == cur)
+                            .map_or(0, |i| (i + 1) % presets.len());
+                        presets[next_idx].clone_into(&mut this.config.agent.model);
+                        this.persist_config();
+                        cx.notify();
+                    })),
+                cx,
+            ))
+            .children(key_row)
+            .children((active_provider == AgentProviderKind::Ollama).then(|| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Expects local Ollama server at http://localhost:11434. Click Test & Discover to load installed models.")
+            }));
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .child(provider_pills)
+            .child(card)
+    }
+
     #[expect(clippy::too_many_lines)]
     fn render_acp_registry_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let total_count = self.agent_panel.acp_registry.len();
+        let installed_count = self.agent_panel.installed_acp_ids.len();
         let needle = self.acp_registry_filter.trim().to_ascii_lowercase();
         let filtered: Vec<&AcpRegistryAgent> = self
             .agent_panel
@@ -4159,116 +4443,141 @@ impl FolioShell {
                     || a.description.to_ascii_lowercase().contains(&needle);
                 matches_tab && matches_query
             })
-            .take(40)
+            .take(50)
             .collect();
 
         let mut list = div()
             .id("acp-registry-list")
             .w_full()
-            .max_h(px(280.0))
+            .max_h(px(420.0))
             .overflow_y_scrollbar()
             .v_flex()
-            .gap_1p5();
+            .gap_2();
 
-        for (idx, agent) in filtered.into_iter().enumerate() {
-            let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
-            let agent_owned = agent.clone();
-            let id_remove = agent.id.clone();
-            let kind_open = ThreadKind::AcpAgent {
-                id: agent.id.clone(),
-                name: agent.name.clone(),
-            };
-
+        if filtered.is_empty() {
             list = list.child(
                 div()
-                    .id(ElementId::Name(format!("acp-reg-row-{idx}").into()))
                     .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .p_2()
-                    .rounded(cx.theme().radius)
+                    .p_6()
+                    .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_0p5()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(cx.theme().foreground)
-                                            .child(agent.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("v{} · {}", agent.version, agent.id)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(agent.description.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_1()
-                            .children(installed.then(|| {
-                                Button::new(ElementId::Name(format!("acp-open-{idx}").into()))
-                                    .primary()
-                                    .xsmall()
-                                    .label("Open")
-                                    .on_click(cx.listener(move |this, _, win, cx| {
-                                        this.settings_open = false;
-                                        this.agent_panel.open = true;
-                                        this.start_new_agent_thread_kind(&kind_open, win, cx);
-                                    }))
-                            }))
-                            .child(if installed {
-                                Button::new(ElementId::Name(format!("acp-remove-{idx}").into()))
-                                    .outline()
-                                    .xsmall()
-                                    .label("Remove")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_acp_registry_agent(&id_remove, cx);
-                                    }))
-                            } else {
-                                Button::new(ElementId::Name(format!("acp-install-{idx}").into()))
-                                    .primary()
-                                    .xsmall()
-                                    .label("Install")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.install_acp_registry_agent(agent_owned.clone(), cx);
-                                    }))
-                            }),
-                    ),
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No matching ACP agents found. Click Refresh to sync the official registry."),
             );
+        } else {
+            for (idx, agent) in filtered.into_iter().enumerate() {
+                let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
+                let agent_owned = agent.clone();
+                let id_remove = agent.id.clone();
+                let kind_open = ThreadKind::AcpAgent {
+                    id: agent.id.clone(),
+                    name: agent.name.clone(),
+                };
+
+                list = list.child(
+                    div()
+                        .id(ElementId::Name(format!("acp-reg-row-{idx}").into()))
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3p5()
+                        .py_2p5()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().foreground)
+                                                .child(agent.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("v{}", agent.version)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("ID: {}", agent.id)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(agent.description.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .children(installed.then(|| {
+                                    Button::new(ElementId::Name(format!("acp-open-{idx}").into()))
+                                        .primary()
+                                        .small()
+                                        .label("Open")
+                                        .on_click(cx.listener(move |this, _, win, cx| {
+                                            this.settings_open = false;
+                                            this.agent_panel.open = true;
+                                            this.start_new_agent_thread_kind(&kind_open, win, cx);
+                                        }))
+                                }))
+                                .child(if installed {
+                                    Button::new(ElementId::Name(format!("acp-remove-{idx}").into()))
+                                        .outline()
+                                        .small()
+                                        .label("Remove")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_acp_registry_agent(&id_remove, cx);
+                                        }))
+                                } else {
+                                    Button::new(ElementId::Name(
+                                        format!("acp-install-{idx}").into(),
+                                    ))
+                                    .primary()
+                                    .small()
+                                    .label("Install")
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.install_acp_registry_agent(
+                                                agent_owned.clone(),
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                }),
+                        ),
+                );
+            }
         }
 
         div()
             .w_full()
             .v_flex()
-            .gap_2()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .gap_3()
             .child(
                 div()
                     .w_full()
@@ -4277,18 +4586,19 @@ impl FolioShell {
                     .justify_between()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().foreground)
-                            .child("ACP Registry (External Agents)"),
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{total_count} official ACP agents · {installed_count} installed"
+                            )),
                     )
                     .child(
                         Button::new("acp-registry-refresh")
                             .outline()
-                            .xsmall()
+                            .small()
                             .label("Refresh")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.acp_registry_status = Some("Refreshing…".to_owned());
+                                this.acp_registry_status = Some("Syncing registry…".to_owned());
                                 Self::refresh_acp_registry(cx);
                                 cx.notify();
                             })),
@@ -4297,7 +4607,7 @@ impl FolioShell {
             .children(self.acp_registry_status.as_ref().map(|status| {
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.theme().primary)
                     .child(status.clone())
             }))
             .child(
@@ -4305,41 +4615,62 @@ impl FolioShell {
                     .w_full()
                     .h_flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         div()
                             .flex_1()
                             .child(Input::new(&self.acp_registry_filter_input).small()),
                     )
                     .child(
-                        Button::new("acp-filter-all")
-                            .outline()
-                            .xsmall()
-                            .label("All")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.acp_registry_only_installed = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("acp-filter-installed")
-                            .outline()
-                            .xsmall()
-                            .label("Installed")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.acp_registry_only_installed = Some(true);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("acp-filter-available")
-                            .outline()
-                            .xsmall()
-                            .label("Available")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.acp_registry_only_installed = Some(false);
-                                cx.notify();
-                            })),
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                if self.acp_registry_only_installed.is_none() {
+                                    Button::new("acp-filter-all").primary()
+                                } else {
+                                    Button::new("acp-filter-all").outline()
+                                }
+                                .small()
+                                .label("All")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.acp_registry_only_installed = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                if self.acp_registry_only_installed == Some(true) {
+                                    Button::new("acp-filter-installed").primary()
+                                } else {
+                                    Button::new("acp-filter-installed").outline()
+                                }
+                                .small()
+                                .label("Installed")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.acp_registry_only_installed = Some(true);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                if self.acp_registry_only_installed == Some(false) {
+                                    Button::new("acp-filter-available").primary()
+                                } else {
+                                    Button::new("acp-filter-available").outline()
+                                }
+                                .small()
+                                .label("Not Installed")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.acp_registry_only_installed = Some(false);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     ),
             )
             .child(list)
@@ -6631,154 +6962,7 @@ impl FolioShell {
                     ))
                     .into_any_element()
             }
-            SettingsCategory::Agent => {
-                let provider_label: SharedString = match self.config.agent.provider.as_str() {
-                    "openai" => "OpenAI",
-                    "anthropic" => "Claude (Anthropic)",
-                    _ => "Gemini",
-                }
-                .into();
-                let model_label: SharedString = if self.config.agent.model.trim().is_empty() {
-                    "Default".into()
-                } else {
-                    self.config.agent.model.clone().into()
-                };
-                div()
-                    .v_flex()
-                    .gap_2()
-                    .child(render_action_row(
-                        self.t(&LocalizedMessage::new(keys::SETTINGS_AGENT_PROVIDER)),
-                        Button::new("settings-agent-provider")
-                            .outline()
-                            .small()
-                            .label(provider_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                match this.config.agent.provider.as_str() {
-                                    "gemini" => {
-                                        "openai".clone_into(&mut this.config.agent.provider);
-                                        AgentProviderKind::OpenAi
-                                            .default_model()
-                                            .clone_into(&mut this.config.agent.model);
-                                    }
-                                    "openai" => {
-                                        "anthropic".clone_into(&mut this.config.agent.provider);
-                                        AgentProviderKind::Anthropic
-                                            .default_model()
-                                            .clone_into(&mut this.config.agent.model);
-                                    }
-                                    "anthropic" => {
-                                        "open_router".clone_into(&mut this.config.agent.provider);
-                                        AgentProviderKind::OpenRouter
-                                            .default_model()
-                                            .clone_into(&mut this.config.agent.model);
-                                    }
-                                    "open_router" => {
-                                        "ollama".clone_into(&mut this.config.agent.provider);
-                                        AgentProviderKind::Ollama
-                                            .default_model()
-                                            .clone_into(&mut this.config.agent.model);
-                                    }
-                                    _ => {
-                                        "gemini".clone_into(&mut this.config.agent.provider);
-                                        AgentProviderKind::Gemini
-                                            .default_model()
-                                            .clone_into(&mut this.config.agent.model);
-                                    }
-                                }
-                                this.agent_connection_status = None;
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        "Model".into(),
-                        Button::new("settings-agent-model")
-                            .outline()
-                            .small()
-                            .label(model_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let kind = AgentProviderKind::from_id(&this.config.agent.provider);
-                                let presets = kind.preset_models();
-                                let cur = this.config.agent.model.as_str();
-                                let next_idx = presets
-                                    .iter()
-                                    .position(|m| *m == cur)
-                                    .map_or(0, |i| (i + 1) % presets.len());
-                                presets[next_idx].clone_into(&mut this.config.agent.model);
-                                this.persist_config();
-                                cx.notify();
-                            })),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        "Connection".into(),
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .children(self.agent_connection_status.as_ref().map(|status| {
-                                div()
-                                    .text_xs()
-                                    .text_color(if status.starts_with("Error") {
-                                        cx.theme().danger
-                                    } else {
-                                        cx.theme().success
-                                    })
-                                    .child(status.clone())
-                            }))
-                            .child(
-                                Button::new("settings-agent-test-conn")
-                                    .outline()
-                                    .small()
-                                    .label("Test & Discover")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.agent_connection_status = Some("Checking…".to_owned());
-                                        this.refresh_agent_discovered_models(cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        "Gemini API Key".into(),
-                        div().w(px(260.0)).child(
-                            Input::new(&self.agent_gemini_key_input)
-                                .small()
-                                .mask_toggle(),
-                        ),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        "OpenAI API Key".into(),
-                        div().w(px(260.0)).child(
-                            Input::new(&self.agent_openai_key_input)
-                                .small()
-                                .mask_toggle(),
-                        ),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        "Anthropic API Key".into(),
-                        div().w(px(260.0)).child(
-                            Input::new(&self.agent_anthropic_key_input)
-                                .small()
-                                .mask_toggle(),
-                        ),
-                        cx,
-                    ))
-                    .child(render_action_row(
-                        "OpenRouter API Key".into(),
-                        div().w(px(260.0)).child(
-                            Input::new(&self.agent_openrouter_key_input)
-                                .small()
-                                .mask_toggle(),
-                        ),
-                        cx,
-                    ))
-                    .child(self.render_acp_registry_settings(cx))
-                    .into_any_element()
-            }
+            SettingsCategory::Agent => self.render_agent_settings_tabbed(cx).into_any_element(),
         }
     }
 
