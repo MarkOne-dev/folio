@@ -338,6 +338,13 @@ impl FolioShell {
             ThemePreference::Dark => ThemeMode::Dark,
         };
         Theme::change(theme_mode, Some(window), cx);
+        {
+            let theme = Theme::global_mut(cx);
+            theme.font_size = px(f32::from(config.general.ui_font_size_px.clamp(11, 24)));
+            if let Some(ref family) = config.general.ui_font_family {
+                theme.font_family = family.clone().into();
+            }
+        }
         window.set_rem_size(px(f32::from(config.general.ui_font_size_px.clamp(11, 24))));
         apply_folio_highlight_theme(cx, theme_mode == ThemeMode::Dark);
         let palette_input = cx.new(|cx| InputState::new(window, cx));
@@ -1849,6 +1856,15 @@ impl FolioShell {
         cx.notify();
     }
 
+    fn apply_ui_typography_to_theme(&self, cx: &mut Context<Self>) {
+        let size = px(f32::from(self.config.general.ui_font_size_px.clamp(11, 24)));
+        let theme = Theme::global_mut(cx);
+        theme.font_size = size;
+        if let Some(ref family) = self.config.general.ui_font_family {
+            theme.font_family = family.clone().into();
+        }
+    }
+
     fn apply_font_choice(&mut self, family: Option<String>, cx: &mut Context<Self>) {
         let Some(target) = self.font_picker_target.take() else {
             return;
@@ -1856,6 +1872,12 @@ impl FolioShell {
         match target {
             FontPickerTarget::UiSettings => {
                 self.config.general.ui_font_family = family;
+                if self.config.general.ui_font_family.is_none() {
+                    let mode = cx.theme().mode;
+                    Theme::change(mode, None, cx);
+                    apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
+                }
+                self.apply_ui_typography_to_theme(cx);
                 self.persist_config();
             }
             FontPickerTarget::EditorSettings => {
@@ -2692,6 +2714,7 @@ impl FolioShell {
         self.config.general.theme = pref;
         self.persist_config();
         Theme::change(next, Some(window), cx);
+        self.apply_ui_typography_to_theme(cx);
         apply_folio_highlight_theme(cx, next == ThemeMode::Dark);
         Arc::make_mut(&mut self.typst_block_cache).clear();
         if self.config.preview.auto_compile {
@@ -8162,6 +8185,7 @@ impl FolioShell {
                                 .ui_font_size_px
                                 .saturating_sub(1)
                                 .max(11);
+                            this.apply_ui_typography_to_theme(cx);
                             window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
                             this.persist_config();
                             cx.notify();
@@ -8169,6 +8193,7 @@ impl FolioShell {
                         cx.listener(|this, _, window, cx| {
                             this.config.general.ui_font_size_px =
                                 (this.config.general.ui_font_size_px + 1).min(24);
+                            this.apply_ui_typography_to_theme(cx);
                             window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
                             this.persist_config();
                             cx.notify();
@@ -9018,6 +9043,10 @@ impl FolioShell {
                     .label("Reset defaults")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.config = FolioConfig::default();
+                        let mode = cx.theme().mode;
+                        Theme::change(mode, Some(window), cx);
+                        apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
+                        this.apply_ui_typography_to_theme(cx);
                         window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
                         this.persist_config();
                         cx.notify();
