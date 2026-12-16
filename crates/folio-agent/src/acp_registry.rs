@@ -196,6 +196,44 @@ pub struct AcpQuotaSnapshot {
     pub groups: Vec<AcpQuotaGroup>,
 }
 
+/// Plan tier metadata advertised in `_meta.antigravity.tier` of `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpTierInfo {
+    /// Human-readable plan name (e.g. `Antigravity Starter Quota`, `Google AI Pro`).
+    pub name: String,
+    /// Plan identifier (e.g. `free-tier`, `pro-tier`).
+    #[serde(default)]
+    pub id: String,
+    /// Optional upgrade URL.
+    #[serde(default)]
+    pub upgrade_uri: Option<String>,
+}
+
+/// Server capabilities discovered during ACP `initialize`.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpServerCapabilities {
+    /// Whether `agentCapabilities.auth.logout` is advertised.
+    pub supports_logout: bool,
+    /// Whether `sessionCapabilities.resume` is advertised.
+    pub supports_resume: bool,
+    /// Whether `loadSession` / `sessionCapabilities.load` is advertised.
+    pub supports_load: bool,
+    /// Whether `sessionCapabilities.fork` is advertised.
+    pub supports_fork: bool,
+    /// Whether `sessionCapabilities.close` is advertised.
+    pub supports_close: bool,
+    /// Whether `promptCapabilities.image` is advertised.
+    pub supports_image: bool,
+    /// Whether `promptCapabilities.embeddedContext` is advertised.
+    pub supports_embedded_context: bool,
+    /// Whether `sessionCapabilities.additionalDirectories` is advertised.
+    pub supports_additional_dirs: bool,
+    /// Whether `_meta.antigravity.systemPrompt.append` is advertised.
+    pub supports_system_prompt_append: bool,
+}
+
 /// Concrete command + args ready to spawn as an ACP server subprocess.
 #[derive(Debug, Clone)]
 pub struct AcpResolvedCommand {

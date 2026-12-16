@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use folio_agent::acp::AcpSessionHandle;
+use folio_agent::acp::{AcpSessionHandle, AcpSessionOptions};
 use folio_agent::acp_registry::{
     AcpRegistryAgent, fetch_acp_registry, fetch_antigravity_usage, install_acp_agent,
     remove_acp_agent, resolve_installed_acp_command,
@@ -3166,6 +3166,7 @@ impl FolioShell {
             title: thread.title.clone(),
             kind: thread.kind.clone(),
             updated_epoch_secs: now_epoch_secs(),
+            acp_session_id: thread.acp_session_id.clone(),
             messages,
         };
         self.agent_panel.thread_store.upsert_thread(persisted);
@@ -3466,7 +3467,7 @@ impl FolioShell {
                 self.agent_panel.pulse_tick = 0;
                 self.agent_panel.turn_started_epoch = Some(now_epoch_secs());
                 self.agent_cancel = Some(Arc::clone(&session.cancelled));
-                session.send_prompt(prompt);
+                session.send_prompt_with_attachments(prompt, attached_files);
             }
             cx.notify();
             return;
@@ -3540,24 +3541,36 @@ impl FolioShell {
         for ev in events {
             match ev {
                 AgentEvent::AcpReady {
+                    session_id,
                     models,
                     current_model_id,
                     modes,
                     current_mode_id,
                     config_options,
-                    supports_logout,
-                    ..
+                    tier,
+                    capabilities,
                 } => {
                     let thread = self.agent_panel.current_thread_mut();
                     thread.acp_connecting = false;
                     thread.acp_auth_prompt = None;
+                    thread.acp_session_id = Some(session_id);
                     thread.acp_models = models;
                     thread.acp_current_model = current_model_id;
                     thread.acp_modes = modes;
                     thread.acp_current_mode = current_mode_id;
                     thread.acp_config_options = config_options;
-                    thread.acp_supports_logout = supports_logout;
+                    thread.acp_tier = tier;
+                    thread.acp_capabilities = capabilities;
                     self.agent_panel.running = false;
+                    self.persist_active_agent_thread();
+                }
+                AgentEvent::AcpForked { session_id } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_session_id = Some(session_id.clone());
+                    thread.entries.push(AgentChatEntry::Assistant(format!(
+                        "Forked into new ACP session `{session_id}`."
+                    )));
+                    self.persist_active_agent_thread();
                 }
                 AgentEvent::AcpAuthRequired {
                     agent_name,
@@ -3740,22 +3753,33 @@ impl FolioShell {
             ws_root
         };
 
-        if let Some(thread) = self
+        let resume_session_id = self
             .agent_panel
             .threads
             .iter_mut()
             .find(|t| t.id == thread_id)
-        {
-            thread.acp_connecting = true;
-            thread.acp_auth_prompt = None;
-        }
+            .and_then(|thread| {
+                thread.acp_connecting = true;
+                thread.acp_auth_prompt = None;
+                thread.acp_session_id.clone()
+            });
 
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let (perm_tx, perm_rx) = std::sync::mpsc::channel();
         self.agent_event_rx = Some(event_rx);
         self.agent_perm_tx = Some(perm_tx);
 
-        let handle = AcpSessionHandle::spawn(cmd, &cwd, agent_name, event_tx, perm_rx);
+        let options = AcpSessionOptions {
+            resume_session_id,
+            system_prompt_append: Some(
+                "You are running inside Folio IDE. Respect the Folio workspace layout (src/, assets/, typst/, templates/, folio.toml) and verify Typst builds when editing .typ files."
+                    .to_owned(),
+            ),
+            additional_directories: Vec::new(),
+            mcp_servers: Vec::new(),
+        };
+        let handle =
+            AcpSessionHandle::spawn_with_options(cmd, &cwd, agent_name, options, event_tx, perm_rx);
         self.agent_cancel = Some(Arc::clone(&handle.cancelled));
         self.acp_sessions.insert(thread_id.to_owned(), handle);
 
@@ -4342,13 +4366,30 @@ impl FolioShell {
                 if let Some(session) = this.acp_sessions.get(&tid) {
                     let thread = this.agent_panel.current_thread_mut();
                     thread.acp_connecting = true;
+                    thread.acp_session_id = None;
                     thread.acp_models.clear();
                     thread.acp_current_model = None;
                     thread.acp_config_options.clear();
+                    thread.acp_tier = None;
                     session.logout();
                     cx.notify();
                 }
             })),
+            fork_acp_session: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.settings_menu_open = false;
+                let tid = this
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_default();
+                if let Some(session) = this.acp_sessions.get(&tid) {
+                    session.fork();
+                    cx.notify();
+                }
+            })),
+            open_external_url: Box::new(|url: String, _, app| {
+                app.open_url(&url);
+            }),
         }
     }
 
@@ -5220,6 +5261,7 @@ impl FolioShell {
         {
             let mut thread = AgentThread::with_kind(saved.workspace_root, saved.title, saved.kind);
             thread.id = saved.id;
+            thread.acp_session_id = saved.acp_session_id;
             for (is_user, text) in saved.messages {
                 if is_user {
                     thread.entries.push(AgentChatEntry::User {

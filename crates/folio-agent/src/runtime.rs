@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 use crate::acp_registry::{
-    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpSlashCommand,
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpServerCapabilities,
+    AcpSlashCommand, AcpTierInfo,
 };
 use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
 use crate::skills::{AgentSkill, load_workspace_instructions};
@@ -37,8 +38,15 @@ pub enum AgentEvent {
         current_mode_id: Option<String>,
         /// Dynamic config options (`model`, `thought_level`, `mode`) from `session/new`.
         config_options: Vec<AcpConfigOption>,
-        /// Whether the ACP agent advertised `agentCapabilities.auth.logout`.
-        supports_logout: bool,
+        /// Optional plan tier metadata from `_meta.antigravity.tier`.
+        tier: Option<AcpTierInfo>,
+        /// Server capabilities discovered during `initialize`.
+        capabilities: AcpServerCapabilities,
+    },
+    /// Active ACP session was forked into a new session ID (`session/fork`).
+    AcpForked {
+        /// New forked ACP session ID.
+        session_id: String,
     },
     /// External ACP server requires user authentication before `session/new`.
     AcpAuthRequired {

@@ -46,6 +46,9 @@ pub struct PersistedThread {
     pub kind: ThreadKind,
     /// Last update timestamp (Unix seconds).
     pub updated_epoch_secs: u64,
+    /// Optional ACP server session ID for `session/resume` / `session/load`.
+    #[serde(default)]
+    pub acp_session_id: Option<String>,
     /// Saved message pairs `(is_user, text)`.
     pub messages: Vec<(bool, String)>,
 }
@@ -231,6 +234,7 @@ mod tests {
             title: "Migrate".to_owned(),
             kind: ThreadKind::FolioAgent,
             updated_epoch_secs: 100,
+            acp_session_id: None,
             messages: Vec::new(),
         });
 

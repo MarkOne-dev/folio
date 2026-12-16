@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use folio_agent::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpQuotaSnapshot, AcpRegistryAgent,
-    AcpSlashCommand, format_reset_countdown,
+    AcpServerCapabilities, AcpSlashCommand, AcpTierInfo, format_reset_countdown,
 };
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
@@ -106,8 +106,12 @@ pub struct AgentThread {
     pub last_worked_secs: Option<u64>,
     /// Dynamic session config options (`model`, `thought_level`, `mode`) from `session/new`.
     pub acp_config_options: Vec<AcpConfigOption>,
-    /// Whether the active ACP server advertised `agentCapabilities.auth.logout`.
-    pub acp_supports_logout: bool,
+    /// Active ACP server session ID (used for `session/resume`, `session/load`, `session/fork`).
+    pub acp_session_id: Option<String>,
+    /// Plan tier metadata advertised by `_meta.antigravity.tier`.
+    pub acp_tier: Option<AcpTierInfo>,
+    /// Server capabilities advertised by `initialize`.
+    pub acp_capabilities: AcpServerCapabilities,
 }
 
 impl AgentThread {
@@ -139,7 +143,9 @@ impl AgentThread {
             expanded_work_groups: BTreeSet::new(),
             last_worked_secs: None,
             acp_config_options: Vec::new(),
-            acp_supports_logout: false,
+            acp_session_id: None,
+            acp_tier: None,
+            acp_capabilities: AcpServerCapabilities::default(),
         }
     }
 }
@@ -354,8 +360,12 @@ pub struct AgentPanelCallbacks {
     pub hover_usage: AgentArgCb<bool>,
     /// Toggle the header gear `⚙` dropdown menu.
     pub toggle_settings_menu: AgentClickCb,
-    /// Log out of the active ACP agent session (`auth/logout`).
+    /// Log out of the active ACP agent session (`logout`).
     pub logout_acp: AgentClickCb,
+    /// Fork the active ACP session (`session/fork`).
+    pub fork_acp_session: AgentClickCb,
+    /// Open an external URL (e.g. plan upgrade URI).
+    pub open_external_url: AgentArgCb<String>,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -401,6 +411,8 @@ pub fn render_agent_panel<V: 'static>(
     let hover_acp_model_rc = Rc::new(callbacks.hover_acp_model);
     let hover_usage_rc = Rc::new(callbacks.hover_usage);
     let logout_acp_rc = Rc::new(callbacks.logout_acp);
+    let fork_acp_rc = Rc::new(callbacks.fork_acp_session);
+    let open_url_rc = Rc::new(callbacks.open_external_url);
 
     let header_title: SharedString = active_thread
         .map(|t| t.title.clone())
@@ -478,13 +490,20 @@ pub fn render_agent_panel<V: 'static>(
     });
 
     let acp_logout_label = active_thread.and_then(|t| match &t.kind {
-        ThreadKind::AcpAgent { name, .. } if t.acp_supports_logout => Some(name.clone()),
+        ThreadKind::AcpAgent { name, .. } if t.acp_capabilities.supports_logout => {
+            Some(name.clone())
+        }
         _ => None,
+    });
+    let acp_supports_fork = active_thread.is_some_and(|t| {
+        matches!(t.kind, ThreadKind::AcpAgent { .. }) && t.acp_capabilities.supports_fork
     });
     let settings_menu = state.settings_menu_open.then(|| {
         render_settings_dropdown_menu(
             acp_logout_label.as_deref(),
+            acp_supports_fork,
             &open_settings_rc,
+            &fork_acp_rc,
             &logout_acp_rc,
             cx,
         )
@@ -771,11 +790,13 @@ pub fn render_agent_panel<V: 'static>(
             let current_id = active_thread.and_then(|t| t.acp_current_model.as_deref());
             let cfg_opts = active_thread.map_or(&[][..], |t| t.acp_config_options.as_slice());
             let token_usage = active_thread.map_or((0, 0), |t| (t.input_tokens, t.output_tokens));
+            let acp_tier = active_thread.and_then(|t| t.acp_tier.as_ref());
             render_acp_model_picker_popover(
                 models,
                 current_id,
                 cfg_opts,
                 acp_agent_name.as_deref(),
+                acp_tier,
                 token_usage,
                 state.acp_quota.as_ref(),
                 state.acp_quota_loading,
@@ -785,6 +806,7 @@ pub fn render_agent_panel<V: 'static>(
                 &set_acp_cfg_rc,
                 &hover_acp_model_rc,
                 &hover_usage_rc,
+                &open_url_rc,
                 cx,
             )
             .into_any_element()
@@ -1140,7 +1162,9 @@ pub fn render_agent_panel<V: 'static>(
 
 fn render_settings_dropdown_menu<V: 'static>(
     acp_logout_agent_name: Option<&str>,
+    supports_fork: bool,
     on_open_settings: &Rc<AgentClickCb>,
+    on_fork_acp: &Rc<AgentClickCb>,
     on_logout_acp: &Rc<AgentClickCb>,
     cx: &Context<V>,
 ) -> AnyElement {
@@ -1178,6 +1202,28 @@ fn render_settings_dropdown_menu<V: 'static>(
                 .child(Icon::new(IconName::Settings).xsmall())
                 .child("Agent settings"),
         );
+
+    if supports_fork {
+        let cb_fork = Rc::clone(on_fork_acp);
+        menu = menu.child(
+            div()
+                .id("agent-settings-fork-item")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_click(move |ev, win, app| cb_fork(ev, win, app))
+                .child(Icon::new(LucideIcon::Copy).xsmall())
+                .child("Fork session"),
+        );
+    }
 
     if let Some(agent_name) = acp_logout_agent_name {
         let cb_logout = Rc::clone(on_logout_acp);
@@ -2442,6 +2488,7 @@ fn render_acp_model_picker_popover<V: 'static>(
     current_model_id: Option<&str>,
     config_options: &[AcpConfigOption],
     acp_agent_name: Option<&str>,
+    acp_tier: Option<&AcpTierInfo>,
     token_usage: (u64, u64),
     acp_quota: Option<&AcpQuotaSnapshot>,
     acp_quota_loading: bool,
@@ -2451,6 +2498,7 @@ fn render_acp_model_picker_popover<V: 'static>(
     on_set_config: &Rc<AgentConfigOptionCb>,
     on_hover_model: &Rc<AgentArgCb<Option<String>>>,
     on_hover_usage: &Rc<AgentArgCb<bool>>,
+    on_open_url: &Rc<AgentArgCb<String>>,
     cx: &Context<V>,
 ) -> impl IntoElement {
     let model_opt = config_options
@@ -2666,7 +2714,36 @@ fn render_acp_model_picker_popover<V: 'static>(
                         .text_color(cx.theme().muted_foreground),
                 )
         })
-        .child(
+        .child(if let Some(tier) = acp_tier {
+            let upgrade_btn = tier.upgrade_uri.as_ref().map(|uri| {
+                let cb = Rc::clone(on_open_url);
+                let url = uri.clone();
+                Button::new("agent-acp-upgrade-tier")
+                    .outline()
+                    .xsmall()
+                    .label("Upgrade")
+                    .on_click(move |_, win, app| cb(url.clone(), win, app))
+            });
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .pt_1()
+                .pb_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().popover_foreground)
+                        .truncate()
+                        .child(tier.name.clone()),
+                )
+                .children(upgrade_btn)
+                .into_any_element()
+        } else {
             div()
                 .w_full()
                 .h_flex()
@@ -2678,8 +2755,9 @@ fn render_acp_model_picker_popover<V: 'static>(
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(acp_agent_name.unwrap_or("ACP Agent").to_owned())
-                .child("ACP"),
-        );
+                .child("ACP")
+                .into_any_element()
+        });
 
     let (submenu, submenu_top, submenu_width): (Option<AnyElement>, Option<f32>, f32) =
         if hovered_usage {
