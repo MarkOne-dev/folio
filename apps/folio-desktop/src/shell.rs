@@ -4491,6 +4491,11 @@ impl FolioShell {
             discard_voice_recording: Box::new(cx.listener(|this, _, _, cx| {
                 this.discard_agent_voice_recording(cx);
             })),
+            composer_key_down: Box::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if this.try_paste_clipboard_attachments(ev, cx) {
+                    cx.stop_propagation();
+                }
+            })),
         }
     }
 
@@ -5640,6 +5645,54 @@ impl FolioShell {
         self.agent_panel.voice_recording = false;
         self.agent_panel.voice_started_epoch = None;
         cx.notify();
+    }
+
+    fn try_paste_clipboard_attachments(
+        &mut self,
+        ev: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_paste = ev.keystroke.key.eq_ignore_ascii_case("v")
+            && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+            && !ev.keystroke.modifiers.alt;
+        if !is_paste {
+            return false;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let mut attached_any = false;
+        for (idx, entry) in item.entries().iter().enumerate() {
+            match entry {
+                gpui_kit::ClipboardEntry::Image(img) => {
+                    let ext = match img.format() {
+                        gpui_kit::ImageFormat::Jpeg => "jpg",
+                        gpui_kit::ImageFormat::Webp => "webp",
+                        gpui_kit::ImageFormat::Gif => "gif",
+                        _ => "png",
+                    };
+                    let path = std::env::temp_dir()
+                        .join(format!("folio-paste-{}-{idx}.{ext}", now_epoch_secs()));
+                    if std::fs::write(&path, img.bytes()).is_ok() {
+                        self.agent_panel.attached_files.push(path);
+                        attached_any = true;
+                    }
+                }
+                gpui_kit::ClipboardEntry::ExternalPaths(ext_paths) => {
+                    for p in ext_paths.paths() {
+                        if p.is_file() && !self.agent_panel.attached_files.contains(p) {
+                            self.agent_panel.attached_files.push(p.clone());
+                            attached_any = true;
+                        }
+                    }
+                }
+                gpui_kit::ClipboardEntry::String(_) => {}
+            }
+        }
+        if attached_any {
+            cx.notify();
+        }
+        attached_any
     }
 
     fn resolve_agent_provider_config(&self) -> ProviderRequestConfig {

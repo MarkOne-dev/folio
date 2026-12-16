@@ -300,6 +300,8 @@ pub struct AgentPanelLabels {
 
 /// Typed click callback for Agent Panel actions.
 pub type AgentClickCb = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// Typed key-down callback for the Agent Panel composer.
+pub type AgentKeyDownCb = Box<dyn Fn(&gpui_kit::KeyDownEvent, &mut Window, &mut App) + 'static>;
 /// Typed index/path callback for Agent Panel actions.
 pub type AgentArgCb<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
 /// Typed provider+model selection callback.
@@ -392,6 +394,8 @@ pub struct AgentPanelCallbacks {
     pub toggle_voice_recording: AgentClickCb,
     /// Discard the active voice recording without attaching any file.
     pub discard_voice_recording: AgentClickCb,
+    /// Intercept key-down events in the composer (e.g. `Ctrl+V` for clipboard images).
+    pub composer_key_down: AgentKeyDownCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -1200,6 +1204,7 @@ pub fn render_agent_panel<V: 'static>(
                     div()
                         .w_full()
                         .max_h(px(160.0))
+                        .capture_key_down(callbacks.composer_key_down)
                         .child(Textarea::new(prompt_input).appearance(false)),
                 )
                 .child(
