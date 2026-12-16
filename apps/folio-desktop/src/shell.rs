@@ -3393,9 +3393,10 @@ impl FolioShell {
         if prompt.is_empty() {
             return;
         }
-        let Some(ws) = &self.workspace else {
-            return;
-        };
+        let ws_root = self.workspace.as_ref().map_or_else(
+            || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            |ws| ws.root().to_path_buf(),
+        );
 
         self.agent_prompt_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
@@ -3450,7 +3451,7 @@ impl FolioShell {
                 .current_thread()
                 .map(|t| t.id.clone())
                 .unwrap_or_default();
-            self.ensure_acp_session_for_thread(&thread_id, id, name, ws.root().to_path_buf(), cx);
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
             if let Some(session) = self.acp_sessions.get(&thread_id) {
                 self.agent_panel.running = true;
                 self.agent_cancel = Some(Arc::clone(&session.cancelled));
@@ -3470,7 +3471,7 @@ impl FolioShell {
         self.agent_panel.model_picker_open = false;
 
         let req = AgentTurnRequest {
-            workspace_root: ws.root().to_path_buf(),
+            workspace_root: ws_root,
             provider: self.resolve_agent_provider_config(),
             mode: self.agent_panel.mode,
             prior_messages,
