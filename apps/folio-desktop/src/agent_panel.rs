@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use folio_agent::acp_registry::{
-    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpRegistryAgent, AcpSlashCommand,
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpQuotaSnapshot, AcpRegistryAgent,
+    AcpSlashCommand, format_reset_countdown,
 };
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
@@ -187,6 +188,10 @@ pub struct AgentPanelState {
     pub hovered_acp_model_id: Option<String>,
     /// Whether `View Usage` is currently hovered in the model picker (opens `Usage` submenu).
     pub hovered_usage: bool,
+    /// Cached account quota snapshot fetched from `antigravity usage --json`.
+    pub acp_quota: Option<AcpQuotaSnapshot>,
+    /// Whether `antigravity usage --json` is currently loading.
+    pub acp_quota_loading: bool,
     /// Models discovered from the active provider (e.g. Ollama local tags).
     pub discovered_models: Vec<String>,
     /// Whether `@diagnostics` is attached to the next prompt.
@@ -226,6 +231,8 @@ impl Default for AgentPanelState {
             model_picker_open: false,
             hovered_acp_model_id: None,
             hovered_usage: false,
+            acp_quota: None,
+            acp_quota_loading: false,
             discovered_models: Vec::new(),
             attach_diagnostics: false,
             attach_selection: false,
@@ -770,6 +777,8 @@ pub fn render_agent_panel<V: 'static>(
                 cfg_opts,
                 acp_agent_name.as_deref(),
                 token_usage,
+                state.acp_quota.as_ref(),
+                state.acp_quota_loading,
                 state.hovered_acp_model_id.as_deref(),
                 state.hovered_usage,
                 &select_acp_model_rc,
@@ -2434,6 +2443,8 @@ fn render_acp_model_picker_popover<V: 'static>(
     config_options: &[AcpConfigOption],
     acp_agent_name: Option<&str>,
     token_usage: (u64, u64),
+    acp_quota: Option<&AcpQuotaSnapshot>,
+    acp_quota_loading: bool,
     hovered_model_id: Option<&str>,
     hovered_usage: bool,
     on_select: &Rc<AgentArgCb<String>>,
@@ -2670,24 +2681,38 @@ fn render_acp_model_picker_popover<V: 'static>(
                 .child("ACP"),
         );
 
-    let submenu: Option<AnyElement> = if hovered_usage {
-        Some(render_acp_usage_submenu(
-            token_usage,
-            model_opt.map(|m| m.current_value.as_str()),
-            active_thought_label,
-            cx,
-        ))
-    } else if let (Some(h_model_id), Some(t_opt)) = (hovered_model_id, thought_opt) {
-        Some(render_acp_thinking_effort_submenu(
-            h_model_id,
-            model_opt,
-            t_opt,
-            on_set_config,
-            cx,
-        ))
-    } else {
-        None
-    };
+    let (submenu, submenu_top, submenu_width): (Option<AnyElement>, Option<f32>, f32) =
+        if hovered_usage {
+            (
+                Some(render_acp_usage_submenu(
+                    token_usage,
+                    acp_quota,
+                    acp_quota_loading,
+                    cx,
+                )),
+                None,
+                290.0,
+            )
+        } else if let (Some(h_model_id), Some(t_opt)) = (hovered_model_id, thought_opt) {
+            let row_idx = model_opt
+                .and_then(|m| m.options.iter().position(|o| o.value == h_model_id))
+                .unwrap_or(0);
+            #[expect(clippy::cast_precision_loss)]
+            let top_px = 30.0 + (row_idx as f32) * 28.0;
+            (
+                Some(render_acp_thinking_effort_submenu(
+                    h_model_id,
+                    model_opt,
+                    t_opt,
+                    on_set_config,
+                    cx,
+                )),
+                Some(top_px),
+                210.0,
+            )
+        } else {
+            (None, None, 210.0)
+        };
 
     div()
         .id("agent-acp-model-picker-wrapper")
@@ -2695,14 +2720,19 @@ fn render_acp_model_picker_popover<V: 'static>(
         .w_full()
         .child(pop)
         .children(submenu.map(|sub| {
-            div()
+            let mut slot = div()
                 .absolute()
                 .right_full()
-                .bottom_0()
                 .mr_1p5()
-                .w(px(210.0))
+                .w(px(submenu_width))
                 .occlude()
-                .child(sub)
+                .child(sub);
+            if let Some(top_px) = submenu_top {
+                slot = slot.top(px(top_px));
+            } else {
+                slot = slot.bottom(px(26.0));
+            }
+            slot
         }))
 }
 
@@ -2786,19 +2816,20 @@ fn render_acp_thinking_effort_submenu<V: 'static>(
     card.into_any_element()
 }
 
+#[expect(clippy::too_many_lines)]
 fn render_acp_usage_submenu<V: 'static>(
     (input_tokens, output_tokens): (u64, u64),
-    active_model: Option<&str>,
-    active_thought: Option<&str>,
+    acp_quota: Option<&AcpQuotaSnapshot>,
+    acp_quota_loading: bool,
     cx: &Context<V>,
 ) -> AnyElement {
     let total_tokens = input_tokens.saturating_add(output_tokens);
-    div()
+    let mut card = div()
         .id("agent-acp-usage-submenu")
         .w_full()
         .v_flex()
-        .gap_1p5()
-        .p_2()
+        .gap_2()
+        .p_2p5()
         .rounded(cx.theme().radius_lg)
         .border_1()
         .border_color(cx.theme().border)
@@ -2810,69 +2841,122 @@ fn render_acp_usage_submenu<V: 'static>(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
                 .child("Usage"),
-        )
-        .child(
+        );
+
+    if let Some(quota) = acp_quota.filter(|q| !q.groups.is_empty()) {
+        for group in &quota.groups {
+            let mut g_col = div().v_flex().gap_1p5().child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().popover_foreground)
+                    .child(group.name.clone()),
+            );
+            for bucket in &group.buckets {
+                let pct_f = (bucket.remaining_fraction * 100.0).clamp(0.0, 100.0);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_precision_loss
+                )]
+                let (pct, fill_w) = {
+                    let p = pct_f.round() as u32;
+                    (p, (p as f32 / 100.0) * 32.0)
+                };
+                let window_label = match bucket.window.as_str() {
+                    "weekly" => "Weekly limit",
+                    "5h" => "5h limit",
+                    _ => bucket.name.as_str(),
+                };
+                let reset_line = bucket
+                    .reset_time
+                    .as_deref()
+                    .and_then(format_reset_countdown)
+                    .map(|rel| format!("Resets in {rel}"));
+                g_col = g_col.child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .v_flex()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(window_label.to_owned()),
+                                )
+                                .children(reset_line.map(|line| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(line)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("{pct}% left")),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(32.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(cx.theme().secondary)
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .w(px(fill_w))
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(cx.theme().success),
+                                        ),
+                                ),
+                        ),
+                );
+            }
+            card = card.child(g_col);
+        }
+    } else if acp_quota_loading {
+        card = card.child(
             div()
-                .v_flex()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().popover_foreground)
-                        .child("Session tokens"),
-                )
-                .child(
-                    div()
-                        .h_flex()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Input")
-                        .child(format!("{input_tokens}")),
-                )
-                .child(
-                    div()
-                        .h_flex()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Output")
-                        .child(format!("{output_tokens}")),
-                )
-                .child(
-                    div()
-                        .h_flex()
-                        .justify_between()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().popover_foreground)
-                        .child("Total")
-                        .child(format!("{total_tokens}")),
-                ),
-        )
-        .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
-        .child(
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Loading account usage..."),
+        );
+    } else {
+        card = card.child(
             div()
-                .v_flex()
-                .gap_0p5()
-                .children(active_model.map(|m| {
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().popover_foreground)
-                        .truncate()
-                        .child(match active_thought {
-                            Some(t) => format!("{m} · {t}"),
-                            None => m.to_owned(),
-                        })
-                }))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Account quota limits are not exposed over ACP."),
-                ),
-        )
-        .into_any_element()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Account quota limits are not exposed by this agent."),
+        );
+    }
+
+    if total_tokens > 0 {
+        card = card
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(
+                div()
+                    .h_flex()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Session tokens")
+                    .child(format!("{total_tokens}")),
+            );
+    }
+
+    card.into_any_element()
 }

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use folio_agent::acp::AcpSessionHandle;
 use folio_agent::acp_registry::{
-    AcpRegistryAgent, fetch_acp_registry, install_acp_agent, remove_acp_agent,
-    resolve_installed_acp_command,
+    AcpRegistryAgent, fetch_acp_registry, fetch_antigravity_usage, install_acp_agent,
+    remove_acp_agent, resolve_installed_acp_command,
 };
 use folio_agent::migration::inspect_workspace_structure;
 use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
@@ -4091,13 +4091,17 @@ impl FolioShell {
                 this.agent_panel.model_picker_open = !this.agent_panel.model_picker_open;
                 this.agent_panel.hovered_acp_model_id = None;
                 this.agent_panel.hovered_usage = false;
-                if this.agent_panel.model_picker_open
-                    && matches!(
+                if this.agent_panel.model_picker_open {
+                    if let Some(ThreadKind::AcpAgent { id, .. }) =
+                        this.agent_panel.current_thread().map(|t| t.kind.clone())
+                    {
+                        this.refresh_acp_usage(&id, cx);
+                    } else if matches!(
                         AgentProviderKind::from_id(&this.config.agent.provider),
                         AgentProviderKind::Ollama
-                    )
-                {
-                    this.refresh_agent_discovered_models(cx);
+                    ) {
+                        this.refresh_agent_discovered_models(cx);
+                    }
                 }
                 cx.notify();
             })),
@@ -4510,6 +4514,45 @@ impl FolioShell {
                         Err(err) => {
                             shell.agent_connection_status = Some(format!("Error: {err}"));
                         }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_acp_usage(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        if agent_id != "antigravity-acp" {
+            return;
+        }
+        let Some(agent) = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(cmd) = resolve_installed_acp_command(&agent) else {
+            return;
+        };
+        self.agent_panel.acp_quota_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_antigravity_usage(&cmd.program));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(snapshot) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.agent_panel.acp_quota_loading = false;
+                    if let Some(snap) = snapshot {
+                        shell.agent_panel.acp_quota = Some(snap);
                     }
                     cx.notify();
                 });
