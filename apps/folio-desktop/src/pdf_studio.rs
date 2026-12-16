@@ -58,6 +58,10 @@ pub struct PdfStudioState {
     pub entries: Vec<PdfBundleEntry>,
     /// Layout and paper options.
     pub config: PdfBundleConfig,
+    /// Workspace-relative path to the active `style.typ` template, if discovered.
+    pub style_template: Option<PathBuf>,
+    /// Workspace-relative path to the managed `main.typ` entry file, if active.
+    pub entry_typ: Option<PathBuf>,
     /// Preview zoom percentage (`75`, `100`, `125`, `150`).
     pub zoom_pct: u16,
     /// Background compilation in progress.

@@ -2,6 +2,7 @@
 
 mod bundle;
 mod engine;
+mod style;
 mod world;
 
 pub use bundle::{
@@ -12,4 +13,8 @@ pub use bundle::{
 };
 pub use engine::{TYPST_ENGINE_ID, TypstEngine};
 pub use folio_core;
+pub use style::{
+    ParsedEntryTyp, discover_entry_typ, discover_style_template, parse_entry_typ, parse_style_typ,
+    update_entry_typ, update_style_typ,
+};
 pub use world::{FolioTypstWorld, available_font_families};

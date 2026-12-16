@@ -341,6 +341,8 @@ pub struct PdfProjectConfig {
     pub font_family: Option<String>,
     /// Base font size in tenths of a point (e.g., `105` = `10.5pt`).
     pub font_size_tenths: u16,
+    /// Optional workspace-relative path to the active style template (e.g., `templates/style.typ`).
+    pub style_template: Option<String>,
 }
 
 impl Default for PdfProjectConfig {
@@ -355,6 +357,7 @@ impl Default for PdfProjectConfig {
             include_toc: false,
             font_family: None,
             font_size_tenths: 105,
+            style_template: None,
         }
     }
 }

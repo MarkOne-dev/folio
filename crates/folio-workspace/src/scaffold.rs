@@ -180,6 +180,21 @@ fn common_config() -> String {
     "[preview]\nopen_by_default = true\nauto_compile = true\nsync_scroll = true\n".to_owned()
 }
 
+fn common_pdf_config(files: &[&str], style_template: &str) -> String {
+    let files_toml = files
+        .iter()
+        .map(|f| format!("\"{f}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "files = [{files_toml}]\npaper = \"a4\"\norientation = \"portrait\"\nmargin = \"normal\"\npage_break_between_files = true\nshow_page_numbers = true\ninclude_toc = false\nfont_size_tenths = 110\nstyle_template = \"{style_template}\"\n"
+    )
+}
+
+fn common_style_typ() -> String {
+    "#let project(title: \"\", body) = {\n  set page(paper: \"a4\", margin: 2.2cm, numbering: \"1 / 1\")\n  set text(size: 11pt)\n  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n  v(1em)\n  body\n}\n".to_owned()
+}
+
 /// Pure Typst (`.typ`) project template optimized for PDF and formal reports.
 pub struct TypstTemplate;
 
@@ -194,7 +209,7 @@ impl ProjectTemplate for TypstTemplate {
         ".typ · PDF & reports"
     }
     fn preview_tree(&self) -> &'static str {
-        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── chapters/\n│   └── 01-intro.typ\n├── templates/\n│   └── style.typ\n├── outputs/\n├── main.typ\n└── README.md"
+        "├── .folio/\n│   ├── config.toml\n│   └── pdf.toml\n├── assets/\n│   └── images/\n├── chapters/\n│   └── 01-intro.typ\n├── templates/\n│   └── style.typ\n├── outputs/\n├── main.typ\n└── README.md"
     }
     fn entry_file(&self) -> &'static str {
         "main.typ"
@@ -204,6 +219,10 @@ impl ProjectTemplate for TypstTemplate {
             TemplateFile {
                 path: ".folio/config.toml",
                 contents: common_config(),
+            },
+            TemplateFile {
+                path: ".folio/pdf.toml",
+                contents: common_pdf_config(&["chapters/01-intro.typ"], "templates/style.typ"),
             },
             TemplateFile {
                 path: ".gitignore",
@@ -223,11 +242,12 @@ impl ProjectTemplate for TypstTemplate {
             },
             TemplateFile {
                 path: "templates/style.typ",
-                contents: "#let project(title: \"\", body) = {\n  set page(paper: \"a4\", margin: 2.2cm)\n  set text(size: 11pt)\n  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n  v(1em)\n  body\n}\n".to_owned(),
+                contents: common_style_typ(),
             },
             TemplateFile {
                 path: "chapters/01-intro.typ",
-                contents: "= Introduction\n\nStart writing your technical documentation here.\n".to_owned(),
+                contents: "= Introduction\n\nStart writing your technical documentation here.\n"
+                    .to_owned(),
             },
             TemplateFile {
                 path: "main.typ",
@@ -309,7 +329,7 @@ impl ProjectTemplate for DualTemplate {
         "markdown/ + typst/"
     }
     fn preview_tree(&self) -> &'static str {
-        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── markdown/\n│   ├── index.md\n│   └── 01-intro.md\n├── typst/\n│   ├── chapters/\n│   │   └── 01-intro.typ\n│   ├── templates/\n│   │   └── style.typ\n│   └── main.typ\n├── outputs/\n└── README.md"
+        "├── .folio/\n│   ├── config.toml\n│   └── pdf.toml\n├── assets/\n│   └── images/\n├── markdown/\n│   ├── index.md\n│   └── 01-intro.md\n├── typst/\n│   ├── chapters/\n│   │   └── 01-intro.typ\n│   ├── templates/\n│   │   └── style.typ\n│   └── main.typ\n├── outputs/\n└── README.md"
     }
     fn entry_file(&self) -> &'static str {
         "markdown/index.md"
@@ -319,6 +339,13 @@ impl ProjectTemplate for DualTemplate {
             TemplateFile {
                 path: ".folio/config.toml",
                 contents: common_config(),
+            },
+            TemplateFile {
+                path: ".folio/pdf.toml",
+                contents: common_pdf_config(
+                    &["typst/chapters/01-intro.typ"],
+                    "typst/templates/style.typ",
+                ),
             },
             TemplateFile {
                 path: ".gitignore",
@@ -338,19 +365,23 @@ impl ProjectTemplate for DualTemplate {
             },
             TemplateFile {
                 path: "markdown/index.md",
-                contents: format!("# {project_name}\n\nPure Markdown documentation.\n\n- [Introduction](01-intro.md)\n"),
+                contents: format!(
+                    "# {project_name}\n\nPure Markdown documentation.\n\n- [Introduction](01-intro.md)\n"
+                ),
             },
             TemplateFile {
                 path: "markdown/01-intro.md",
-                contents: "# Introduction\n\nPure Markdown content without mixed blocks.\n".to_owned(),
+                contents: "# Introduction\n\nPure Markdown content without mixed blocks.\n"
+                    .to_owned(),
             },
             TemplateFile {
                 path: "typst/templates/style.typ",
-                contents: "#let project(title: \"\", body) = {\n  set page(paper: \"a4\", margin: 2.2cm)\n  set text(size: 11pt)\n  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n  v(1em)\n  body\n}\n".to_owned(),
+                contents: common_style_typ(),
             },
             TemplateFile {
                 path: "typst/chapters/01-intro.typ",
-                contents: "= Introduction\n\nPure Typst content without mixed Markdown.\n".to_owned(),
+                contents: "= Introduction\n\nPure Typst content without mixed Markdown.\n"
+                    .to_owned(),
             },
             TemplateFile {
                 path: "typst/main.typ",
@@ -376,7 +407,7 @@ impl ProjectTemplate for HybridTemplate {
         ".md with {=typst}"
     }
     fn preview_tree(&self) -> &'static str {
-        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── content/\n│   ├── index.md\n│   └── 01-intro.md\n├── templates/\n│   └── style.typ\n├── outputs/\n└── README.md"
+        "├── .folio/\n│   ├── config.toml\n│   └── pdf.toml\n├── assets/\n│   └── images/\n├── content/\n│   ├── index.md\n│   └── 01-intro.md\n├── templates/\n│   └── style.typ\n├── outputs/\n└── README.md"
     }
     fn entry_file(&self) -> &'static str {
         "content/index.md"
@@ -386,6 +417,10 @@ impl ProjectTemplate for HybridTemplate {
             TemplateFile {
                 path: ".folio/config.toml",
                 contents: common_config(),
+            },
+            TemplateFile {
+                path: ".folio/pdf.toml",
+                contents: common_pdf_config(&[], "templates/style.typ"),
             },
             TemplateFile {
                 path: ".gitignore",
@@ -405,7 +440,7 @@ impl ProjectTemplate for HybridTemplate {
             },
             TemplateFile {
                 path: "templates/style.typ",
-                contents: "#set page(paper: \"a4\", margin: 2.2cm)\n#set text(size: 11pt)\n".to_owned(),
+                contents: "#set page(paper: \"a4\", margin: 2.2cm, numbering: \"1 / 1\")\n#set text(size: 11pt)\n".to_owned(),
             },
             TemplateFile {
                 path: "content/index.md",
@@ -451,6 +486,9 @@ mod tests {
             let result = scaffold_project(&base, tpl.id(), tpl.as_ref(), false)?;
             assert!(result.root.join(&result.entry_file).is_file());
             assert!(result.root.join(".folio/config.toml").is_file());
+            if tpl.id() != "markdown" {
+                assert!(result.root.join(".folio/pdf.toml").is_file());
+            }
             assert!(matches!(
                 scaffold_project(&base, tpl.id(), tpl.as_ref(), false),
                 Err(ScaffoldError::AlreadyExists(_))

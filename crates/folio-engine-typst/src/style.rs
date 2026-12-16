@@ -1,0 +1,652 @@
+//! Bidirectional synchronization between PDF Studio settings and Typst `style.typ` templates.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use crate::{MarginPreset, PageOrientation, PaperSize, PdfBundleConfig};
+
+const CANDIDATE_STYLE_PATHS: [&str; 2] = ["templates/style.typ", "typst/templates/style.typ"];
+const CANDIDATE_ENTRY_PATHS: [&str; 2] = ["main.typ", "typst/main.typ"];
+
+/// Parsed structure of a managed Typst entry file (`main.typ` or `typst/main.typ`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedEntryTyp {
+    /// Ordered workspace-relative paths referenced by `#include "..."`.
+    pub includes: Vec<PathBuf>,
+    /// Whether `#outline(...)` is present in the entry file.
+    pub include_toc: bool,
+    /// `0`-based index within `includes` where `#outline(...)` appears (e.g. `0` = before first include).
+    pub toc_position: usize,
+}
+
+/// Finds the workspace-relative path to the managed Typst entry file (`main.typ` or `typst/main.typ`).
+#[must_use]
+pub fn discover_entry_typ(workspace_root: &Path) -> Option<PathBuf> {
+    for rel in CANDIDATE_ENTRY_PATHS {
+        let candidate = PathBuf::from(rel);
+        if workspace_root.join(&candidate).is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Parses `#include "..."` and `#outline(...)` order from `entry_src`.
+///
+/// Paths in `#include` are resolved relative to `entry_rel.parent()`.
+#[must_use]
+pub fn parse_entry_typ(entry_src: &str, entry_rel: &Path) -> ParsedEntryTyp {
+    let entry_dir = entry_rel.parent().unwrap_or_else(|| Path::new(""));
+    let mut parsed = ParsedEntryTyp::default();
+
+    for line in entry_src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.starts_with("#outline") || trimmed.starts_with("outline(") {
+            if !parsed.include_toc {
+                parsed.include_toc = true;
+                parsed.toc_position = parsed.includes.len();
+            }
+            continue;
+        }
+        if let Some(rel_str) = parse_include_line(trimmed) {
+            let joined = if entry_dir.as_os_str().is_empty() {
+                PathBuf::from(rel_str)
+            } else {
+                entry_dir.join(rel_str)
+            };
+            let normalized = normalize_rel_path(&joined);
+            if !normalized.as_os_str().is_empty() && !parsed.includes.contains(&normalized) {
+                parsed.includes.push(normalized);
+            }
+        }
+    }
+
+    parsed
+}
+
+/// Rewrites the `#outline(...)` and `#include "..."` assembly section of `entry_src`,
+/// preserving the preamble (`#import`, `#show`, etc.) above it.
+#[must_use]
+pub fn update_entry_typ(
+    entry_src: &str,
+    entry_rel: &Path,
+    ordered_includes: &[PathBuf],
+    include_toc: bool,
+    toc_position: usize,
+    page_break_between_files: bool,
+) -> String {
+    let entry_dir = entry_rel.parent().unwrap_or_else(|| Path::new(""));
+    let mut preamble_lines: Vec<&str> = Vec::new();
+    for line in entry_src.lines() {
+        let trimmed = line.trim();
+        if parse_include_line(trimmed).is_some()
+            || trimmed.starts_with("#outline")
+            || trimmed.starts_with("#pagebreak")
+        {
+            break;
+        }
+        preamble_lines.push(line);
+    }
+
+    while preamble_lines
+        .last()
+        .is_some_and(|line| line.trim().is_empty())
+    {
+        preamble_lines.pop();
+    }
+
+    let mut out = preamble_lines.join("\n");
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+
+    let toc_idx = toc_position.min(ordered_includes.len());
+    let mut emitted_any = false;
+
+    for (idx, inc) in ordered_includes.iter().enumerate() {
+        if include_toc && idx == toc_idx {
+            if emitted_any && page_break_between_files {
+                out.push_str("#pagebreak(weak: true)\n");
+            }
+            out.push_str("#outline(indent: auto)\n");
+            emitted_any = true;
+        }
+        if emitted_any && page_break_between_files {
+            out.push_str("#pagebreak(weak: true)\n");
+        }
+        let rel = inc.strip_prefix(entry_dir).unwrap_or(inc);
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let _ = writeln!(out, "#include \"{rel_str}\"");
+        emitted_any = true;
+    }
+
+    if include_toc && toc_idx >= ordered_includes.len() {
+        if emitted_any && page_break_between_files {
+            out.push_str("#pagebreak(weak: true)\n");
+        }
+        out.push_str("#outline(indent: auto)\n");
+    }
+
+    out
+}
+
+fn parse_include_line(trimmed: &str) -> Option<&str> {
+    let rest = trimmed
+        .strip_prefix("#include")
+        .or_else(|| trimmed.strip_prefix("include"))?
+        .trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn normalize_rel_path(path: &Path) -> PathBuf {
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Normal(s) => parts.push(s.to_os_string()),
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::CurDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {}
+        }
+    }
+    parts.into_iter().collect()
+}
+
+/// Finds the workspace-relative path to the active Typst style template, if one exists.
+#[must_use]
+pub fn discover_style_template(workspace_root: &Path, configured: Option<&str>) -> Option<PathBuf> {
+    if let Some(rel) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(rel);
+        if workspace_root.join(&candidate).is_file() {
+            return Some(candidate);
+        }
+    }
+    for rel in CANDIDATE_STYLE_PATHS {
+        let candidate = PathBuf::from(rel);
+        if workspace_root.join(&candidate).is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Parses `set page(...)` and `set text(...)` directives from `style.typ` into `config`.
+///
+/// Returns `true` if at least one directive was recognized.
+pub fn parse_style_typ(src: &str, config: &mut PdfBundleConfig) -> bool {
+    let mut found = false;
+
+    if let Some((_, _, args)) = find_set_call(src, "page") {
+        found = true;
+        let parsed = split_top_level_args(args);
+        let mut saw_flipped = false;
+        for (key, val) in &parsed {
+            match key.as_deref() {
+                Some("paper") => {
+                    if let Some(paper) = unquote_typst_string(val) {
+                        config.paper = match paper.to_ascii_lowercase().as_str() {
+                            "us-letter" | "letter" => PaperSize::Letter,
+                            "us-legal" | "legal" => PaperSize::Legal,
+                            _ => PaperSize::A4,
+                        };
+                    }
+                }
+                Some("flipped") => {
+                    saw_flipped = true;
+                    config.orientation = if val.trim() == "true" {
+                        PageOrientation::Landscape
+                    } else {
+                        PageOrientation::Portrait
+                    };
+                }
+                Some("margin") => {
+                    if let Some(preset) = parse_margin_preset(val) {
+                        config.margin = preset;
+                    }
+                }
+                Some("numbering") => {
+                    config.show_page_numbers = val.trim() != "none";
+                }
+                _ => {}
+            }
+        }
+        if !saw_flipped {
+            config.orientation = PageOrientation::Portrait;
+        }
+    }
+
+    if let Some((_, _, args)) = find_set_call(src, "text") {
+        found = true;
+        let parsed = split_top_level_args(args);
+        let mut saw_font = false;
+        for (key, val) in &parsed {
+            match key.as_deref() {
+                Some("font") => {
+                    saw_font = true;
+                    config.font_family = parse_font_family(val);
+                }
+                Some("size") => {
+                    if let Some(tenths) = parse_pt_tenths(val) {
+                        config.font_size_tenths = tenths;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !saw_font {
+            config.font_family = None;
+        }
+    }
+
+    found
+}
+
+/// Updates `set page(...)` and `set text(...)` in `src` to match `config`, preserving other rules.
+#[must_use]
+pub fn update_style_typ(src: &str, config: &PdfBundleConfig) -> String {
+    let mut out = src.to_owned();
+
+    let page_args_updates = build_page_args(config);
+    if let Some((start, end, args)) = find_set_call(&out, "page") {
+        let updated = rewrite_arg_list(args, &page_args_updates, &["flipped"]);
+        out.replace_range(start..end, &updated);
+    } else {
+        let line = format!(
+            "set page({})",
+            rewrite_arg_list("", &page_args_updates, &[])
+        );
+        out = insert_directive(&out, &line);
+    }
+
+    let text_args_updates = build_text_args(config);
+    if let Some((start, end, args)) = find_set_call(&out, "text") {
+        let updated = rewrite_arg_list(args, &text_args_updates, &["font"]);
+        out.replace_range(start..end, &updated);
+    } else {
+        let line = format!(
+            "set text({})",
+            rewrite_arg_list("", &text_args_updates, &[])
+        );
+        out = insert_directive(&out, &line);
+    }
+
+    out
+}
+
+fn build_page_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
+    let flipped = (config.orientation == PageOrientation::Landscape).then(|| "true".to_owned());
+    let numbering = if config.show_page_numbers {
+        "\"1 / 1\""
+    } else {
+        "none"
+    };
+    vec![
+        ("paper", Some(format!("\"{}\"", config.paper.typst_name()))),
+        ("flipped", flipped),
+        ("margin", Some(config.margin.typst_margin().to_owned())),
+        ("numbering", Some(numbering.to_owned())),
+    ]
+}
+
+fn build_text_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
+    let font = config
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|family| {
+            let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        });
+    let size_tenths = config.font_size_tenths.clamp(70, 200);
+    let size = if size_tenths % 10 == 0 {
+        format!("{}pt", size_tenths / 10)
+    } else {
+        format!("{}.{}pt", size_tenths / 10, size_tenths % 10)
+    };
+    vec![("font", font), ("size", Some(size))]
+}
+
+/// Finds the inner argument slice `(args_start, args_end, args_str)` of `set <target>(...)`.
+fn find_set_call<'a>(src: &'a str, target: &str) -> Option<(usize, usize, &'a str)> {
+    let bytes = src.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        let Some(rel) = src[idx..].find("set") else {
+            break;
+        };
+        let pos = idx + rel;
+        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_';
+        let after_set = pos + 3;
+        let next_ws = src[after_set..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace);
+        if prev_ok && next_ws {
+            let trimmed_start = after_set
+                + src[after_set..]
+                    .find(|c: char| !c.is_whitespace())
+                    .unwrap_or(0);
+            if src[trimmed_start..].starts_with(target) {
+                let after_target = trimmed_start + target.len();
+                let rest = &src[after_target..];
+                let ws_len = rest.find(|c: char| !c.is_whitespace()).unwrap_or(0);
+                let open_paren = after_target + ws_len;
+                if bytes.get(open_paren) == Some(&b'(') {
+                    if let Some(close_paren) = find_matching_paren(src, open_paren) {
+                        return Some((
+                            open_paren + 1,
+                            close_paren,
+                            &src[open_paren + 1..close_paren],
+                        ));
+                    }
+                }
+            }
+        }
+        idx = pos + 3;
+    }
+    None
+}
+
+fn find_matching_paren(src: &str, open_idx: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (offset, ch) in src[open_idx..].char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open_idx + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_args(args: &str) -> Vec<(Option<String>, String)> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+
+    for (idx, ch) in args.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                push_arg(&mut parts, &args[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    push_arg(&mut parts, &args[start..]);
+    parts
+}
+
+fn push_arg(out: &mut Vec<(Option<String>, String)>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some((key, val)) = trimmed.split_once(':') {
+        let key = key.trim();
+        if !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            out.push((Some(key.to_owned()), val.trim().to_owned()));
+            return;
+        }
+    }
+    out.push((None, trimmed.to_owned()));
+}
+
+fn rewrite_arg_list(
+    existing_args: &str,
+    updates: &[(&str, Option<String>)],
+    removable_when_none: &[&str],
+) -> String {
+    let mut parsed = split_top_level_args(existing_args);
+    for (key, new_val) in updates {
+        let pos = parsed
+            .iter()
+            .position(|(existing_key, _)| existing_key.as_deref() == Some(*key));
+        match (pos, new_val) {
+            (Some(idx), Some(val)) => parsed[idx].1.clone_from(val),
+            (Some(idx), None) if removable_when_none.contains(key) => {
+                parsed.remove(idx);
+            }
+            (None, Some(val)) => parsed.push((Some((*key).to_owned()), val.clone())),
+            _ => {}
+        }
+    }
+
+    let mut rendered = String::new();
+    for (idx, (key, val)) in parsed.iter().enumerate() {
+        if idx > 0 {
+            rendered.push_str(", ");
+        }
+        if let Some(key) = key {
+            let _ = write!(rendered, "{key}: {val}");
+        } else {
+            rendered.push_str(val);
+        }
+    }
+    rendered
+}
+
+fn insert_directive(src: &str, directive: &str) -> String {
+    if let Some(project_pos) = src.find("#let project") {
+        if let Some(rel_brace) = src[project_pos..].find('{') {
+            let insert_at = project_pos + rel_brace + 1;
+            let mut out = String::with_capacity(src.len() + directive.len() + 6);
+            out.push_str(&src[..insert_at]);
+            out.push_str("\n  ");
+            out.push_str(directive);
+            out.push_str(&src[insert_at..]);
+            return out;
+        }
+    }
+    format!("#{directive}\n{src}")
+}
+
+fn unquote_typst_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        Some(
+            trimmed[1..trimmed.len() - 1]
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\"),
+        )
+    } else {
+        None
+    }
+}
+
+fn parse_font_family(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(single) = unquote_typst_string(trimmed) {
+        return (!single.is_empty()).then_some(single);
+    }
+    if trimmed.starts_with('(') && trimmed.ends_with(')') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        for item in inner.split(',') {
+            if let Some(first) = unquote_typst_string(item) {
+                if !first.is_empty() {
+                    return Some(first);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_margin_preset(raw: &str) -> Option<MarginPreset> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if let Some(num) = trimmed
+        .strip_suffix("cm")
+        .and_then(|n| n.trim().parse::<f32>().ok())
+    {
+        if num <= 1.6 {
+            return Some(MarginPreset::Narrow);
+        }
+        if num >= 2.7 {
+            return Some(MarginPreset::Wide);
+        }
+        return Some(MarginPreset::Normal);
+    }
+    if let Some(num) = trimmed
+        .strip_suffix("mm")
+        .and_then(|n| n.trim().parse::<f32>().ok())
+    {
+        if num <= 16.0 {
+            return Some(MarginPreset::Narrow);
+        }
+        if num >= 27.0 {
+            return Some(MarginPreset::Wide);
+        }
+        return Some(MarginPreset::Normal);
+    }
+    None
+}
+
+fn parse_pt_tenths(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let val = trimmed.strip_suffix("pt")?.trim().parse::<f32>().ok()?;
+    let tenths = (val * 10.0).round();
+    if !tenths.is_finite() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((tenths as i32).clamp(70, 200) as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_style_typ_preserving_project_wrapper() {
+        let src = concat!(
+            "#let project(title: \"\", body) = {\n",
+            "  set page(paper: \"a4\", margin: 2.2cm, numbering: \"1 / 1\")\n",
+            "  set text(size: 11pt)\n",
+            "  align(center)[#text(size: 20pt, weight: \"bold\")[#title]]\n",
+            "  v(1em)\n",
+            "  body\n",
+            "}\n",
+        );
+
+        let mut cfg = PdfBundleConfig::default();
+        assert!(parse_style_typ(src, &mut cfg));
+        assert_eq!(cfg.paper, PaperSize::A4);
+        assert_eq!(cfg.margin, MarginPreset::Normal);
+        assert_eq!(cfg.font_size_tenths, 110);
+        assert!(cfg.show_page_numbers);
+
+        cfg.paper = PaperSize::Letter;
+        cfg.orientation = PageOrientation::Landscape;
+        cfg.margin = MarginPreset::Narrow;
+        cfg.show_page_numbers = false;
+        cfg.font_family = Some("Inter".to_owned());
+        cfg.font_size_tenths = 105;
+
+        let updated = update_style_typ(src, &cfg);
+        assert!(updated.contains("paper: \"us-letter\""));
+        assert!(updated.contains("flipped: true"));
+        assert!(updated.contains("margin: 1.4cm"));
+        assert!(updated.contains("numbering: none"));
+        assert!(updated.contains("font: \"Inter\""));
+        assert!(updated.contains("size: 10.5pt"));
+        // Preserves title heading rule untouched.
+        assert!(updated.contains("#text(size: 20pt, weight: \"bold\")[#title]"));
+
+        let mut reparsed = PdfBundleConfig::default();
+        assert!(parse_style_typ(&updated, &mut reparsed));
+        assert_eq!(reparsed.paper, PaperSize::Letter);
+        assert_eq!(reparsed.orientation, PageOrientation::Landscape);
+        assert_eq!(reparsed.margin, MarginPreset::Narrow);
+        assert!(!reparsed.show_page_numbers);
+        assert_eq!(reparsed.font_family.as_deref(), Some("Inter"));
+        assert_eq!(reparsed.font_size_tenths, 105);
+    }
+
+    #[test]
+    fn roundtrips_entry_typ_preserving_preamble() {
+        let entry_rel = Path::new("typst/main.typ");
+        let src = concat!(
+            "#import \"templates/style.typ\": project\n\n",
+            "#show: project.with(title: \"Demo\")\n\n",
+            "#include \"chapters/01-intro.typ\"\n",
+        );
+
+        let parsed = parse_entry_typ(src, entry_rel);
+        assert_eq!(
+            parsed.includes,
+            vec![PathBuf::from("typst/chapters/01-intro.typ")]
+        );
+        assert!(!parsed.include_toc);
+
+        let updated = update_entry_typ(
+            src,
+            entry_rel,
+            &[
+                PathBuf::from("typst/chapters/02-design.typ"),
+                PathBuf::from("typst/chapters/01-intro.typ"),
+            ],
+            true,
+            1,
+            true,
+        );
+        assert!(updated.contains("#import \"templates/style.typ\": project"));
+        assert!(updated.contains("#show: project.with(title: \"Demo\")"));
+        assert!(updated.contains("#include \"chapters/02-design.typ\"\n#pagebreak(weak: true)\n#outline(indent: auto)\n#pagebreak(weak: true)\n#include \"chapters/01-intro.typ\""));
+
+        let reparsed = parse_entry_typ(&updated, entry_rel);
+        assert_eq!(
+            reparsed.includes,
+            vec![
+                PathBuf::from("typst/chapters/02-design.typ"),
+                PathBuf::from("typst/chapters/01-intro.typ"),
+            ]
+        );
+        assert!(reparsed.include_toc);
+        assert_eq!(reparsed.toc_position, 1);
+    }
+}
