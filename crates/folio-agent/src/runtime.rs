@@ -30,6 +30,10 @@ pub enum AgentEvent {
     AcpModeUpdated(String),
     /// Dynamic ACP config options updated (`config_option_update` or `set_config_option`).
     AcpConfigOptionsUpdated(Vec<AcpConfigOption>),
+    /// Replayed user message chunk during `session/load`.
+    AcpUserDelta(String),
+    /// Session title updated via `session_info_update`.
+    AcpSessionTitleUpdated(String),
     /// Persistent ACP session initialized and ready for prompts.
     AcpReady {
         /// Server-assigned ACP session ID.

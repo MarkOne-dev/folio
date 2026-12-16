@@ -3664,6 +3664,20 @@ impl FolioShell {
                 AgentEvent::AcpConfigOptionsUpdated(opts) => {
                     self.agent_panel.current_thread_mut().acp_config_options = opts;
                 }
+                AgentEvent::AcpUserDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::User { text: existing, .. }) = entries.last_mut() {
+                        existing.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::User {
+                            text: delta,
+                            files: Vec::new(),
+                        });
+                    }
+                }
+                AgentEvent::AcpSessionTitleUpdated(title) => {
+                    self.agent_panel.current_thread_mut().title = title;
+                }
                 AgentEvent::AcpSessionsListed(sessions) => {
                     self.agent_panel.acp_remote_sessions = sessions;
                 }
@@ -4181,7 +4195,14 @@ impl FolioShell {
             }),
             send_or_stop: Box::new(cx.listener(|this, _, window, cx| {
                 if this.agent_panel.running {
-                    if let Some(cancel) = &this.agent_cancel {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        session.cancel();
+                    } else if let Some(cancel) = &this.agent_cancel {
                         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 } else {

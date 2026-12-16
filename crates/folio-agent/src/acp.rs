@@ -55,11 +55,14 @@ enum AcpSessionCommand {
     Shutdown,
 }
 
+type ActiveSessionWriter = Arc<Mutex<Option<(String, Arc<Mutex<ChildStdin>>)>>>;
+
 /// Persistent handle to a live external ACP server subprocess and session.
 pub struct AcpSessionHandle {
     cmd_tx: Sender<AcpSessionCommand>,
     /// Shared cancellation flag for an active prompt turn.
     pub cancelled: Arc<AtomicBool>,
+    active_writer: ActiveSessionWriter,
 }
 
 impl AcpSessionHandle {
@@ -95,6 +98,8 @@ impl AcpSessionHandle {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel_clone = Arc::clone(&cancelled);
+        let active_writer: ActiveSessionWriter = Arc::new(Mutex::new(None));
+        let writer_clone = Arc::clone(&active_writer);
         let ws_root = workspace_root.to_path_buf();
         let name = agent_name.into();
 
@@ -108,10 +113,32 @@ impl AcpSessionHandle {
                 &event_tx,
                 &permission_rx,
                 &cancel_clone,
+                &writer_clone,
             );
         });
 
-        Self { cmd_tx, cancelled }
+        Self {
+            cmd_tx,
+            cancelled,
+            active_writer,
+        }
+    }
+
+    /// Cancels the active prompt turn locally and sends `session/cancel` to the ACP server.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        if let Ok(guard) = self.active_writer.lock()
+            && let Some((sid, writer)) = guard.as_ref()
+        {
+            let _ = send_rpc_line(
+                writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": { "sessionId": sid }
+                }),
+            );
+        }
     }
 
     /// Triggers `authenticate` with the selected `methodId` (e.g. `oauth-personal`).
@@ -191,6 +218,7 @@ fn run_acp_actor(
     event_tx: &Sender<AgentEvent>,
     permission_rx: &Receiver<bool>,
     cancelled: &Arc<AtomicBool>,
+    active_writer: &ActiveSessionWriter,
 ) {
     let mut process = Command::new(&cmd.program);
     process
@@ -290,6 +318,11 @@ fn run_acp_actor(
         permission_rx,
         cancelled,
     );
+    if let Some(sid) = &session_id
+        && let Ok(mut guard) = active_writer.lock()
+    {
+        *guard = Some((sid.clone(), Arc::clone(&writer)));
+    }
     if session_id.is_some() && capabilities.supports_list {
         try_list_sessions(
             &mut reader,
@@ -358,6 +391,11 @@ fn run_acp_actor(
                             permission_rx,
                             cancelled,
                         );
+                        if let Some(sid) = &session_id
+                            && let Ok(mut guard) = active_writer.lock()
+                        {
+                            *guard = Some((sid.clone(), Arc::clone(&writer)));
+                        }
                     }
                     Err(err) => {
                         let _ = event_tx.send(AgentEvent::Error(err.to_string()));
@@ -388,6 +426,9 @@ fn run_acp_actor(
                 ) {
                     Ok(_) => {
                         session_id = None;
+                        if let Ok(mut guard) = active_writer.lock() {
+                            *guard = None;
+                        }
                         let _ = event_tx.send(AgentEvent::AcpAuthRequired {
                             agent_name: agent_name.to_owned(),
                             methods: auth_methods.clone(),
@@ -998,6 +1039,7 @@ fn wait_for_response(
     }
 }
 
+#[expect(clippy::too_many_lines)]
 fn handle_session_update(params: &Value, event_tx: &Sender<AgentEvent>) {
     let update = params.get("update").unwrap_or(params);
     let kind = update
@@ -1022,6 +1064,25 @@ fn handle_session_update(params: &Value, event_tx: &Sender<AgentEvent>) {
                 .filter(|t| !t.is_empty())
             {
                 let _ = event_tx.send(AgentEvent::ThoughtDelta(text.to_owned()));
+            }
+        }
+        "user_message_chunk" => {
+            if let Some(text) = update
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                let _ = event_tx.send(AgentEvent::AcpUserDelta(text.to_owned()));
+            }
+        }
+        "session_info_update" => {
+            if let Some(title) = update
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                let _ = event_tx.send(AgentEvent::AcpSessionTitleUpdated(title.to_owned()));
             }
         }
         "available_commands_update" => {
@@ -1083,22 +1144,61 @@ fn handle_session_update(params: &Value, event_tx: &Sender<AgentEvent>) {
                     .and_then(Value::as_str)
                     .unwrap_or("tool")
                     .to_owned();
-                let output = update
-                    .pointer("/content/0/content/text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
+                let (output, file_diff) = parse_tool_call_update_content(update);
                 let _ = event_tx.send(AgentEvent::ToolFinished {
                     id,
                     name: title,
                     ok: status == "completed",
                     output,
-                    file_diff: None,
+                    file_diff,
                 });
             }
         }
         _ => {}
     }
+}
+
+fn parse_tool_call_update_content(update: &Value) -> (String, Option<(PathBuf, String, String)>) {
+    let mut output_parts: Vec<String> = Vec::new();
+    let mut file_diff: Option<(PathBuf, String, String)> = None;
+    if let Some(blocks) = update.get("content").and_then(Value::as_array) {
+        for block in blocks {
+            let block_type = block.get("type").and_then(Value::as_str).unwrap_or("");
+            if block_type == "diff" {
+                let path = block
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        update
+                            .pointer("/locations/0/path")
+                            .and_then(Value::as_str)
+                            .map(PathBuf::from)
+                    });
+                if let Some(path) = path {
+                    let old_text = block
+                        .get("oldText")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let new_text = block
+                        .get("newText")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    file_diff = Some((path, old_text, new_text));
+                }
+            } else if let Some(text) = block
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .or_else(|| block.get("text").and_then(Value::as_str))
+                .filter(|t| !t.is_empty())
+            {
+                output_parts.push(text.to_owned());
+            }
+        }
+    }
+    (output_parts.join("\n"), file_diff)
 }
 
 fn handle_permission_request(
