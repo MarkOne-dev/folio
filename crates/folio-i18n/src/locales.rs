@@ -141,6 +141,21 @@ pub mod keys {
     /// Setting label: auto save.
     pub const SETTINGS_EDITOR_AUTO_SAVE: MessageKey =
         MessageKey::from_static("settings.editor.auto_save");
+    /// Setting option: auto save off.
+    pub const SETTINGS_EDITOR_AUTO_SAVE_OFF: MessageKey =
+        MessageKey::from_static("settings.editor.auto_save.off");
+    /// Setting option: auto save after delay.
+    pub const SETTINGS_EDITOR_AUTO_SAVE_AFTER_DELAY: MessageKey =
+        MessageKey::from_static("settings.editor.auto_save.after_delay");
+    /// Setting option: auto save on focus change.
+    pub const SETTINGS_EDITOR_AUTO_SAVE_ON_FOCUS_CHANGE: MessageKey =
+        MessageKey::from_static("settings.editor.auto_save.on_focus_change");
+    /// Setting option: auto save on window change.
+    pub const SETTINGS_EDITOR_AUTO_SAVE_ON_WINDOW_CHANGE: MessageKey =
+        MessageKey::from_static("settings.editor.auto_save.on_window_change");
+    /// Setting label: auto save delay.
+    pub const SETTINGS_EDITOR_AUTO_SAVE_DELAY: MessageKey =
+        MessageKey::from_static("settings.editor.auto_save_delay");
     /// Setting label: preview open by default.
     pub const SETTINGS_PREVIEW_OPEN_DEFAULT: MessageKey =
         MessageKey::from_static("settings.preview.open_default");
@@ -452,10 +467,18 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::SETTINGS_CAT_ANALYZER, "Analyzer")
         .with_message(keys::SETTINGS_CAT_GIT, "Git")
         .with_message(keys::SETTINGS_EDITOR_SOFT_WRAP, "Soft wrap long lines")
+        .with_message(keys::SETTINGS_EDITOR_AUTO_SAVE, "Auto save")
+        .with_message(keys::SETTINGS_EDITOR_AUTO_SAVE_OFF, "Off")
+        .with_message(keys::SETTINGS_EDITOR_AUTO_SAVE_AFTER_DELAY, "After delay")
         .with_message(
-            keys::SETTINGS_EDITOR_AUTO_SAVE,
-            "Auto-save when switching tabs",
+            keys::SETTINGS_EDITOR_AUTO_SAVE_ON_FOCUS_CHANGE,
+            "On focus change",
         )
+        .with_message(
+            keys::SETTINGS_EDITOR_AUTO_SAVE_ON_WINDOW_CHANGE,
+            "On window change",
+        )
+        .with_message(keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY, "Auto save delay")
         .with_message(
             keys::SETTINGS_PREVIEW_OPEN_DEFAULT,
             "Show split preview by default",
@@ -738,9 +761,23 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::SETTINGS_CAT_ANALYZER, "Analizador")
         .with_message(keys::SETTINGS_CAT_GIT, "Git")
         .with_message(keys::SETTINGS_EDITOR_SOFT_WRAP, "Ajustar líneas largas")
+        .with_message(keys::SETTINGS_EDITOR_AUTO_SAVE, "Autoguardado")
+        .with_message(keys::SETTINGS_EDITOR_AUTO_SAVE_OFF, "Desactivado")
         .with_message(
-            keys::SETTINGS_EDITOR_AUTO_SAVE,
-            "Guardar automáticamente al cambiar de pestaña",
+            keys::SETTINGS_EDITOR_AUTO_SAVE_AFTER_DELAY,
+            "Tras una pausa",
+        )
+        .with_message(
+            keys::SETTINGS_EDITOR_AUTO_SAVE_ON_FOCUS_CHANGE,
+            "Al cambiar de pestaña",
+        )
+        .with_message(
+            keys::SETTINGS_EDITOR_AUTO_SAVE_ON_WINDOW_CHANGE,
+            "Al cambiar de ventana",
+        )
+        .with_message(
+            keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY,
+            "Retardo de autoguardado",
         )
         .with_message(
             keys::SETTINGS_PREVIEW_OPEN_DEFAULT,
