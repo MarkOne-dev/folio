@@ -17,8 +17,8 @@ use folio_agent::threads::{PersistedThread, ThreadKind, detect_external_agents, 
 use folio_agent::tools::{AgentMode, restore_checkpoint};
 use folio_analyzer::default_analyzer;
 use folio_config::{
-    AutoSaveMode, DiffModePreference, FolioConfig, LocalePreference, PdfProjectConfig,
-    PreviewModePreference, ThemePreference,
+    AutoSaveMode, DiffModePreference, FolioConfig, LocalePreference, McpServerConfig,
+    PdfProjectConfig, PreviewModePreference, ThemePreference,
 };
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
@@ -222,6 +222,9 @@ pub struct FolioShell {
     agent_connection_status: Option<String>,
     acp_registry_filter_input: Entity<InputState>,
     _acp_filter_sub: Subscription,
+    acp_mcp_name_input: Entity<InputState>,
+    acp_mcp_target_input: Entity<InputState>,
+    voice_recorder_child: Option<(std::process::Child, PathBuf)>,
     acp_registry_filter: String,
     acp_registry_only_installed: Option<bool>,
     acp_registry_status: Option<String>,
@@ -452,6 +455,11 @@ impl FolioShell {
         );
         let acp_registry_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search ACP agents…"));
+        let acp_mcp_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. docs)"));
+        let acp_mcp_target_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://... or command (e.g. npx ...)")
+        });
         let acp_filter_sub = cx.subscribe(
             &acp_registry_filter_input,
             |this, input, event: &InputEvent, cx| {
@@ -568,6 +576,9 @@ impl FolioShell {
             agent_connection_status: None,
             acp_registry_filter_input,
             _acp_filter_sub: acp_filter_sub,
+            acp_mcp_name_input,
+            acp_mcp_target_input,
+            voice_recorder_child: None,
             acp_registry_filter: String::new(),
             acp_registry_only_installed: None,
             acp_registry_status: None,
@@ -3721,6 +3732,7 @@ impl FolioShell {
         !finished || acp_active
     }
 
+    #[expect(clippy::too_many_lines)]
     fn ensure_acp_session_for_thread(
         &mut self,
         thread_id: &str,
@@ -3802,13 +3814,20 @@ impl FolioShell {
                 }
             })
             .collect();
+        let additional_directories: Vec<PathBuf> = self
+            .config
+            .agent
+            .additional_directories
+            .iter()
+            .map(PathBuf::from)
+            .collect();
         let options = AcpSessionOptions {
             resume_session_id,
             system_prompt_append: Some(
                 "You are running inside Folio IDE. Respect the Folio workspace layout (src/, assets/, typst/, templates/, folio.toml) and verify Typst builds when editing .typ files."
                     .to_owned(),
             ),
-            additional_directories: Vec::new(),
+            additional_directories,
             mcp_servers,
             auto_review: self.config.agent.auto_review,
         };
@@ -4466,6 +4485,9 @@ impl FolioShell {
                     cx.notify();
                 });
             }),
+            toggle_voice_recording: Box::new(cx.listener(|this, _, _, cx| {
+                this.toggle_agent_voice_recording(cx);
+            })),
         }
     }
 
@@ -5283,7 +5305,304 @@ impl FolioShell {
                             ),
                     ),
             )
+            .child(self.render_acp_options_card(cx))
             .child(list)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_acp_options_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut mcp_rows = div().w_full().v_flex().gap_1();
+        for (idx, srv) in self.config.agent.mcp_servers.iter().enumerate() {
+            let target = srv.url.as_deref().or(srv.command.as_deref()).unwrap_or("");
+            mcp_rows = mcp_rows.child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(srv.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(target.to_owned()),
+                            ),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("acp-mcp-del-{idx}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if idx < this.config.agent.mcp_servers.len() {
+                                    this.config.agent.mcp_servers.remove(idx);
+                                    this.persist_config();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+
+        let mut dir_rows = div().w_full().v_flex().gap_1();
+        for (idx, dir) in self.config.agent.additional_directories.iter().enumerate() {
+            dir_rows = dir_rows.child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(dir.clone()),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("acp-dir-del-{idx}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if idx < this.config.agent.additional_directories.len() {
+                                    this.config.agent.additional_directories.remove(idx);
+                                    this.persist_config();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_2p5()
+            .p_3()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .child(render_toggle_row(
+                "acp-auto-review-toggle",
+                "Antigravity Auto-Review".into(),
+                self.config.agent.auto_review,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.agent.auto_review = *checked;
+                    this.persist_config();
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child("Additional Directories"),
+                            )
+                            .child(
+                                Button::new("acp-add-extra-dir")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .label("Add Folder")
+                                    .on_click(cx.listener(|_this, _, _, cx| {
+                                        Self::pick_acp_additional_directory(cx);
+                                    })),
+                            ),
+                    )
+                    .child(dir_rows),
+            )
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            .child(
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("MCP Servers"),
+                    )
+                    .child(mcp_rows)
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(140.0))
+                                    .child(Input::new(&self.acp_mcp_name_input)),
+                            )
+                            .child(div().flex_1().child(Input::new(&self.acp_mcp_target_input)))
+                            .child(
+                                Button::new("acp-add-mcp-btn")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label("Add")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let name = this
+                                            .acp_mcp_name_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        let target = this
+                                            .acp_mcp_target_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_owned();
+                                        if name.is_empty() || target.is_empty() {
+                                            return;
+                                        }
+                                        let entry = if target.starts_with("http://")
+                                            || target.starts_with("https://")
+                                        {
+                                            McpServerConfig {
+                                                name,
+                                                url: Some(target),
+                                                command: None,
+                                                args: Vec::new(),
+                                            }
+                                        } else {
+                                            let mut parts = target.split_whitespace();
+                                            let cmd = parts.next().unwrap_or("").to_owned();
+                                            let args = parts.map(str::to_owned).collect();
+                                            McpServerConfig {
+                                                name,
+                                                url: None,
+                                                command: Some(cmd),
+                                                args,
+                                            }
+                                        };
+                                        this.config.agent.mcp_servers.push(entry);
+                                        this.acp_mcp_name_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.acp_mcp_target_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
+    fn pick_acp_additional_directory(cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    let s = dir.to_string_lossy().into_owned();
+                    if !shell.config.agent.additional_directories.contains(&s) {
+                        shell.config.agent.additional_directories.push(s);
+                        shell.persist_config();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_agent_voice_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some((mut child, wav_path)) = self.voice_recorder_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            self.agent_panel.voice_recording = false;
+            if wav_path.is_file() && !self.agent_panel.attached_files.contains(&wav_path) {
+                self.agent_panel.attached_files.push(wav_path);
+            }
+            cx.notify();
+            return;
+        }
+
+        let wav_path = std::env::temp_dir().join(format!("folio-voice-{}.wav", now_epoch_secs()));
+        let spawn_res = std::process::Command::new("pw-record")
+            .args(["--format=s16", "--rate=16000", "--channels=1"])
+            .arg(&wav_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                std::process::Command::new("arecord")
+                    .args(["-f", "S16_LE", "-r", "16000", "-c", "1"])
+                    .arg(&wav_path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            });
+
+        match spawn_res {
+            Ok(child) => {
+                self.voice_recorder_child = Some((child, wav_path));
+                self.agent_panel.voice_recording = true;
+            }
+            Err(err) => {
+                self.agent_panel
+                    .current_thread_mut()
+                    .entries
+                    .push(AgentChatEntry::Error(format!(
+                        "Voice recording unavailable (install pw-record or arecord): {err}"
+                    )));
+            }
+        }
+        cx.notify();
     }
 
     fn resolve_agent_provider_config(&self) -> ProviderRequestConfig {

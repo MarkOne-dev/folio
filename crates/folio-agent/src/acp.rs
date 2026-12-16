@@ -4,7 +4,9 @@
 //! surfaces `authMethods` / `authenticate` when login is required, and keeps the session
 //! alive across prompts.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -238,7 +240,7 @@ fn run_acp_actor(
                 "protocolVersion": 1,
                 "clientCapabilities": {
                     "fs": { "readTextFile": true, "writeTextFile": true },
-                    "terminal": false
+                    "terminal": true
                 },
                 "clientInfo": {
                     "name": "folio",
@@ -594,6 +596,7 @@ fn parse_server_capabilities(init_resp: &Value) -> AcpServerCapabilities {
         supports_close: has("/sessionCapabilities/close") || has("/session_capabilities/close"),
         supports_list: has("/sessionCapabilities/list") || has("/session_capabilities/list"),
         supports_image: has("/promptCapabilities/image"),
+        supports_audio: has("/promptCapabilities/audio"),
         supports_embedded_context: has("/promptCapabilities/embeddedContext"),
         supports_additional_dirs: has("/sessionCapabilities/additionalDirectories")
             || has("/session_capabilities/additionalDirectories"),
@@ -812,6 +815,27 @@ fn build_prompt_blocks(
                 }
             }
         }
+        let audio_mime = match ext.as_deref() {
+            Some("wav") => Some("audio/wav"),
+            Some("mp3") => Some("audio/mpeg"),
+            Some("ogg") => Some("audio/ogg"),
+            Some("flac") => Some("audio/flac"),
+            Some("m4a") => Some("audio/mp4"),
+            Some("webm") => Some("audio/webm"),
+            _ => None,
+        };
+        if let Some(mime_type) = audio_mime
+            && capabilities.supports_audio
+            && let Ok(bytes) = std::fs::read(path)
+            && bytes.len() <= 15 * 1024 * 1024
+        {
+            blocks.push(json!({
+                "type": "audio",
+                "data": encode_base64(&bytes),
+                "mimeType": mime_type
+            }));
+            continue;
+        }
         if capabilities.supports_embedded_context {
             if let Ok(content) = std::fs::read_to_string(path) {
                 let capped: String = content.chars().take(65_536).collect();
@@ -929,6 +953,31 @@ fn wait_for_response(
                 "fs/write_text_file" => {
                     if let Some(req_id) = msg.get("id").cloned() {
                         handle_fs_write(writer, &req_id, msg.get("params"))?;
+                    }
+                }
+                "terminal/create" => {
+                    if let Some(req_id) = msg.get("id").cloned() {
+                        handle_terminal_create(writer, &req_id, msg.get("params"))?;
+                    }
+                }
+                "terminal/output" => {
+                    if let Some(req_id) = msg.get("id").cloned() {
+                        handle_terminal_output(writer, &req_id, msg.get("params"))?;
+                    }
+                }
+                "terminal/wait_for_exit" => {
+                    if let Some(req_id) = msg.get("id").cloned() {
+                        handle_terminal_wait(writer, &req_id, msg.get("params"))?;
+                    }
+                }
+                "terminal/kill" => {
+                    if let Some(req_id) = msg.get("id").cloned() {
+                        handle_terminal_kill(writer, &req_id, msg.get("params"))?;
+                    }
+                }
+                "terminal/release" => {
+                    if let Some(req_id) = msg.get("id").cloned() {
+                        handle_terminal_release(writer, &req_id, msg.get("params"))?;
                     }
                 }
                 _ => {}
@@ -1146,6 +1195,220 @@ fn handle_fs_read(
         }),
     };
     send_rpc_line(writer, &payload)
+}
+
+struct AcpTerminalEntry {
+    child: Child,
+    output: Arc<Mutex<Vec<u8>>>,
+    exit_code: Option<i32>,
+}
+
+thread_local! {
+    static ACP_TERMINALS: RefCell<HashMap<String, AcpTerminalEntry>> = RefCell::new(HashMap::new());
+    static NEXT_TERM_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+fn handle_terminal_create(
+    writer: &Arc<Mutex<ChildStdin>>,
+    req_id: &Value,
+    params: Option<&Value>,
+) -> Result<(), AgentError> {
+    let command = params
+        .and_then(|p| p.get("command"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let args: Vec<String> = params
+        .and_then(|p| p.get("args"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let cwd = params.and_then(|p| p.get("cwd")).and_then(Value::as_str);
+
+    let mut cmd = Command::new(command);
+    cmd.args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+        cmd.current_dir(dir);
+    }
+    if let Some(envs) = params.and_then(|p| p.get("env")).and_then(Value::as_array) {
+        for item in envs {
+            if let (Some(k), Some(v)) = (
+                item.get("name").and_then(Value::as_str),
+                item.get("value").and_then(Value::as_str),
+            ) {
+                cmd.env(k, v);
+            }
+        }
+    }
+
+    let payload = match cmd.spawn() {
+        Ok(mut child) => {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            if let Some(mut out) = child.stdout.take() {
+                let b = Arc::clone(&buf);
+                std::thread::spawn(move || {
+                    let mut tmp = [0_u8; 4096];
+                    while let Ok(n) = out.read(&mut tmp) {
+                        if n == 0 {
+                            break;
+                        }
+                        if let Ok(mut g) = b.lock() {
+                            g.extend_from_slice(&tmp[..n]);
+                        }
+                    }
+                });
+            }
+            if let Some(mut err_out) = child.stderr.take() {
+                let b = Arc::clone(&buf);
+                std::thread::spawn(move || {
+                    let mut tmp = [0_u8; 4096];
+                    while let Ok(n) = err_out.read(&mut tmp) {
+                        if n == 0 {
+                            break;
+                        }
+                        if let Ok(mut g) = b.lock() {
+                            g.extend_from_slice(&tmp[..n]);
+                        }
+                    }
+                });
+            }
+            let tid = NEXT_TERM_ID.with(|c| {
+                let v = c.get();
+                c.set(v + 1);
+                format!("folio-term-{v}")
+            });
+            ACP_TERMINALS.with(|m| {
+                m.borrow_mut().insert(
+                    tid.clone(),
+                    AcpTerminalEntry {
+                        child,
+                        output: buf,
+                        exit_code: None,
+                    },
+                );
+            });
+            json!({ "jsonrpc": "2.0", "id": req_id, "result": { "terminalId": tid } })
+        }
+        Err(err) => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32000, "message": format!("Failed to spawn {command}: {err}") }
+        }),
+    };
+    send_rpc_line(writer, &payload)
+}
+
+fn handle_terminal_output(
+    writer: &Arc<Mutex<ChildStdin>>,
+    req_id: &Value,
+    params: Option<&Value>,
+) -> Result<(), AgentError> {
+    let tid = params
+        .and_then(|p| p.get("terminalId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let result = ACP_TERMINALS.with(|m| {
+        let mut map = m.borrow_mut();
+        if let Some(entry) = map.get_mut(tid) {
+            if entry.exit_code.is_none()
+                && let Ok(Some(status)) = entry.child.try_wait()
+            {
+                entry.exit_code = Some(status.code().unwrap_or(-1));
+            }
+            let text = entry
+                .output
+                .lock()
+                .map(|g| String::from_utf8_lossy(&g).into_owned())
+                .unwrap_or_default();
+            let exit_status = entry.exit_code.map(|code| json!({ "exitCode": code }));
+            json!({
+                "output": text,
+                "truncated": false,
+                "exitStatus": exit_status
+            })
+        } else {
+            json!({ "output": "", "truncated": false })
+        }
+    });
+    send_rpc_line(
+        writer,
+        &json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
+    )
+}
+
+fn handle_terminal_wait(
+    writer: &Arc<Mutex<ChildStdin>>,
+    req_id: &Value,
+    params: Option<&Value>,
+) -> Result<(), AgentError> {
+    let tid = params
+        .and_then(|p| p.get("terminalId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let code = ACP_TERMINALS.with(|m| {
+        let mut map = m.borrow_mut();
+        if let Some(entry) = map.get_mut(tid) {
+            if let Some(c) = entry.exit_code {
+                return c;
+            }
+            let c = entry.child.wait().map_or(-1, |s| s.code().unwrap_or(-1));
+            entry.exit_code = Some(c);
+            c
+        } else {
+            -1
+        }
+    });
+    send_rpc_line(
+        writer,
+        &json!({ "jsonrpc": "2.0", "id": req_id, "result": { "exitCode": code } }),
+    )
+}
+
+fn handle_terminal_kill(
+    writer: &Arc<Mutex<ChildStdin>>,
+    req_id: &Value,
+    params: Option<&Value>,
+) -> Result<(), AgentError> {
+    let tid = params
+        .and_then(|p| p.get("terminalId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    ACP_TERMINALS.with(|m| {
+        if let Some(entry) = m.borrow_mut().get_mut(tid) {
+            let _ = entry.child.kill();
+        }
+    });
+    send_rpc_line(
+        writer,
+        &json!({ "jsonrpc": "2.0", "id": req_id, "result": {} }),
+    )
+}
+
+fn handle_terminal_release(
+    writer: &Arc<Mutex<ChildStdin>>,
+    req_id: &Value,
+    params: Option<&Value>,
+) -> Result<(), AgentError> {
+    let tid = params
+        .and_then(|p| p.get("terminalId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    ACP_TERMINALS.with(|m| {
+        if let Some(mut entry) = m.borrow_mut().remove(tid) {
+            let _ = entry.child.kill();
+            let _ = entry.child.wait();
+        }
+    });
+    send_rpc_line(
+        writer,
+        &json!({ "jsonrpc": "2.0", "id": req_id, "result": {} }),
+    )
 }
 
 fn handle_fs_write(

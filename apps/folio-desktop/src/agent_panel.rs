@@ -222,6 +222,8 @@ pub struct AgentPanelState {
     pub pulse_tick: u64,
     /// Unix epoch seconds when the active turn started.
     pub turn_started_epoch: Option<u64>,
+    /// Whether voice audio recording is currently active.
+    pub voice_recording: bool,
 }
 
 impl Default for AgentPanelState {
@@ -257,6 +259,7 @@ impl Default for AgentPanelState {
             running: false,
             pulse_tick: 0,
             turn_started_epoch: None,
+            voice_recording: false,
         }
     }
 }
@@ -381,6 +384,8 @@ pub struct AgentPanelCallbacks {
     pub toggle_plan_expand: AgentClickCb,
     /// Resume a remote ACP session returned by `session/list`.
     pub resume_acp_session: AgentArgCb<AcpSessionSummary>,
+    /// Toggle voice audio recording for attaching `.wav` audio to the prompt.
+    pub toggle_voice_recording: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -1142,20 +1147,41 @@ pub fn render_agent_panel<V: 'static>(
                         .justify_between()
                         .gap_1p5()
                         .child(footer_left)
-                        .child(if state.running {
-                            Button::new("agent-send-btn")
-                                .outline()
-                                .xsmall()
-                                .icon(LucideIcon::Square)
-                                .on_click(callbacks.send_or_stop)
-                        } else {
-                            Button::new("agent-send-btn")
-                                .primary()
-                                .xsmall()
-                                .icon(IconName::ArrowUp)
-                                .tooltip(labels.send.clone())
-                                .on_click(callbacks.send_or_stop)
-                        }),
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(if state.voice_recording {
+                                    Button::new("agent-voice-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(LucideIcon::MicOff)
+                                        .tooltip("Stop recording")
+                                        .on_click(callbacks.toggle_voice_recording)
+                                } else {
+                                    Button::new("agent-voice-btn")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(LucideIcon::Mic)
+                                        .tooltip("Record voice audio")
+                                        .on_click(callbacks.toggle_voice_recording)
+                                })
+                                .child(if state.running {
+                                    Button::new("agent-send-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(LucideIcon::Square)
+                                        .on_click(callbacks.send_or_stop)
+                                } else {
+                                    Button::new("agent-send-btn")
+                                        .primary()
+                                        .xsmall()
+                                        .icon(IconName::ArrowUp)
+                                        .tooltip(labels.send.clone())
+                                        .on_click(callbacks.send_or_stop)
+                                }),
+                        ),
                 ),
         );
 

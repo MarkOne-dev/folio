@@ -303,6 +303,9 @@ pub struct AgentConfig {
     /// Whether to request Antigravity `autoReview` in ACP sessions.
     #[serde(default)]
     pub auto_review: bool,
+    /// Additional workspace directories passed to ACP `session/new`.
+    #[serde(default)]
+    pub additional_directories: Vec<String>,
 }
 
 /// External MCP server entry passed to ACP `mcpServers`.
@@ -335,6 +338,7 @@ impl Default for AgentConfig {
             external_agents: Vec::new(),
             mcp_servers: Vec::new(),
             auto_review: false,
+            additional_directories: Vec::new(),
         }
     }
 }

@@ -261,6 +261,8 @@ pub struct AcpServerCapabilities {
     pub supports_list: bool,
     /// Whether `promptCapabilities.image` is advertised.
     pub supports_image: bool,
+    /// Whether `promptCapabilities.audio` is advertised.
+    pub supports_audio: bool,
     /// Whether `promptCapabilities.embeddedContext` is advertised.
     pub supports_embedded_context: bool,
     /// Whether `sessionCapabilities.additionalDirectories` is advertised.
