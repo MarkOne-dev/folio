@@ -241,6 +241,7 @@ pub struct FolioShell {
     _pdf_color_hex_sub: Subscription,
     syncing_color_hex: bool,
     font_picker_target: Option<FontPickerTarget>,
+    preview_image_path: Option<PathBuf>,
     font_filter_input: Entity<InputState>,
     font_filter_query: String,
     _font_filter_sub: Subscription,
@@ -370,6 +371,13 @@ impl FolioShell {
                 .placeholder("Ask anything, @ to mention, / for actions (Shift+Enter for newline)")
         });
         let keystroke_sub = cx.observe_keystrokes(|this, event: &KeystrokeEvent, window, cx| {
+            if this.preview_image_path.is_some()
+                && event.keystroke.key.eq_ignore_ascii_case("escape")
+            {
+                this.preview_image_path = None;
+                cx.notify();
+                return;
+            }
             if this.agent_panel.open
                 && this
                     .agent_prompt_input
@@ -606,6 +614,7 @@ impl FolioShell {
             _pdf_color_hex_sub: pdf_color_hex_sub,
             syncing_color_hex: false,
             font_picker_target: None,
+            preview_image_path: None,
             font_filter_input,
             font_filter_query: String::new(),
             _font_filter_sub: font_filter_sub,
@@ -4081,7 +4090,8 @@ impl FolioShell {
         let ent_acp_cfg = entity.clone();
         let ent_hover_model = entity.clone();
         let ent_hover_usage = entity.clone();
-        let ent_resume_acp = entity;
+        let ent_resume_acp = entity.clone();
+        let ent_preview_img = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4510,6 +4520,12 @@ impl FolioShell {
                     cx.stop_propagation();
                 }
             })),
+            preview_attached_image: Box::new(move |path: PathBuf, _, app| {
+                ent_preview_img.update(app, |this, cx| {
+                    this.preview_image_path = Some(path);
+                    cx.notify();
+                });
+            }),
         }
     }
 
@@ -9341,6 +9357,83 @@ impl Render for FolioShell {
             .font_picker_target
             .map(|target| self.render_font_picker_modal(target, cx).into_any_element());
 
+        let image_lightbox_modal = self.preview_image_path.as_ref().map(|path| {
+            let name = path.file_name().map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            div()
+                .id("agent-image-lightbox-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(cx.theme().background.opacity(0.82))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.preview_image_path = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("agent-image-lightbox-card")
+                        .max_w(px(860.0))
+                        .max_h(px(680.0))
+                        .v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .shadow_lg()
+                        .on_click(|_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .child(
+                                    Button::new("agent-image-lightbox-close")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.preview_image_path = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(820.0))
+                                .max_h(px(600.0))
+                                .rounded(cx.theme().radius)
+                                .overflow_hidden()
+                                .child(
+                                    img(path.clone())
+                                        .max_w(px(820.0))
+                                        .max_h(px(600.0))
+                                        .object_fit(ObjectFit::Contain),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        });
+
         div()
             .size_full()
             .relative()
@@ -9355,6 +9448,7 @@ impl Render for FolioShell {
             .children(branch_switcher)
             .children(new_project_modal)
             .children(font_picker_modal)
+            .children(image_lightbox_modal)
     }
 }
 

@@ -396,6 +396,8 @@ pub struct AgentPanelCallbacks {
     pub discard_voice_recording: AgentClickCb,
     /// Intercept key-down events in the composer (e.g. `Ctrl+V` for clipboard images).
     pub composer_key_down: AgentKeyDownCb,
+    /// Open a full-size preview lightbox for an attached image.
+    pub preview_attached_image: AgentArgCb<PathBuf>,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -444,6 +446,7 @@ pub fn render_agent_panel<V: 'static>(
     let fork_acp_rc = Rc::new(callbacks.fork_acp_session);
     let open_url_rc = Rc::new(callbacks.open_external_url);
     let resume_acp_rc = Rc::new(callbacks.resume_acp_session);
+    let preview_img_rc = Rc::new(callbacks.preview_attached_image);
 
     let header_title: SharedString = active_thread
         .map(|t| t.title.clone())
@@ -964,19 +967,21 @@ pub fn render_agent_panel<V: 'static>(
             Some("wav" | "mp3" | "ogg" | "flac" | "m4a" | "webm")
         );
         if is_img {
+            let preview_cb = Rc::clone(&preview_img_rc);
+            let path_preview = path.clone();
             chips_row = chips_row.child(
                 div()
                     .id(ElementId::Name(format!("agent-attach-img-{idx}").into()))
                     .relative()
-                    .w(px(52.0))
-                    .h(px(52.0))
+                    .w(px(56.0))
+                    .h(px(56.0))
                     .rounded(cx.theme().radius)
                     .overflow_hidden()
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(cx.theme().secondary)
                     .cursor_pointer()
-                    .on_click(move |_, win, app| cb(idx, win, app))
+                    .on_click(move |_, win, app| preview_cb(path_preview.clone(), win, app))
                     .child(
                         gpui_kit::img(path.clone())
                             .size_full()
@@ -984,11 +989,12 @@ pub fn render_agent_panel<V: 'static>(
                     )
                     .child(
                         div()
+                            .id(ElementId::Name(format!("agent-attach-img-rm-{idx}").into()))
                             .absolute()
                             .top(px(2.0))
                             .right(px(2.0))
-                            .w(px(14.0))
-                            .h(px(14.0))
+                            .w(px(16.0))
+                            .h(px(16.0))
                             .rounded_full()
                             .bg(cx.theme().background)
                             .border_1()
@@ -998,6 +1004,11 @@ pub fn render_agent_panel<V: 'static>(
                             .justify_center()
                             .text_xs()
                             .text_color(cx.theme().foreground)
+                            .cursor_pointer()
+                            .on_click(move |_, win, app| {
+                                app.stop_propagation();
+                                cb(idx, win, app);
+                            })
                             .child("×"),
                     ),
             );
