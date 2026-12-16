@@ -93,8 +93,8 @@ use crate::preview::{
 use crate::project_search::{SearchMatch, search_workspace};
 use crate::pty_terminal::PtyTerminalSession;
 use crate::settings_view::{
-    SettingsCategory, render_action_row, render_settings_card, render_stepper_control,
-    render_toggle_row,
+    AppearanceSubSection, SettingsCategory, render_action_row, render_settings_card,
+    render_stepper_control, render_toggle_row, render_zed_section_header, render_zed_setting_row,
 };
 use crate::syntax_theme::apply_folio_highlight_theme;
 
@@ -146,7 +146,9 @@ impl UiLocale {
 enum FontPickerTarget {
     UiSettings,
     EditorSettings,
+    AgentUiSettings,
     PreviewSettings,
+    PreviewCodeSettings,
     PdfStudio,
 }
 
@@ -265,6 +267,11 @@ pub struct FolioShell {
     branch_query: String,
     branches: Vec<BranchInfo>,
     settings_category: SettingsCategory,
+    appearance_expanded: bool,
+    appearance_sub: AppearanceSubSection,
+    settings_filter_input: Entity<InputState>,
+    settings_filter: String,
+    _settings_filter_sub: Subscription,
     config: FolioConfig,
     palette_input: Entity<InputState>,
     palette_query: String,
@@ -527,6 +534,17 @@ impl FolioShell {
                 }
             },
         );
+        let settings_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
+        let settings_filter_sub = cx.subscribe(
+            &settings_filter_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.settings_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let acp_registry_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search ACP agents…"));
         let acp_mcp_name_input =
@@ -655,6 +673,11 @@ impl FolioShell {
             agent_connection_status: None,
             acp_registry_filter_input,
             _acp_filter_sub: acp_filter_sub,
+            appearance_expanded: true,
+            appearance_sub: AppearanceSubSection::All,
+            settings_filter_input,
+            settings_filter: String::new(),
+            _settings_filter_sub: settings_filter_sub,
             acp_mcp_name_input,
             acp_mcp_target_input,
             custom_cli_name_input,
@@ -1884,9 +1907,18 @@ impl FolioShell {
                 self.config.editor.font_family = family;
                 self.persist_config();
             }
+            FontPickerTarget::AgentUiSettings => {
+                self.config.agent.ui_font_family = family;
+                self.persist_config();
+            }
             FontPickerTarget::PreviewSettings => {
                 self.config.preview.font_family = family;
                 Arc::make_mut(&mut self.typst_block_cache).clear();
+                self.persist_config();
+                self.refresh_preview_for_active(cx);
+            }
+            FontPickerTarget::PreviewCodeSettings => {
+                self.config.preview.code_font_family = family;
                 self.persist_config();
                 self.refresh_preview_for_active(cx);
             }
@@ -1908,7 +1940,11 @@ impl FolioShell {
         let active_family = match target {
             FontPickerTarget::UiSettings => self.config.general.ui_font_family.as_deref(),
             FontPickerTarget::EditorSettings => self.config.editor.font_family.as_deref(),
+            FontPickerTarget::AgentUiSettings => self.config.agent.ui_font_family.as_deref(),
             FontPickerTarget::PreviewSettings => self.config.preview.font_family.as_deref(),
+            FontPickerTarget::PreviewCodeSettings => {
+                self.config.preview.code_font_family.as_deref()
+            }
             FontPickerTarget::PdfStudio => self.pdf_studio.config.font_family.as_deref(),
         };
         let default_label = self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION));
@@ -4110,7 +4146,7 @@ impl FolioShell {
         let configured_providers = self.configured_agent_providers();
         let callbacks = Self::build_agent_panel_callbacks(cx);
 
-        render_agent_panel(
+        let mut panel_wrap = div().size_full().child(render_agent_panel(
             &self.agent_panel,
             &labels,
             &self.agent_prompt_input,
@@ -4122,7 +4158,14 @@ impl FolioShell {
             pty_terminal,
             callbacks,
             cx,
-        )
+        ));
+        if let Some(ref family) = self.config.agent.ui_font_family {
+            panel_wrap = panel_wrap.font_family(family.clone());
+        }
+        if let Some(size_px) = self.config.agent.ui_font_size_px {
+            panel_wrap = panel_wrap.text_size(px(f32::from(size_px)));
+        }
+        panel_wrap
     }
 
     fn configured_agent_providers(&self) -> Vec<AgentProviderKind> {
@@ -8279,6 +8322,7 @@ impl FolioShell {
                 ))
                 .into_any_element()
             }
+            SettingsCategory::Appearance => self.render_appearance_settings(cx).into_any_element(),
             SettingsCategory::Editor => {
                 let auto_save_mode = self.config.editor.effective_auto_save_mode();
                 let auto_save_label = self.auto_save_mode_label();
@@ -8983,26 +9027,523 @@ impl FolioShell {
     }
 
     #[expect(clippy::too_many_lines)]
+    fn render_appearance_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sub = self.appearance_sub;
+        let show = |target: AppearanceSubSection| sub == AppearanceSubSection::All || sub == target;
+        let is_dark = cx.theme().mode.is_dark();
+        let default_label = self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION));
+        let buf_family: SharedString = self
+            .config
+            .editor
+            .font_family
+            .clone()
+            .unwrap_or_else(|| default_label.to_string())
+            .into();
+        let ui_family: SharedString = self
+            .config
+            .general
+            .ui_font_family
+            .clone()
+            .unwrap_or_else(|| default_label.to_string())
+            .into();
+        let agent_family: SharedString = self
+            .config
+            .agent
+            .ui_font_family
+            .clone()
+            .unwrap_or_else(|| "Inherits UI Font".to_owned())
+            .into();
+        let preview_family: SharedString = self
+            .config
+            .preview
+            .font_family
+            .clone()
+            .unwrap_or_else(|| default_label.to_string())
+            .into();
+        let preview_code_family: SharedString = self
+            .config
+            .preview
+            .code_font_family
+            .clone()
+            .unwrap_or_else(|| "Inherits Buffer Font".to_owned())
+            .into();
+        let agent_size_label = self.config.agent.ui_font_size_px.map_or_else(
+            || format!("{} (UI)", self.config.general.ui_font_size_px),
+            |s| format!("{s}.00"),
+        );
+
+        let mut col = div().w_full().v_flex().gap_1();
+
+        if show(AppearanceSubSection::Theme) {
+            col = col
+                .child(render_zed_section_header("Theme", cx))
+                .child(render_zed_setting_row(
+                    "app-theme",
+                    "Theme".into(),
+                    "Color theme for editor, panels, and syntax highlighting".into(),
+                    self.config.general.theme != ThemePreference::Dark,
+                    Some(Box::new(cx.listener(|this, ev, window, cx| {
+                        if !cx.theme().mode.is_dark() {
+                            this.toggle_theme(ev, window, cx);
+                        }
+                    }))),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("app-theme-dark")
+                                .outline()
+                                .xsmall()
+                                .selected(is_dark)
+                                .label("Dark")
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if !cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("app-theme-light")
+                                .outline()
+                                .xsmall()
+                                .selected(!is_dark)
+                                .label("Light")
+                                .on_click(cx.listener(|this, ev, window, cx| {
+                                    if cx.theme().mode.is_dark() {
+                                        this.toggle_theme(ev, window, cx);
+                                    }
+                                })),
+                        ),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::BufferFont) {
+            col = col
+                .child(render_zed_section_header("Buffer Font", cx))
+                .child(render_zed_setting_row(
+                    "app-buf-family",
+                    "Font Family".into(),
+                    "Font family for editor text.".into(),
+                    self.config.editor.font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.editor.font_family = None;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-buf-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(buf_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::EditorSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-buf-size",
+                    "Font Size".into(),
+                    "Font size for editor text.".into(),
+                    self.config.editor.font_size_px != 14,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.editor.font_size_px = 14;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-buf-size-step",
+                        format!("{}.00", self.config.editor.font_size_px),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_size_px =
+                                this.config.editor.font_size_px.saturating_sub(1).max(10);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_size_px =
+                                (this.config.editor.font_size_px + 1).min(28);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-buf-weight",
+                    "Font Weight".into(),
+                    "Font weight for editor text (100-900).".into(),
+                    self.config.editor.font_weight != 400,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.editor.font_weight = 400;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-buf-weight-step",
+                        self.config.editor.font_weight.to_string(),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_weight =
+                                this.config.editor.font_weight.saturating_sub(100).max(100);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.editor.font_weight =
+                                (this.config.editor.font_weight + 100).min(900);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-buf-lh",
+                    "Line Height".into(),
+                    "Line height for editor text.".into(),
+                    self.config.editor.line_height != "comfortable",
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        "comfortable".clone_into(&mut this.config.editor.line_height);
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-buf-lh-btn")
+                        .outline()
+                        .xsmall()
+                        .label(match self.config.editor.line_height.as_str() {
+                            "compact" => "Compact",
+                            "spacious" => "Spacious",
+                            _ => "Comfortable",
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = match this.config.editor.line_height.as_str() {
+                                "compact" => "comfortable",
+                                "comfortable" => "spacious",
+                                _ => "compact",
+                            };
+                            next.clone_into(&mut this.config.editor.line_height);
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::UiFont) {
+            col = col
+                .child(render_zed_section_header("UI Font", cx))
+                .child(render_zed_setting_row(
+                    "app-ui-family",
+                    "Font Family".into(),
+                    "Font family for UI elements.".into(),
+                    self.config.general.ui_font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.config.general.ui_font_family = None;
+                        let mode = cx.theme().mode;
+                        Theme::change(mode, Some(window), cx);
+                        apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
+                        this.apply_ui_typography_to_theme(cx);
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-ui-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(ui_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::UiSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-ui-size",
+                    "Font Size".into(),
+                    "Font size for UI elements.".into(),
+                    self.config.general.ui_font_size_px != 16,
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.config.general.ui_font_size_px = 16;
+                        this.apply_ui_typography_to_theme(cx);
+                        window.set_rem_size(px(16.0));
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-ui-size-step",
+                        format!("{}.00", self.config.general.ui_font_size_px),
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px = this
+                                .config
+                                .general
+                                .ui_font_size_px
+                                .saturating_sub(1)
+                                .max(11);
+                            this.apply_ui_typography_to_theme(cx);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, window, cx| {
+                            this.config.general.ui_font_size_px =
+                                (this.config.general.ui_font_size_px + 1).min(24);
+                            this.apply_ui_typography_to_theme(cx);
+                            window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-ui-weight",
+                    "Font Weight".into(),
+                    "Font weight for UI elements (100-900).".into(),
+                    self.config.general.ui_font_weight != 400,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.general.ui_font_weight = 400;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-ui-weight-step",
+                        self.config.general.ui_font_weight.to_string(),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.general.ui_font_weight = this
+                                .config
+                                .general
+                                .ui_font_weight
+                                .saturating_sub(100)
+                                .max(100);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.general.ui_font_weight =
+                                (this.config.general.ui_font_weight + 100).min(900);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::AgentFont) {
+            col = col
+                .child(render_zed_section_header("Agent Panel Font", cx))
+                .child(render_zed_setting_row(
+                    "app-agent-family",
+                    "Font Family".into(),
+                    "Font family for the Agent Panel. Falls back to the UI font family.".into(),
+                    self.config.agent.ui_font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.agent.ui_font_family = None;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    Button::new("app-agent-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(agent_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::AgentUiSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-agent-size",
+                    "Font Size".into(),
+                    "Font size for the Agent Panel. Falls back to the UI font size.".into(),
+                    self.config.agent.ui_font_size_px.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.agent.ui_font_size_px = None;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-agent-size-step",
+                        agent_size_label,
+                        cx.listener(|this, _, _, cx| {
+                            let cur = this
+                                .config
+                                .agent
+                                .ui_font_size_px
+                                .unwrap_or(this.config.general.ui_font_size_px);
+                            this.config.agent.ui_font_size_px = Some(cur.saturating_sub(1).max(11));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let cur = this
+                                .config
+                                .agent
+                                .ui_font_size_px
+                                .unwrap_or(this.config.general.ui_font_size_px);
+                            this.config.agent.ui_font_size_px = Some((cur + 1).min(24));
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ));
+        }
+
+        if show(AppearanceSubSection::PreviewFont) {
+            col = col
+                .child(render_zed_section_header("Markdown Preview Font", cx))
+                .child(render_zed_setting_row(
+                    "app-prev-family",
+                    "Font Family".into(),
+                    "Font family for the markdown preview. Falls back to the UI font family."
+                        .into(),
+                    self.config.preview.font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.font_family = None;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }))),
+                    Button::new("app-prev-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(preview_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(FontPickerTarget::PreviewSettings, window, cx);
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-prev-code-family",
+                    "Code Font Family".into(),
+                    "Font family for code blocks in the markdown preview. Falls back to the editor font family.".into(),
+                    self.config.preview.code_font_family.is_some(),
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.code_font_family = None;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }))),
+                    Button::new("app-prev-code-family-btn")
+                        .outline()
+                        .xsmall()
+                        .max_w(px(180.0))
+                        .label(preview_code_family)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_font_picker(
+                                FontPickerTarget::PreviewCodeSettings,
+                                window,
+                                cx,
+                            );
+                        })),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-prev-size",
+                    "Font Size".into(),
+                    "Font size for the markdown preview.".into(),
+                    self.config.preview.font_size_px != 15,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.font_size_px = 15;
+                        this.persist_config();
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-prev-size-step",
+                        format!("{}.00", self.config.preview.font_size_px),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.font_size_px =
+                                this.config.preview.font_size_px.saturating_sub(1).max(11);
+                            this.persist_config();
+                            this.refresh_preview_for_active(cx);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.font_size_px =
+                                (this.config.preview.font_size_px + 1).min(24);
+                            this.persist_config();
+                            this.refresh_preview_for_active(cx);
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-prev-heading-weight",
+                    "Heading Font Weight".into(),
+                    "Font weight for headings in the markdown preview, in CSS units from 100 to 900.".into(),
+                    self.config.preview.heading_font_weight != 600,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.preview.heading_font_weight = 600;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    render_stepper_control(
+                        "app-prev-heading-weight-step",
+                        self.config.preview.heading_font_weight.to_string(),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.heading_font_weight = this
+                                .config
+                                .preview
+                                .heading_font_weight
+                                .saturating_sub(100)
+                                .max(100);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.preview.heading_font_weight =
+                                (this.config.preview.heading_font_weight + 100).min(900);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
+                    cx,
+                ));
+        }
+
+        col
+    }
+
+    #[expect(clippy::too_many_lines)]
     fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
-        let mut categories = div().v_flex().w(px(200.0)).flex_shrink_0().gap_1().pr_4();
+        let filter = self.settings_filter.trim().to_ascii_lowercase();
+        let mut categories = div()
+            .v_flex()
+            .w(px(220.0))
+            .flex_shrink_0()
+            .gap_0p5()
+            .pr_4()
+            .child(div().pb_2().child(Input::new(&self.settings_filter_input)));
         for cat in SettingsCategory::ALL {
-            let active = self.settings_category == *cat;
-            let bg = if active {
-                cx.theme().secondary
-            } else {
-                cx.theme().background
+            let active = self.settings_category == *cat
+                && (*cat != SettingsCategory::Appearance
+                    || self.appearance_sub == AppearanceSubSection::All);
+            let label: SharedString = match *cat {
+                SettingsCategory::Appearance => "Appearance".into(),
+                SettingsCategory::Keybindings => "Keybindings".into(),
+                _ => self.t(&LocalizedMessage::new(cat.label_key())),
             };
-            let fg = if active {
-                cx.theme().foreground
-            } else {
-                cx.theme().muted_foreground
-            };
-            let label: SharedString = if *cat == SettingsCategory::Keybindings {
-                "Keybindings".into()
-            } else {
-                self.t(&LocalizedMessage::new(cat.label_key()))
-            };
+            let matches_filter = filter.is_empty()
+                || label.to_ascii_lowercase().contains(&filter)
+                || (*cat == SettingsCategory::Appearance
+                    && AppearanceSubSection::ITEMS
+                        .iter()
+                        .any(|(_, _, n)| n.to_ascii_lowercase().contains(&filter)));
+            if !matches_filter {
+                continue;
+            }
             let selected = *cat;
             categories = categories.child(
                 div()
@@ -9010,27 +9551,100 @@ impl FolioShell {
                     .w_full()
                     .h_flex()
                     .items_center()
-                    .gap_2()
-                    .px_3()
+                    .justify_between()
+                    .px_2p5()
                     .py_1p5()
                     .rounded(cx.theme().radius)
-                    .bg(bg)
+                    .bg(if active {
+                        cx.theme().secondary
+                    } else {
+                        cx.theme().background
+                    })
                     .text_xs()
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(fg)
+                    .text_color(if active {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().secondary))
-                    .child(Icon::new(cat.icon()).xsmall())
-                    .child(label)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(cat.icon()).xsmall())
+                            .child(label),
+                    )
+                    .children((*cat == SettingsCategory::Appearance).then(|| {
+                        Icon::new(if self.appearance_expanded {
+                            LucideIcon::ChevronDown
+                        } else {
+                            LucideIcon::ChevronRight
+                        })
+                        .xsmall()
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if selected == SettingsCategory::Appearance {
+                            if this.settings_category == SettingsCategory::Appearance
+                                && this.appearance_sub == AppearanceSubSection::All
+                            {
+                                this.appearance_expanded = !this.appearance_expanded;
+                            } else {
+                                this.appearance_expanded = true;
+                            }
+                            this.appearance_sub = AppearanceSubSection::All;
+                        }
                         this.settings_category = selected;
                         cx.notify();
                     })),
             );
+
+            if *cat == SettingsCategory::Appearance
+                && (self.appearance_expanded || !filter.is_empty())
+            {
+                for (sub, id, sub_label) in AppearanceSubSection::ITEMS {
+                    if !filter.is_empty() && !sub_label.to_ascii_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let sub_active = self.settings_category == SettingsCategory::Appearance
+                        && self.appearance_sub == *sub;
+                    let sub_val = *sub;
+                    categories = categories.child(
+                        div()
+                            .id(ElementId::Name((*id).into()))
+                            .w_full()
+                            .pl_7()
+                            .pr_2p5()
+                            .py_1()
+                            .rounded(cx.theme().radius)
+                            .bg(if sub_active {
+                                cx.theme().secondary
+                            } else {
+                                cx.theme().background
+                            })
+                            .text_xs()
+                            .text_color(if sub_active {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().secondary))
+                            .child(*sub_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_category = SettingsCategory::Appearance;
+                                this.appearance_sub = sub_val;
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
         }
 
         categories = categories
@@ -9053,10 +9667,10 @@ impl FolioShell {
                     })),
             );
 
-        let heading: SharedString = if self.settings_category == SettingsCategory::Keybindings {
-            "Keybindings".into()
-        } else {
-            self.t(&LocalizedMessage::new(self.settings_category.label_key()))
+        let heading: SharedString = match self.settings_category {
+            SettingsCategory::Appearance => "Appearance".into(),
+            SettingsCategory::Keybindings => "Keybindings".into(),
+            _ => self.t(&LocalizedMessage::new(self.settings_category.label_key())),
         };
         let body = self.render_settings_body(cx);
 
@@ -9118,10 +9732,54 @@ impl FolioShell {
                                     .gap_3()
                                     .child(
                                         div()
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(cx.theme().foreground)
-                                            .child(heading),
+                                            .w_full()
+                                            .h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded(cx.theme().radius)
+                                                            .bg(cx.theme().primary)
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(
+                                                                cx.theme().primary_foreground,
+                                                            )
+                                                            .child("User"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_base()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(cx.theme().foreground)
+                                                            .child(heading),
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("settings-edit-toml")
+                                                    .outline()
+                                                    .xsmall()
+                                                    .label("Edit in settings.toml")
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            if let Ok(path) =
+                                                                FolioConfig::default_path()
+                                                            {
+                                                                this.settings_open = false;
+                                                                this.open_document_path(
+                                                                    &path, window, cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            ),
                                     )
                                     .child(body),
                             ),

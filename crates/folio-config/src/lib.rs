@@ -60,6 +60,8 @@ pub struct GeneralConfig {
     pub ui_font_family: Option<String>,
     /// Base UI font size in logical pixels (maps to GPUI `rem_size`).
     pub ui_font_size_px: u16,
+    /// UI font weight (100–900).
+    pub ui_font_weight: u16,
     /// Reopen the most recent workspace automatically on launch.
     pub restore_last_workspace: bool,
 }
@@ -71,6 +73,7 @@ impl Default for GeneralConfig {
             theme: ThemePreference::default(),
             ui_font_family: None,
             ui_font_size_px: 16,
+            ui_font_weight: 400,
             restore_last_workspace: true,
         }
     }
@@ -101,6 +104,10 @@ pub struct EditorConfig {
     pub font_family: Option<String>,
     /// Editor font size in logical pixels.
     pub font_size_px: u16,
+    /// Editor font weight (100–900).
+    pub font_weight: u16,
+    /// Editor line height preset (`compact`, `comfortable`, `spacious`).
+    pub line_height: String,
     /// Show line number gutter.
     pub show_line_numbers: bool,
     /// Legacy boolean auto-save flag kept for backwards-compatible TOML loading.
@@ -119,6 +126,8 @@ impl Default for EditorConfig {
             soft_wrap: true,
             font_family: None,
             font_size_px: 14,
+            font_weight: 400,
+            line_height: "comfortable".to_owned(),
             show_line_numbers: true,
             auto_save: false,
             auto_save_mode: AutoSaveMode::Off,
@@ -178,8 +187,12 @@ pub struct PreviewConfig {
     pub strip_pandoc_image_attrs: bool,
     /// Optional font family used in the live preview renderer (`None` = theme default).
     pub font_family: Option<String>,
+    /// Optional font family for code blocks in Markdown preview (`None` = editor font).
+    pub code_font_family: Option<String>,
     /// Base font size in logical pixels for the live Markdown preview.
     pub font_size_px: u16,
+    /// Heading font weight in Markdown preview (100–900).
+    pub heading_font_weight: u16,
 }
 
 impl Default for PreviewConfig {
@@ -195,7 +208,9 @@ impl Default for PreviewConfig {
             fetch_remote_images: true,
             strip_pandoc_image_attrs: true,
             font_family: None,
+            code_font_family: None,
             font_size_px: 15,
+            heading_font_weight: 600,
         }
     }
 }
@@ -361,6 +376,12 @@ pub struct AgentConfig {
     /// Side where the Agent panel docks (`left` or `right`); other docks use the opposite side.
     #[serde(default)]
     pub dock_side: DockSide,
+    /// Optional font family override for the Agent Panel (`None` = inherits UI font).
+    #[serde(default)]
+    pub ui_font_family: Option<String>,
+    /// Optional font size override for the Agent Panel (`None` = inherits UI font size).
+    #[serde(default)]
+    pub ui_font_size_px: Option<u16>,
 }
 
 /// External MCP server entry passed to ACP `mcpServers`.
@@ -395,6 +416,8 @@ impl Default for AgentConfig {
             auto_review: false,
             additional_directories: Vec::new(),
             dock_side: DockSide::Right,
+            ui_font_family: None,
+            ui_font_size_px: None,
         }
     }
 }
