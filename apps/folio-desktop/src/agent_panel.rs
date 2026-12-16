@@ -105,6 +105,8 @@ pub struct AgentThread {
     pub last_worked_secs: Option<u64>,
     /// Dynamic session config options (`model`, `thought_level`, `mode`) from `session/new`.
     pub acp_config_options: Vec<AcpConfigOption>,
+    /// Whether the active ACP server advertised `agentCapabilities.auth.logout`.
+    pub acp_supports_logout: bool,
 }
 
 impl AgentThread {
@@ -136,6 +138,7 @@ impl AgentThread {
             expanded_work_groups: BTreeSet::new(),
             last_worked_secs: None,
             acp_config_options: Vec::new(),
+            acp_supports_logout: false,
         }
     }
 }
@@ -150,6 +153,8 @@ pub struct AgentPanelState {
     pub threads_open: bool,
     /// Whether the `+` New Thread menu popover is open.
     pub new_thread_menu_open: bool,
+    /// Whether the header gear `⚙` dropdown menu is open.
+    pub settings_menu_open: bool,
     /// Persistent workspace-grouped thread store.
     pub thread_store: ThreadStore,
     /// Discovered external CLI/ACP agents.
@@ -204,6 +209,7 @@ impl Default for AgentPanelState {
             open: false,
             threads_open: false,
             new_thread_menu_open: false,
+            settings_menu_open: false,
             thread_store: ThreadStore::load_default(),
             external_agents: Vec::new(),
             acp_registry: Vec::new(),
@@ -339,6 +345,10 @@ pub struct AgentPanelCallbacks {
     pub hover_acp_model: AgentArgCb<Option<String>>,
     /// Update hovered state of `View Usage` in the model picker.
     pub hover_usage: AgentArgCb<bool>,
+    /// Toggle the header gear `⚙` dropdown menu.
+    pub toggle_settings_menu: AgentClickCb,
+    /// Log out of the active ACP agent session (`auth/logout`).
+    pub logout_acp: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -383,6 +393,7 @@ pub fn render_agent_panel<V: 'static>(
     let set_acp_cfg_rc = Rc::new(callbacks.set_acp_config_option);
     let hover_acp_model_rc = Rc::new(callbacks.hover_acp_model);
     let hover_usage_rc = Rc::new(callbacks.hover_usage);
+    let logout_acp_rc = Rc::new(callbacks.logout_acp);
 
     let header_title: SharedString = active_thread
         .map(|t| t.title.clone())
@@ -433,14 +444,13 @@ pub fn render_agent_panel<V: 'static>(
                         .icon(IconName::Plus)
                         .on_click(callbacks.toggle_new_menu),
                 )
-                .child({
-                    let cb = Rc::clone(&open_settings_rc);
+                .child(
                     Button::new("agent-open-settings")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Settings)
-                        .on_click(move |ev, win, app| cb(ev, win, app))
-                })
+                        .on_click(callbacks.toggle_settings_menu),
+                )
                 .child(
                     Button::new("agent-panel-close")
                         .ghost()
@@ -456,6 +466,19 @@ pub fn render_agent_panel<V: 'static>(
             &state.installed_acp_ids,
             &start_kind_rc,
             &open_settings_rc,
+            cx,
+        )
+    });
+
+    let acp_logout_label = active_thread.and_then(|t| match &t.kind {
+        ThreadKind::AcpAgent { name, .. } if t.acp_supports_logout => Some(name.clone()),
+        _ => None,
+    });
+    let settings_menu = state.settings_menu_open.then(|| {
+        render_settings_dropdown_menu(
+            acp_logout_label.as_deref(),
+            &open_settings_rc,
+            &logout_acp_rc,
             cx,
         )
     });
@@ -1101,7 +1124,77 @@ pub fn render_agent_panel<V: 'static>(
             .child(prompt_box);
     }
 
-    root.children(new_thread_menu).into_any_element()
+    root.children(new_thread_menu)
+        .children(settings_menu)
+        .into_any_element()
+}
+
+fn render_settings_dropdown_menu<V: 'static>(
+    acp_logout_agent_name: Option<&str>,
+    on_open_settings: &Rc<AgentClickCb>,
+    on_logout_acp: &Rc<AgentClickCb>,
+    cx: &Context<V>,
+) -> AnyElement {
+    let cb_settings = Rc::clone(on_open_settings);
+    let mut menu = div()
+        .id("agent-settings-dropdown-menu")
+        .absolute()
+        .top(px(40.0))
+        .right_2()
+        .w(px(210.0))
+        .v_flex()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg()
+        .occlude()
+        .child(
+            div()
+                .id("agent-settings-open-item")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_click(move |ev, win, app| cb_settings(ev, win, app))
+                .child(Icon::new(IconName::Settings).xsmall())
+                .child("Agent settings"),
+        );
+
+    if let Some(agent_name) = acp_logout_agent_name {
+        let cb_logout = Rc::clone(on_logout_acp);
+        menu = menu
+            .child(div().w_full().h(px(1.0)).my_0p5().bg(cx.theme().border))
+            .child(
+                div()
+                    .id("agent-settings-logout-item")
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .on_click(move |ev, win, app| cb_logout(ev, win, app))
+                    .child(Icon::new(LucideIcon::LogOut).xsmall())
+                    .child(format!("Log out ({agent_name})")),
+            );
+    }
+
+    menu.into_any_element()
 }
 
 #[expect(clippy::too_many_lines)]

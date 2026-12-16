@@ -3545,6 +3545,7 @@ impl FolioShell {
                     modes,
                     current_mode_id,
                     config_options,
+                    supports_logout,
                     ..
                 } => {
                     let thread = self.agent_panel.current_thread_mut();
@@ -3555,6 +3556,7 @@ impl FolioShell {
                     thread.acp_modes = modes;
                     thread.acp_current_mode = current_mode_id;
                     thread.acp_config_options = config_options;
+                    thread.acp_supports_logout = supports_logout;
                     self.agent_panel.running = false;
                 }
                 AgentEvent::AcpAuthRequired {
@@ -3993,10 +3995,12 @@ impl FolioShell {
             close: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.open = false;
                 this.agent_panel.new_thread_menu_open = false;
+                this.agent_panel.settings_menu_open = false;
                 cx.notify();
             })),
             open_settings: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.new_thread_menu_open = false;
+                this.agent_panel.settings_menu_open = false;
                 this.settings_category = SettingsCategory::Agent;
                 this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
                 this.settings_open = true;
@@ -4005,10 +4009,12 @@ impl FolioShell {
             toggle_threads: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.threads_open = !this.agent_panel.threads_open;
                 this.agent_panel.new_thread_menu_open = false;
+                this.agent_panel.settings_menu_open = false;
                 cx.notify();
             })),
             toggle_new_menu: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.new_thread_menu_open = !this.agent_panel.new_thread_menu_open;
+                this.agent_panel.settings_menu_open = false;
                 cx.notify();
             })),
             start_thread_kind: Box::new(move |kind: ThreadKind, win, app| {
@@ -4316,6 +4322,29 @@ impl FolioShell {
                     }
                 });
             }),
+            toggle_settings_menu: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.settings_menu_open = !this.agent_panel.settings_menu_open;
+                this.agent_panel.new_thread_menu_open = false;
+                cx.notify();
+            })),
+            logout_acp: Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.settings_menu_open = false;
+                this.agent_panel.model_picker_open = false;
+                let tid = this
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_default();
+                if let Some(session) = this.acp_sessions.get(&tid) {
+                    let thread = this.agent_panel.current_thread_mut();
+                    thread.acp_connecting = true;
+                    thread.acp_models.clear();
+                    thread.acp_current_model = None;
+                    thread.acp_config_options.clear();
+                    session.logout();
+                    cx.notify();
+                }
+            })),
         }
     }
 

@@ -21,6 +21,7 @@ use crate::runtime::AgentEvent;
 
 enum AcpSessionCommand {
     Authenticate(String),
+    Logout,
     SetModel(String),
     SetMode(String),
     SetConfigOption { config_id: String, value: String },
@@ -71,6 +72,11 @@ impl AcpSessionHandle {
         let _ = self
             .cmd_tx
             .send(AcpSessionCommand::Authenticate(method_id.into()));
+    }
+
+    /// Logs out of the active ACP agent account via `auth/logout`.
+    pub fn logout(&self) {
+        let _ = self.cmd_tx.send(AcpSessionCommand::Logout);
     }
 
     /// Switches the active ACP model via `session/set_model`.
@@ -200,6 +206,9 @@ fn run_acp_actor(
         .get("authMethods")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
+    let supports_logout = init_resp
+        .pointer("/agentCapabilities/auth/logout")
+        .is_some_and(|v| !v.is_null());
 
     // 2. Try session/new immediately
     let mut session_id = try_create_session(
@@ -209,6 +218,7 @@ fn run_acp_actor(
         workspace_root,
         agent_name,
         &auth_methods,
+        supports_logout,
         event_tx,
         permission_rx,
         cancelled,
@@ -248,10 +258,45 @@ fn run_acp_actor(
                             workspace_root,
                             agent_name,
                             &auth_methods,
+                            supports_logout,
                             event_tx,
                             permission_rx,
                             cancelled,
                         );
+                    }
+                    Err(err) => {
+                        let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                    }
+                }
+            }
+            AcpSessionCommand::Logout => {
+                let logout_id = next_id.fetch_add(1, Ordering::Relaxed);
+                if let Err(err) = send_rpc_line(
+                    &writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": logout_id,
+                        "method": "auth/logout",
+                        "params": {}
+                    }),
+                ) {
+                    let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                    continue;
+                }
+                match wait_for_response(
+                    &mut reader,
+                    &writer,
+                    logout_id,
+                    event_tx,
+                    permission_rx,
+                    cancelled,
+                ) {
+                    Ok(_) => {
+                        session_id = None;
+                        let _ = event_tx.send(AgentEvent::AcpAuthRequired {
+                            agent_name: agent_name.to_owned(),
+                            methods: auth_methods.clone(),
+                        });
                     }
                     Err(err) => {
                         let _ = event_tx.send(AgentEvent::Error(err.to_string()));
@@ -337,6 +382,7 @@ fn run_acp_actor(
                         workspace_root,
                         agent_name,
                         &auth_methods,
+                        supports_logout,
                         event_tx,
                         permission_rx,
                         cancelled,
@@ -390,6 +436,7 @@ fn try_create_session(
     workspace_root: &Path,
     agent_name: &str,
     auth_methods: &[AcpAuthMethod],
+    supports_logout: bool,
     event_tx: &Sender<AgentEvent>,
     permission_rx: &Receiver<bool>,
     cancelled: &Arc<AtomicBool>,
@@ -452,6 +499,7 @@ fn try_create_session(
                     modes,
                     current_mode_id,
                     config_options,
+                    supports_logout,
                 });
             }
             sid

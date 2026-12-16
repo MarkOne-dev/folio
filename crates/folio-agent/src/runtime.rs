@@ -37,6 +37,8 @@ pub enum AgentEvent {
         current_mode_id: Option<String>,
         /// Dynamic config options (`model`, `thought_level`, `mode`) from `session/new`.
         config_options: Vec<AcpConfigOption>,
+        /// Whether the ACP agent advertised `agentCapabilities.auth.logout`.
+        supports_logout: bool,
     },
     /// External ACP server requires user authentication before `session/new`.
     AcpAuthRequired {
