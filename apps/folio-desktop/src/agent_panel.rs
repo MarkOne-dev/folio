@@ -17,6 +17,7 @@ use folio_agent::threads::{
     ExternalAgentSpec, ThreadKind, ThreadStore, format_relative_age, now_epoch_secs,
 };
 use folio_agent::tools::{AgentMode, CheckpointSnapshot};
+use gpui_kit::StyledImage as _;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -224,6 +225,8 @@ pub struct AgentPanelState {
     pub turn_started_epoch: Option<u64>,
     /// Whether voice audio recording is currently active.
     pub voice_recording: bool,
+    /// Unix epoch seconds when voice recording started.
+    pub voice_started_epoch: Option<u64>,
 }
 
 impl Default for AgentPanelState {
@@ -260,6 +263,7 @@ impl Default for AgentPanelState {
             pulse_tick: 0,
             turn_started_epoch: None,
             voice_recording: false,
+            voice_started_epoch: None,
         }
     }
 }
@@ -386,6 +390,8 @@ pub struct AgentPanelCallbacks {
     pub resume_acp_session: AgentArgCb<AcpSessionSummary>,
     /// Toggle voice audio recording for attaching `.wav` audio to the prompt.
     pub toggle_voice_recording: AgentClickCb,
+    /// Discard the active voice recording without attaching any file.
+    pub discard_voice_recording: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -941,24 +947,81 @@ pub fn render_agent_panel<V: 'static>(
             || path.to_string_lossy().into_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        chips_row = chips_row.child(
-            div()
-                .id(ElementId::Name(format!("agent-attach-{idx}").into()))
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .px_1p5()
-                .py_0p5()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().secondary)
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_xs()
-                .text_color(cx.theme().foreground)
-                .cursor_pointer()
-                .on_click(move |_, win, app| cb(idx, win, app))
-                .child(format!("@{name} ×")),
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let is_img = matches!(
+            ext.as_deref(),
+            Some("png" | "jpg" | "jpeg" | "webp" | "gif")
         );
+        let is_audio = matches!(
+            ext.as_deref(),
+            Some("wav" | "mp3" | "ogg" | "flac" | "m4a" | "webm")
+        );
+        if is_img {
+            chips_row = chips_row.child(
+                div()
+                    .id(ElementId::Name(format!("agent-attach-img-{idx}").into()))
+                    .relative()
+                    .w(px(52.0))
+                    .h(px(52.0))
+                    .rounded(cx.theme().radius)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary)
+                    .cursor_pointer()
+                    .on_click(move |_, win, app| cb(idx, win, app))
+                    .child(
+                        gpui_kit::img(path.clone())
+                            .size_full()
+                            .object_fit(gpui_kit::ObjectFit::Cover),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .right(px(2.0))
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .rounded_full()
+                            .bg(cx.theme().background)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .h_flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child("×"),
+                    ),
+            );
+        } else {
+            chips_row = chips_row.child(
+                div()
+                    .id(ElementId::Name(format!("agent-attach-{idx}").into()))
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().secondary)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .cursor_pointer()
+                    .on_click(move |_, win, app| cb(idx, win, app))
+                    .children(is_audio.then(|| {
+                        Icon::new(LucideIcon::Mic)
+                            .xsmall()
+                            .text_color(cx.theme().primary)
+                    }))
+                    .child(format!("@{name} ×")),
+            );
+        }
     }
 
     let has_chips = state.active_skill.is_some()
@@ -1153,12 +1216,51 @@ pub fn render_agent_panel<V: 'static>(
                                 .items_center()
                                 .gap_1()
                                 .child(if state.voice_recording {
-                                    Button::new("agent-voice-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(LucideIcon::MicOff)
-                                        .tooltip("Stop recording")
-                                        .on_click(callbacks.toggle_voice_recording)
+                                    let elapsed = state
+                                        .voice_started_epoch
+                                        .map_or(0, |s| now_epoch_secs().saturating_sub(s));
+                                    let mins = elapsed / 60;
+                                    let secs = elapsed % 60;
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(cx.theme().radius)
+                                        .bg(cx.theme().secondary)
+                                        .border_1()
+                                        .border_color(cx.theme().danger)
+                                        .child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded_full()
+                                                .bg(cx.theme().danger),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().foreground)
+                                                .child(format!("{mins}:{secs:02}")),
+                                        )
+                                        .child(
+                                            Button::new("agent-voice-stop-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(LucideIcon::Square)
+                                                .tooltip("Stop & attach")
+                                                .on_click(callbacks.toggle_voice_recording),
+                                        )
+                                        .child(
+                                            Button::new("agent-voice-discard-btn")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Close)
+                                                .tooltip("Discard recording")
+                                                .on_click(callbacks.discard_voice_recording),
+                                        )
+                                        .into_any_element()
                                 } else {
                                     Button::new("agent-voice-btn")
                                         .ghost()
@@ -1166,6 +1268,7 @@ pub fn render_agent_panel<V: 'static>(
                                         .icon(LucideIcon::Mic)
                                         .tooltip("Record voice audio")
                                         .on_click(callbacks.toggle_voice_recording)
+                                        .into_any_element()
                                 })
                                 .child(if state.running {
                                     Button::new("agent-send-btn")

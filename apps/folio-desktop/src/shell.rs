@@ -4488,6 +4488,9 @@ impl FolioShell {
             toggle_voice_recording: Box::new(cx.listener(|this, _, _, cx| {
                 this.toggle_agent_voice_recording(cx);
             })),
+            discard_voice_recording: Box::new(cx.listener(|this, _, _, cx| {
+                this.discard_agent_voice_recording(cx);
+            })),
         }
     }
 
@@ -5563,6 +5566,7 @@ impl FolioShell {
             let _ = child.kill();
             let _ = child.wait();
             self.agent_panel.voice_recording = false;
+            self.agent_panel.voice_started_epoch = None;
             if wav_path.is_file() && !self.agent_panel.attached_files.contains(&wav_path) {
                 self.agent_panel.attached_files.push(wav_path);
             }
@@ -5592,6 +5596,28 @@ impl FolioShell {
             Ok(child) => {
                 self.voice_recorder_child = Some((child, wav_path));
                 self.agent_panel.voice_recording = true;
+                self.agent_panel.voice_started_epoch = Some(now_epoch_secs());
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(1))
+                            .await;
+                        let keep_going = this
+                            .update(cx, |shell, cx| {
+                                if shell.agent_panel.voice_recording {
+                                    cx.notify();
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                })
+                .detach();
             }
             Err(err) => {
                 self.agent_panel
@@ -5602,6 +5628,17 @@ impl FolioShell {
                     )));
             }
         }
+        cx.notify();
+    }
+
+    fn discard_agent_voice_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some((mut child, wav_path)) = self.voice_recorder_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(wav_path);
+        }
+        self.agent_panel.voice_recording = false;
+        self.agent_panel.voice_started_epoch = None;
         cx.notify();
     }
 
