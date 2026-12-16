@@ -3,6 +3,8 @@
 
 pub mod acp;
 pub mod acp_registry;
+pub mod lsp;
+pub mod lsp_registry;
 pub mod migration;
 pub mod provider;
 pub mod runtime;
