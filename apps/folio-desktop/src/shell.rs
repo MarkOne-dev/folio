@@ -357,7 +357,7 @@ impl FolioShell {
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
         let agent_prompt_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Ask Agent, type @ to attach files…")
+            InputState::new(window, cx).placeholder("Ask anything, @ to mention, / for actions")
         });
         let agent_prompt_sub = cx.subscribe_in(
             &agent_prompt_input,
@@ -3646,6 +3646,11 @@ impl FolioShell {
                     self.agent_panel.current_thread_mut().checkpoint = Some(cp);
                 }
                 AgentEvent::TurnFinished => {
+                    let worked = self
+                        .agent_panel
+                        .turn_started_epoch
+                        .map(|s| now_epoch_secs().saturating_sub(s));
+                    self.agent_panel.current_thread_mut().last_worked_secs = worked;
                     self.agent_panel.running = false;
                     self.agent_panel.turn_started_epoch = None;
                     self.agent_panel.pending_permission = None;
@@ -3975,7 +3980,9 @@ impl FolioShell {
         let ent_auth_acp = entity.clone();
         let ent_acp_model = entity.clone();
         let ent_expand = entity.clone();
-        let ent_slash = entity;
+        let ent_slash = entity.clone();
+        let ent_copy = entity.clone();
+        let ent_work_group = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4226,6 +4233,30 @@ impl FolioShell {
                     cx.notify();
                 });
             }),
+            copy_text: Box::new(move |text: String, _, app| {
+                ent_copy.update(app, |_, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                });
+            }),
+            toggle_work_group: Box::new(move |group_start: usize, _, app| {
+                ent_work_group.update(app, |this, cx| {
+                    let set = &mut this.agent_panel.current_thread_mut().expanded_work_groups;
+                    if !set.remove(&group_start) {
+                        set.insert(group_start);
+                    }
+                    cx.notify();
+                });
+            }),
+            toggle_attach_menu: Box::new(cx.listener(|this, _, _, cx| {
+                if this.agent_panel.mention_query.is_some() {
+                    this.agent_panel.mention_query = None;
+                } else {
+                    this.agent_panel.mention_query = Some(String::new());
+                }
+                this.agent_panel.slash_query = None;
+                this.agent_panel.model_picker_open = false;
+                cx.notify();
+            })),
         }
     }
 

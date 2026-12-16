@@ -99,6 +99,10 @@ pub struct AgentThread {
     pub acp_current_mode: Option<String>,
     /// Slash commands advertised by the ACP server (`available_commands_update`).
     pub acp_commands: Vec<AcpSlashCommand>,
+    /// Expanded `Thought`/`ToolCall` work-group start indices.
+    pub expanded_work_groups: BTreeSet<usize>,
+    /// Duration in seconds of the most recent completed work turn.
+    pub last_worked_secs: Option<u64>,
 }
 
 impl AgentThread {
@@ -127,6 +131,8 @@ impl AgentThread {
             acp_modes: Vec::new(),
             acp_current_mode: None,
             acp_commands: Vec::new(),
+            expanded_work_groups: BTreeSet::new(),
+            last_worked_secs: None,
         }
     }
 }
@@ -310,6 +316,12 @@ pub struct AgentPanelCallbacks {
     pub toggle_git_ctx: AgentClickCb,
     /// Execute or insert a `/` slash command.
     pub run_slash_command: AgentArgCb<String>,
+    /// Copy assistant response text to clipboard.
+    pub copy_text: AgentArgCb<String>,
+    /// Expand or collapse a grouped `Worked for Xs` section by start index.
+    pub toggle_work_group: AgentArgCb<usize>,
+    /// Toggle the `@` context attachment popover from the `+` composer button.
+    pub toggle_attach_menu: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -349,6 +361,13 @@ pub fn render_agent_panel<V: 'static>(
     let auth_acp_rc = Rc::new(callbacks.authenticate_acp);
     let login_term_rc = Rc::new(callbacks.login_acp_terminal);
     let select_acp_model_rc = Rc::new(callbacks.select_acp_model);
+    let copy_text_rc = Rc::new(callbacks.copy_text);
+    let toggle_work_group_rc = Rc::new(callbacks.toggle_work_group);
+
+    let header_title: SharedString = active_thread
+        .map(|t| t.title.clone())
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| labels.title.clone(), SharedString::from);
 
     let header = div()
         .w_full()
@@ -364,6 +383,8 @@ pub fn render_agent_panel<V: 'static>(
                 .h_flex()
                 .items_center()
                 .gap_1p5()
+                .min_w_0()
+                .flex_1()
                 .child(
                     Button::new("agent-threads-toggle")
                         .ghost()
@@ -374,9 +395,10 @@ pub fn render_agent_panel<V: 'static>(
                 .child(
                     div()
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(cx.theme().foreground)
-                        .child(labels.title.clone()),
+                        .truncate()
+                        .child(header_title),
                 ),
         )
         .child(
@@ -521,25 +543,69 @@ pub fn render_agent_panel<V: 'static>(
                 ));
             }
         } else {
-            for (idx, entry) in thread.entries.iter().enumerate() {
-                feed = feed.child(render_chat_entry(
-                    idx,
-                    entry,
-                    &open_diff_rc,
-                    &toggle_expand_rc,
-                    cx,
-                ));
+            let mut idx = 0;
+            let total_entries = thread.entries.len();
+            while idx < total_entries {
+                if matches!(
+                    thread.entries[idx],
+                    AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
+                ) {
+                    let group_start = idx;
+                    while idx < total_entries
+                        && matches!(
+                            thread.entries[idx],
+                            AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
+                        )
+                    {
+                        idx += 1;
+                    }
+                    let is_tail_group = idx == total_entries;
+                    let group_running = is_tail_group && state.running;
+                    let expanded = thread.expanded_work_groups.contains(&group_start);
+                    feed = feed.child(render_work_group(
+                        group_start,
+                        &thread.entries[group_start..idx],
+                        expanded,
+                        group_running,
+                        state.pulse_tick,
+                        if group_running {
+                            state
+                                .turn_started_epoch
+                                .map(|s| now_epoch_secs().saturating_sub(s))
+                        } else if is_tail_group {
+                            thread.last_worked_secs
+                        } else {
+                            None
+                        },
+                        &toggle_work_group_rc,
+                        &open_diff_rc,
+                        &toggle_expand_rc,
+                        cx,
+                    ));
+                } else {
+                    feed = feed.child(render_chat_entry(
+                        idx,
+                        &thread.entries[idx],
+                        &open_diff_rc,
+                        &toggle_expand_rc,
+                        &copy_text_rc,
+                        cx,
+                    ));
+                    idx += 1;
+                }
             }
         }
-        if state.running {
-            let active_tool = thread.entries.iter().rev().find_map(|e| match e {
-                AgentChatEntry::ToolCall { name, ok: None, .. } => Some(name.as_str()),
-                _ => None,
-            });
+        let has_tail_work = thread.entries.last().is_some_and(|e| {
+            matches!(
+                e,
+                AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
+            )
+        });
+        if state.running && !has_tail_work {
             feed = feed.child(render_running_indicator(
                 state.pulse_tick,
                 state.turn_started_epoch,
-                active_tool,
+                None,
                 cx,
             ));
         }
@@ -824,9 +890,16 @@ pub fn render_agent_panel<V: 'static>(
             .gap_1()
             .min_w_0()
             .flex_1()
+            .child(
+                Button::new("agent-composer-attach")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .on_click(callbacks.toggle_attach_menu),
+            )
             .children(has_modes.then(|| {
                 Button::new("agent-acp-mode-toggle")
-                    .outline()
+                    .ghost()
                     .xsmall()
                     .label(mode_label)
                     .on_click(callbacks.cycle_acp_mode)
@@ -835,7 +908,7 @@ pub fn render_agent_panel<V: 'static>(
                 Button::new("agent-acp-model-picker-btn")
                     .ghost()
                     .xsmall()
-                    .label(format!("{model_label} ▾"))
+                    .label(format!("✦ {model_label} ▾"))
                     .on_click(callbacks.toggle_model_picker)
                     .into_any_element()
             } else {
@@ -849,7 +922,7 @@ pub fn render_agent_panel<V: 'static>(
             .into_any_element()
     } else {
         let pill_label = if configured_providers.contains(&active_provider) {
-            format!("{} ▾", labels.model_badge)
+            format!("✦ {} ▾", labels.model_badge)
         } else {
             "Configure API key ▾".to_owned()
         };
@@ -860,8 +933,15 @@ pub fn render_agent_panel<V: 'static>(
             .min_w_0()
             .flex_1()
             .child(
+                Button::new("agent-composer-attach")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .on_click(callbacks.toggle_attach_menu),
+            )
+            .child(
                 Button::new("agent-mode-toggle")
-                    .outline()
+                    .ghost()
                     .xsmall()
                     .label(state.mode.label())
                     .on_click(callbacks.toggle_mode),
@@ -887,40 +967,50 @@ pub fn render_agent_panel<V: 'static>(
 
     let prompt_box = div()
         .w_full()
+        .px_3()
+        .pb_3()
+        .pt_1()
         .relative()
         .v_flex()
-        .gap_2()
-        .p_2p5()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
+        .gap_1p5()
         .children(mention_popover)
         .children(slash_popover)
         .children(model_picker_popover)
-        .children(has_chips.then_some(chips_row))
-        .child(Input::new(prompt_input))
         .child(
             div()
                 .w_full()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .gap_1p5()
-                .child(footer_left)
-                .child(if state.running {
-                    Button::new("agent-send-btn")
-                        .outline()
-                        .xsmall()
-                        .icon(LucideIcon::Square)
-                        .label("Stop")
-                        .on_click(callbacks.send_or_stop)
-                } else {
-                    Button::new("agent-send-btn")
-                        .primary()
-                        .xsmall()
-                        .label(labels.send.clone())
-                        .on_click(callbacks.send_or_stop)
-                }),
+                .v_flex()
+                .gap_2()
+                .p_2p5()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .children(has_chips.then_some(chips_row))
+                .child(Input::new(prompt_input).appearance(false))
+                .child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(footer_left)
+                        .child(if state.running {
+                            Button::new("agent-send-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(LucideIcon::Square)
+                                .on_click(callbacks.send_or_stop)
+                        } else {
+                            Button::new("agent-send-btn")
+                                .primary()
+                                .xsmall()
+                                .icon(IconName::ArrowUp)
+                                .tooltip(labels.send.clone())
+                                .on_click(callbacks.send_or_stop)
+                        }),
+                ),
         );
 
     let mut root = div()
@@ -1274,49 +1364,291 @@ fn render_empty_agent_state<V: 'static>(
         .child(skill_list)
 }
 
+#[expect(clippy::too_many_arguments)]
+fn render_work_group<V: 'static>(
+    group_start: usize,
+    entries: &[AgentChatEntry],
+    expanded: bool,
+    running: bool,
+    pulse_tick: u64,
+    worked_secs: Option<u64>,
+    on_toggle_group: &Rc<AgentArgCb<usize>>,
+    on_open_diff: &Rc<AgentDiffCb>,
+    on_toggle_expand: &Rc<AgentArgCb<usize>>,
+    cx: &Context<V>,
+) -> gpui_kit::AnyElement {
+    let active_tool = entries.iter().rev().find_map(|e| match e {
+        AgentChatEntry::ToolCall { name, ok: None, .. } => Some(name.as_str()),
+        _ => None,
+    });
+    let dots = match pulse_tick % 4 {
+        0 => "",
+        1 => ".",
+        2 => "..",
+        _ => "...",
+    };
+
+    let summary_label = if running {
+        let sec_suffix = worked_secs
+            .filter(|s| *s > 0)
+            .map_or_else(String::new, |s| format!(" {s}s"));
+        match active_tool {
+            Some(tool) => format!("Running {tool}{dots}{sec_suffix}"),
+            None => format!("Working{dots}{sec_suffix}"),
+        }
+    } else if let Some(secs) = worked_secs.filter(|s| *s > 0) {
+        format!("Worked for {secs}s")
+    } else {
+        let count = entries.len();
+        if count == 1 {
+            "1 step".to_owned()
+        } else {
+            format!("{count} steps")
+        }
+    };
+
+    let mut dot_color = cx.theme().primary;
+    dot_color.a = if (pulse_tick / 2) % 2 == 0 { 1.0 } else { 0.35 };
+
+    let cb = Rc::clone(on_toggle_group);
+    let mut container = div()
+        .id(ElementId::Name(
+            format!("agent-work-group-{group_start}").into(),
+        ))
+        .w_full()
+        .v_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .id(ElementId::Name(
+                    format!("agent-work-toggle-{group_start}").into(),
+                ))
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .py_0p5()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .cursor_pointer()
+                .hover(|s| s.text_color(cx.theme().foreground))
+                .on_click(move |_, win, app| cb(group_start, win, app))
+                .children(running.then(|| div().size(px(6.0)).rounded_full().bg(dot_color)))
+                .child(summary_label)
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall(),
+                ),
+        );
+
+    if expanded {
+        let mut inner = div()
+            .w_full()
+            .pl_3()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .v_flex()
+            .gap_1p5();
+        for (offset, entry) in entries.iter().enumerate() {
+            let entry_idx = group_start + offset;
+            inner = inner.child(render_chat_entry(
+                entry_idx,
+                entry,
+                on_open_diff,
+                on_toggle_expand,
+                &Rc::new(Box::new(|_, _, _| {})),
+                cx,
+            ));
+        }
+        container = container.child(inner);
+    }
+
+    container.into_any_element()
+}
+
+fn render_markdown_prose<V: 'static>(text: &str, cx: &Context<V>) -> impl IntoElement {
+    let mono_font = cx.theme().mono_font_family.clone();
+    let mut blocks = div().w_full().v_flex().gap_1p5();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x_1()
+            .text_xs()
+            .line_height(px(18.0))
+            .text_color(cx.theme().foreground);
+
+        for token in parse_inline_tokens(trimmed) {
+            match token {
+                InlineToken::Code(code) => {
+                    row = row.child(
+                        div()
+                            .px_1()
+                            .rounded(px(4.0))
+                            .bg(cx.theme().secondary)
+                            .font_family(mono_font.clone())
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(code),
+                    );
+                }
+                InlineToken::Bold(bold) => {
+                    for word in bold.split_whitespace() {
+                        row = row.child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(word.to_owned()),
+                        );
+                    }
+                }
+                InlineToken::Plain(plain) => {
+                    for word in plain.split_whitespace() {
+                        row = row.child(word.to_owned());
+                    }
+                }
+            }
+        }
+        blocks = blocks.child(row);
+    }
+
+    blocks
+}
+
+enum InlineToken {
+    Plain(String),
+    Bold(String),
+    Code(String),
+}
+
+fn parse_inline_tokens(input: &str) -> Vec<InlineToken> {
+    let mut tokens = Vec::new();
+    let mut rest = input;
+    while !rest.is_empty() {
+        let next_code = rest.find('`');
+        let next_bold = rest.find("**");
+        match (next_code, next_bold) {
+            (Some(c), Some(b)) if c < b => {
+                if c > 0 {
+                    tokens.push(InlineToken::Plain(rest[..c].to_owned()));
+                }
+                let after = &rest[c + 1..];
+                if let Some(end) = after.find('`') {
+                    tokens.push(InlineToken::Code(after[..end].to_owned()));
+                    rest = &after[end + 1..];
+                } else {
+                    tokens.push(InlineToken::Plain(rest[c..].to_owned()));
+                    break;
+                }
+            }
+            (Some(c), None) => {
+                if c > 0 {
+                    tokens.push(InlineToken::Plain(rest[..c].to_owned()));
+                }
+                let after = &rest[c + 1..];
+                if let Some(end) = after.find('`') {
+                    tokens.push(InlineToken::Code(after[..end].to_owned()));
+                    rest = &after[end + 1..];
+                } else {
+                    tokens.push(InlineToken::Plain(rest[c..].to_owned()));
+                    break;
+                }
+            }
+            (_, Some(b)) => {
+                if b > 0 {
+                    tokens.push(InlineToken::Plain(rest[..b].to_owned()));
+                }
+                let after = &rest[b + 2..];
+                if let Some(end) = after.find("**") {
+                    tokens.push(InlineToken::Bold(after[..end].to_owned()));
+                    rest = &after[end + 2..];
+                } else {
+                    tokens.push(InlineToken::Plain(rest[b..].to_owned()));
+                    break;
+                }
+            }
+            (None, None) => {
+                tokens.push(InlineToken::Plain(rest.to_owned()));
+                break;
+            }
+        }
+    }
+    tokens
+}
+
 #[expect(clippy::too_many_lines)]
 fn render_chat_entry<V: 'static>(
     idx: usize,
     entry: &AgentChatEntry,
     on_open_diff: &Rc<AgentDiffCb>,
     on_toggle_expand: &Rc<AgentArgCb<usize>>,
+    on_copy: &Rc<AgentArgCb<String>>,
     cx: &Context<V>,
 ) -> gpui_kit::AnyElement {
     match entry {
         AgentChatEntry::User { text, files } => div()
             .id(ElementId::Name(format!("agent-msg-{idx}").into()))
             .w_full()
-            .v_flex()
-            .gap_1()
-            .px_3()
-            .py_2()
-            .rounded(cx.theme().radius_lg)
-            .bg(cx.theme().secondary)
-            .children((!files.is_empty()).then(|| {
-                div().text_xs().text_color(cx.theme().primary).child(
-                    files
-                        .iter()
-                        .map(|p| format!("@{}", p.display()))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )
-            }))
+            .h_flex()
+            .justify_end()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(cx.theme().foreground)
-                    .child(text.clone()),
+                    .max_w(px(280.0))
+                    .v_flex()
+                    .gap_1()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(px(14.0))
+                    .bg(cx.theme().secondary)
+                    .children((!files.is_empty()).then(|| {
+                        div().text_xs().text_color(cx.theme().primary).child(
+                            files
+                                .iter()
+                                .map(|p| format!("@{}", p.display()))
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(text.clone()),
+                    ),
             )
             .into_any_element(),
-        AgentChatEntry::Assistant(text) => div()
-            .id(ElementId::Name(format!("agent-msg-{idx}").into()))
-            .w_full()
-            .px_1()
-            .py_0p5()
-            .text_xs()
-            .text_color(cx.theme().foreground)
-            .child(text.clone())
-            .into_any_element(),
+        AgentChatEntry::Assistant(text) => {
+            let cb_copy = Rc::clone(on_copy);
+            let text_owned = text.clone();
+            div()
+                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+                .w_full()
+                .v_flex()
+                .gap_1()
+                .py_0p5()
+                .child(render_markdown_prose(text, cx))
+                .child(
+                    div().w_full().h_flex().items_center().gap_1().child(
+                        Button::new(ElementId::Name(format!("agent-copy-{idx}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::Copy)
+                            .on_click(move |_, win, app| {
+                                cb_copy(text_owned.clone(), win, app);
+                            }),
+                    ),
+                )
+                .into_any_element()
+        }
         AgentChatEntry::Thought { text, collapsed } => {
             let cb = Rc::clone(on_toggle_expand);
             let line_count = text.lines().count().max(1);
@@ -1325,12 +1657,7 @@ fn render_chat_entry<V: 'static>(
                 .w_full()
                 .v_flex()
                 .gap_1()
-                .px_2p5()
-                .py_1p5()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().border)
+                .py_0p5()
                 .cursor_pointer()
                 .on_click(move |_, win, app| cb(idx, win, app))
                 .child(
