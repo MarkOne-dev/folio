@@ -1849,12 +1849,13 @@ impl FolioShell {
                         .is_ok_and(|src| src.contains("$body$") || src.contains("$for(")))
         };
 
+        by_path
+            .retain(|rel, is_md| !is_pandoc_template(rel, *is_md) && style_template != Some(rel));
+
         let candidate_entry = discover_entry_typ(ws.root());
-        let has_chapter_files = candidate_entry.as_ref().is_some_and(|entry_rel| {
-            by_path.keys().any(|rel| {
-                rel != entry_rel && !is_pandoc_template(rel, false) && style_template != Some(rel)
-            })
-        });
+        let has_chapter_files = candidate_entry
+            .as_ref()
+            .is_some_and(|entry_rel| by_path.keys().any(|rel| rel != entry_rel));
         let entry_typ = candidate_entry.filter(|_| has_chapter_files);
         if let Some(entry_rel) = &entry_typ {
             by_path.remove(entry_rel);
@@ -5294,11 +5295,11 @@ impl FolioShell {
                     let ent_toggle = entity.clone();
                     let ent_drop = entity.clone();
                     (
-                        Box::new(move |checked: &bool, _, app| {
-                            let val = *checked;
+                        Box::new(move |_: &ClickEvent, _, app| {
                             ent_toggle.update(app, |this, cx| {
                                 if let Some(entry) = this.pdf_studio.entries.get_mut(idx) {
-                                    entry.included = val;
+                                    entry.included = !entry.included;
+                                    let val = entry.included;
                                     if entry.is_toc {
                                         this.pdf_studio.config.include_toc = val;
                                     }
