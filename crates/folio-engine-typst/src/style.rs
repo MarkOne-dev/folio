@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::{MarginPreset, PageOrientation, PaperSize, PdfBundleConfig};
+use crate::{
+    CalloutStyle, HeadingStyle, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
+};
 
 const CANDIDATE_STYLE_PATHS: [&str; 2] = ["templates/style.typ", "typst/templates/style.typ"];
 const CANDIDATE_ENTRY_PATHS: [&str; 2] = ["main.typ", "typst/main.typ"];
@@ -185,77 +187,125 @@ pub fn parse_style_typ(src: &str, config: &mut PdfBundleConfig) -> bool {
 
     if let Some((_, _, args)) = find_set_call(src, "page") {
         found = true;
-        let parsed = split_top_level_args(args);
-        let mut saw_flipped = false;
-        for (key, val) in &parsed {
-            match key.as_deref() {
-                Some("paper") => {
-                    if let Some(paper) = unquote_typst_string(val) {
-                        config.paper = match paper.to_ascii_lowercase().as_str() {
-                            "us-letter" | "letter" => PaperSize::Letter,
-                            "us-legal" | "legal" => PaperSize::Legal,
-                            _ => PaperSize::A4,
-                        };
-                    }
-                }
-                Some("flipped") => {
-                    saw_flipped = true;
-                    config.orientation = if val.trim() == "true" {
-                        PageOrientation::Landscape
-                    } else {
-                        PageOrientation::Portrait
-                    };
-                }
-                Some("margin") => {
-                    if let Some(preset) = parse_margin_preset(val) {
-                        config.margin = preset;
-                    }
-                }
-                Some("numbering") => {
-                    config.show_page_numbers = val.trim() != "none";
-                }
-                _ => {}
-            }
-        }
-        if !saw_flipped {
-            config.orientation = PageOrientation::Portrait;
-        }
+        parse_style_page_args(args, config);
     }
 
     if let Some((_, _, args)) = find_set_call(src, "text") {
         found = true;
-        let parsed = split_top_level_args(args);
-        let mut saw_font = false;
-        for (key, val) in &parsed {
+        parse_style_text_args(args, config);
+    }
+
+    if let Some((_, _, args)) = find_set_call(src, "par") {
+        found = true;
+        for (key, val) in split_top_level_args(args) {
             match key.as_deref() {
-                Some("font") => {
-                    saw_font = true;
-                    config.font_family = parse_font_family(val);
-                }
-                Some("size") => {
-                    if let Some(tenths) = parse_pt_tenths(val) {
-                        config.font_size_tenths = tenths;
+                Some("leading") => {
+                    if let Some(hundredths) = parse_em_hundredths(&val) {
+                        config.leading_hundredths = hundredths;
                     }
                 }
+                Some("justify") => config.justify = val.trim() == "true",
                 _ => {}
             }
         }
-        if !saw_font {
-            config.font_family = None;
+    }
+
+    for line in src.lines() {
+        if let Some(meta) = line.trim().strip_prefix("// folio-theme:") {
+            found = true;
+            for pair in meta.split(',') {
+                if let Some((k, v)) = pair.trim().split_once('=') {
+                    match k.trim() {
+                        "accent" => {
+                            if let Some(hex) = normalize_hex_literal(v.trim()) {
+                                config.accent_color = hex;
+                            }
+                        }
+                        "heading" => config.heading_style = HeadingStyle::parse(v),
+                        "callout" => config.callout_style = CalloutStyle::parse(v),
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
     found
 }
 
-/// Updates `set page(...)` and `set text(...)` in `src` to match `config`, preserving other rules.
+fn parse_style_page_args(args: &str, config: &mut PdfBundleConfig) {
+    let parsed = split_top_level_args(args);
+    let mut saw_flipped = false;
+    for (key, val) in &parsed {
+        match key.as_deref() {
+            Some("paper") => {
+                if let Some(paper) = unquote_typst_string(val) {
+                    config.paper = match paper.to_ascii_lowercase().as_str() {
+                        "us-letter" | "letter" => PaperSize::Letter,
+                        "us-legal" | "legal" => PaperSize::Legal,
+                        _ => PaperSize::A4,
+                    };
+                }
+            }
+            Some("flipped") => {
+                saw_flipped = true;
+                config.orientation = if val.trim() == "true" {
+                    PageOrientation::Landscape
+                } else {
+                    PageOrientation::Portrait
+                };
+            }
+            Some("margin") => {
+                if let Some(preset) = parse_margin_preset(val) {
+                    config.margin = preset;
+                }
+            }
+            Some("numbering") => config.show_page_numbers = val.trim() != "none",
+            Some("header") => config.show_header = val.trim() != "none",
+            _ => {}
+        }
+    }
+    if !saw_flipped {
+        config.orientation = PageOrientation::Portrait;
+    }
+}
+
+fn parse_style_text_args(args: &str, config: &mut PdfBundleConfig) {
+    let parsed = split_top_level_args(args);
+    let mut saw_font = false;
+    for (key, val) in &parsed {
+        match key.as_deref() {
+            Some("font") => {
+                saw_font = true;
+                config.font_family = parse_font_family(val);
+            }
+            Some("size") => {
+                if let Some(tenths) = parse_pt_tenths(val) {
+                    config.font_size_tenths = tenths;
+                }
+            }
+            Some("fill") => {
+                if let Some(hex) = parse_rgb_hex(val) {
+                    config.text_color = hex;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_font {
+        config.font_family = None;
+    }
+}
+
+/// Updates `set page(...)`, `set text(...)`, `set par(...)`, and Folio theme rules in `src`
+/// to match `config`, preserving other user rules.
 #[must_use]
 pub fn update_style_typ(src: &str, config: &PdfBundleConfig) -> String {
     let mut out = src.to_owned();
 
     let page_args_updates = build_page_args(config);
     if let Some((start, end, args)) = find_set_call(&out, "page") {
-        let updated = rewrite_arg_list(args, &page_args_updates, &["flipped"]);
+        let updated = rewrite_arg_list(args, &page_args_updates, &["flipped", "header"]);
         out.replace_range(start..end, &updated);
     } else {
         let line = format!(
@@ -277,6 +327,16 @@ pub fn update_style_typ(src: &str, config: &PdfBundleConfig) -> String {
         out = insert_directive(&out, &line);
     }
 
+    let par_args_updates = build_par_args(config);
+    if let Some((start, end, args)) = find_set_call(&out, "par") {
+        let updated = rewrite_arg_list(args, &par_args_updates, &[]);
+        out.replace_range(start..end, &updated);
+    } else {
+        let line = format!("set par({})", rewrite_arg_list("", &par_args_updates, &[]));
+        out = insert_directive(&out, &line);
+    }
+
+    out = upsert_theme_block(&out, config);
     out
 }
 
@@ -287,11 +347,15 @@ fn build_page_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String
     } else {
         "none"
     };
+    let header = config
+        .show_header
+        .then(|| "align(right)[#text(size: 8.5pt, fill: luma(130))[Folio Document]]".to_owned());
     vec![
         ("paper", Some(format!("\"{}\"", config.paper.typst_name()))),
         ("flipped", flipped),
         ("margin", Some(config.margin.typst_margin().to_owned())),
         ("numbering", Some(numbering.to_owned())),
+        ("header", header),
     ]
 }
 
@@ -311,7 +375,114 @@ fn build_text_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String
     } else {
         format!("{}.{}pt", size_tenths / 10, size_tenths % 10)
     };
-    vec![("font", font), ("size", Some(size))]
+    let fill = normalize_hex_literal(&config.text_color).unwrap_or_else(|| "#18181B".to_owned());
+    vec![
+        ("font", font),
+        ("size", Some(size)),
+        ("fill", Some(format!("rgb(\"{fill}\")"))),
+    ]
+}
+
+fn build_par_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
+    let leading = f32::from(config.leading_hundredths.clamp(40, 150)) / 100.0;
+    vec![
+        ("leading", Some(format!("{leading:.2}em"))),
+        ("justify", Some(config.justify.to_string())),
+    ]
+}
+
+fn upsert_theme_block(src: &str, config: &PdfBundleConfig) -> String {
+    const START_MARKER: &str = "// folio:theme:start";
+    const END_MARKER: &str = "// folio:theme:end";
+
+    let accent =
+        normalize_hex_literal(&config.accent_color).unwrap_or_else(|| "#2563EB".to_owned());
+    let heading_rule = match config.heading_style {
+        HeadingStyle::Clean => "set heading(numbering: none)".to_owned(),
+        HeadingStyle::Numbered => format!(
+            "set heading(numbering: \"1.1\")\n  show heading: it => block(below: 0.7em)[#text(fill: rgb(\"{accent}\"))[#it]]"
+        ),
+        HeadingStyle::Underlined => format!(
+            "set heading(numbering: \"1.1\")\n  show heading.where(level: 1): it => block(below: 0.8em)[#text(fill: rgb(\"{accent}\"))[#it]#v(-0.4em)#line(length: 100%, stroke: 0.75pt + rgb(\"{accent}\"))]"
+        ),
+        HeadingStyle::Editorial => format!(
+            "set heading(numbering: none)\n  show heading.where(level: 1): it => block(below: 0.9em)[#text(tracking: 0.06em, fill: rgb(\"{accent}\"))[#upper(it.body)]]"
+        ),
+    };
+    let callout_body = match config.callout_style {
+        CalloutStyle::LeftBar => format!(
+            "block(width: 100%, inset: (left: 10pt, y: 8pt, right: 8pt), stroke: (left: 2.5pt + rgb(\"{accent}\")))[#if title != none [*#title*\\ ] #body]"
+        ),
+        CalloutStyle::SoftTint => format!(
+            "block(width: 100%, inset: 10pt, radius: 4pt, fill: rgb(\"{accent}\").lighten(90%))[#if title != none [#text(weight: \"bold\", fill: rgb(\"{accent}\"))[#title]\\ ] #body]"
+        ),
+        CalloutStyle::Bordered => format!(
+            "block(width: 100%, inset: 10pt, radius: 4pt, stroke: 0.8pt + rgb(\"{accent}\"))[#if title != none [*#title*\\ ] #body]"
+        ),
+        CalloutStyle::ClassicRule => format!(
+            "block(width: 100%, inset: (y: 8pt), stroke: (top: 1pt + rgb(\"{accent}\"), bottom: 1pt + rgb(\"{accent}\")))[#if title != none [*#title*\\ ] #body]"
+        ),
+    };
+
+    let block = format!(
+        "  {START_MARKER}\n  // folio-theme: accent={accent}, heading={}, callout={}\n  {heading_rule}\n  {END_MARKER}",
+        config.heading_style.as_str(),
+        config.callout_style.as_str(),
+    );
+    let callout_def = format!("#let callout(title: none, body) = {callout_body}");
+
+    let mut out = if let (Some(s), Some(e)) = (src.find(START_MARKER), src.find(END_MARKER)) {
+        let line_start = src[..s].rfind('\n').map_or(0, |p| p + 1);
+        let block_end = e + END_MARKER.len();
+        let mut next = String::with_capacity(src.len() + block.len());
+        next.push_str(&src[..line_start]);
+        next.push_str(&block);
+        next.push_str(&src[block_end..]);
+        next
+    } else {
+        insert_directive(src, block.trim_start())
+    };
+
+    if let Some(pos) = out.find("#let callout(") {
+        let line_end = out[pos..].find('\n').map_or(out.len(), |off| pos + off);
+        out.replace_range(pos..line_end, &callout_def);
+    } else {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&callout_def);
+        out.push('\n');
+    }
+
+    out
+}
+
+fn normalize_hex_literal(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if (digits.len() == 6 || digits.len() == 8) && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("#{}", digits.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+fn parse_rgb_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix("rgb(")?.strip_suffix(')')?.trim();
+    let unquoted = unquote_typst_string(inner)?;
+    normalize_hex_literal(&unquoted)
+}
+
+fn parse_em_hundredths(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let val = trimmed.strip_suffix("em")?.trim().parse::<f32>().ok()?;
+    let hundredths = (val * 100.0).round();
+    if !hundredths.is_finite() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((hundredths as i32).clamp(40, 150) as u16)
 }
 
 /// Finds the inner argument slice `(args_start, args_end, args_str)` of `set <target>(...)`.

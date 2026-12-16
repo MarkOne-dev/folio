@@ -2,22 +2,25 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_engine_typst::{
-    CompiledPdfDocument, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
+    CalloutStyle, CompiledPdfDocument, HeadingStyle, MarginPreset, PageOrientation, PaperSize,
+    PdfBundleConfig,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, ElementId, FontWeight, Image, ImageSource,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div, img,
-    px, uniform_list,
+    App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight, Hsla, Image,
+    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div, hsla,
+    img, px, rgba, uniform_list,
 };
 
 /// Active sidebar tab inside PDF Studio.
@@ -46,6 +49,53 @@ pub struct PdfBundleEntry {
     pub is_toc: bool,
 }
 
+/// Collapsible section identifier inside the PDF Studio `Layout` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfLayoutSection {
+    /// Paper size, orientation, margins, page breaks, page numbers, TOC, header.
+    Page,
+    /// Font family, font size, leading, justification.
+    Typography,
+    /// Accent and body text colors.
+    Colors,
+    /// Heading and callout box visual presets.
+    Design,
+}
+
+/// Which color property is currently open in the floating color picker popover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfColorTarget {
+    /// Primary accent color (`accent_color`).
+    Accent,
+    /// Body text color (`text_color`).
+    Text,
+}
+
+/// Expanded/collapsed state for each section in `Page layout`.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfLayoutSections {
+    /// Whether the Page section is expanded.
+    pub page: bool,
+    /// Whether the Typography section is expanded.
+    pub typography: bool,
+    /// Whether the Colors section is expanded.
+    pub colors: bool,
+    /// Whether the Design & Blocks section is expanded.
+    pub design: bool,
+}
+
+impl Default for PdfLayoutSections {
+    fn default() -> Self {
+        Self {
+            page: true,
+            typography: true,
+            colors: true,
+            design: true,
+        }
+    }
+}
+
 /// Retained state for PDF Studio inside `FolioShell`.
 #[derive(Debug, Default)]
 pub struct PdfStudioState {
@@ -53,6 +103,10 @@ pub struct PdfStudioState {
     pub open: bool,
     /// Active left-sidebar tab (`Files` or `Layout`).
     pub active_tab: PdfStudioTab,
+    /// Collapsible section states in `Layout`.
+    pub sections: PdfLayoutSections,
+    /// Active floating color picker target (`None` when closed).
+    pub color_picker_target: Option<PdfColorTarget>,
     /// Ordered workspace documents.
     pub entries: Vec<PdfBundleEntry>,
     /// Layout and paper options.
@@ -158,6 +212,59 @@ pub struct PdfStudioLabels {
     pub no_typst_files_hint: SharedString,
     /// Button label to scaffold a starter `main.typ`.
     pub create_main_typ_label: SharedString,
+    /// Section label: Page.
+    pub section_page: SharedString,
+    /// Section label: Typography.
+    pub section_typography: SharedString,
+    /// Section label: Colors.
+    pub section_colors: SharedString,
+    /// Section label: Design & Blocks.
+    pub section_design: SharedString,
+    /// Leading label.
+    pub leading_label: SharedString,
+    /// Justify label.
+    pub justify_label: SharedString,
+    /// Accent color label.
+    pub accent_color_label: SharedString,
+    /// Body text color label.
+    pub text_color_label: SharedString,
+    /// Heading style label.
+    pub heading_style_label: SharedString,
+    /// Callout style label.
+    pub callout_style_label: SharedString,
+    /// Running header label.
+    pub header_label: SharedString,
+    /// Swatches heading in color popover.
+    pub swatches_label: SharedString,
+}
+
+/// Click callback used in PDF Studio layout controls.
+pub type PdfClickCb = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// Boolean switch callback used in PDF Studio layout controls.
+pub type PdfToggleCb = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+/// Typed action callback used in PDF Studio layout controls.
+pub type PdfActionCb<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
+
+/// Callback bundle for advanced `Page layout` interactions in PDF Studio.
+pub struct PdfLayoutCallbacks {
+    /// Toggle a collapsible section.
+    pub toggle_section: PdfActionCb<PdfLayoutSection>,
+    /// Cycle paragraph leading.
+    pub cycle_leading: PdfClickCb,
+    /// Toggle paragraph justification.
+    pub toggle_justify: PdfToggleCb,
+    /// Toggle running header.
+    pub toggle_header: PdfToggleCb,
+    /// Open or close the floating color picker for a target.
+    pub open_color_picker: PdfActionCb<PdfColorTarget>,
+    /// Close the floating color picker.
+    pub close_color_picker: PdfClickCb,
+    /// Apply a hex color (`#RRGGBB`) to the active color target.
+    pub select_hex_color: PdfActionCb<String>,
+    /// Select a heading visual preset.
+    pub select_heading_style: PdfActionCb<HeadingStyle>,
+    /// Select a callout box visual preset.
+    pub select_callout_style: PdfActionCb<CalloutStyle>,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.
@@ -216,6 +323,8 @@ pub fn render_pdf_studio<V: 'static>(
     on_toggle_toc: impl Fn(&bool, &mut Window, &mut App) + 'static,
     on_request_visible_pages: impl Fn(std::ops::Range<usize>, &mut App) + 'static,
     on_create_main_typ: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    color_hex_input: &Entity<InputState>,
+    layout_callbacks: PdfLayoutCallbacks,
     cx: &mut Context<V>,
     make_row_handlers: impl Fn(
         usize,
@@ -393,72 +502,212 @@ pub fn render_pdf_studio<V: 'static>(
             };
             let font_size_value =
                 format!("{:.1} pt", f32::from(state.config.font_size_tenths) / 10.0);
+            let leading_value = format!(
+                "{:.2} em",
+                f32::from(state.config.leading_hundredths) / 100.0
+            );
+
+            let on_toggle_sec = Rc::new(layout_callbacks.toggle_section);
+            let on_open_color = Rc::new(layout_callbacks.open_color_picker);
+            let on_heading = Rc::new(layout_callbacks.select_heading_style);
+            let on_callout = Rc::new(layout_callbacks.select_callout_style);
+
+            let page_section = render_layout_section(
+                "pdf-sec-page",
+                labels.section_page.clone(),
+                state.sections.page,
+                {
+                    let cb = Rc::clone(&on_toggle_sec);
+                    move |_, win, app| cb(PdfLayoutSection::Page, win, app)
+                },
+                vec![
+                    layout_choice_row(
+                        "pdf-engine",
+                        labels.engine_label.clone(),
+                        "Typst (.typ)".into(),
+                        |_, _, _| {},
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_choice_row(
+                        "pdf-paper",
+                        labels.paper_label.clone(),
+                        paper_value.into(),
+                        on_cycle_paper,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_choice_row(
+                        "pdf-orientation",
+                        labels.orientation_label.clone(),
+                        orientation_value.into(),
+                        on_cycle_orientation,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_choice_row(
+                        "pdf-margin",
+                        labels.margins_label.clone(),
+                        margin_value.into(),
+                        on_cycle_margin,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_toggle_row(
+                        "pdf-page-break",
+                        labels.page_break_label.clone(),
+                        state.config.page_break_between_files,
+                        on_toggle_page_break,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_toggle_row(
+                        "pdf-page-numbers",
+                        labels.page_numbers_label.clone(),
+                        state.config.show_page_numbers,
+                        on_toggle_page_numbers,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_toggle_row(
+                        "pdf-toc",
+                        labels.toc_label.clone(),
+                        state.config.include_toc,
+                        on_toggle_toc,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_toggle_row(
+                        "pdf-header",
+                        labels.header_label.clone(),
+                        state.config.show_header,
+                        layout_callbacks.toggle_header,
+                        cx,
+                    )
+                    .into_any_element(),
+                ],
+                cx,
+            );
+
+            let typography_section = render_layout_section(
+                "pdf-sec-typo",
+                labels.section_typography.clone(),
+                state.sections.typography,
+                {
+                    let cb = Rc::clone(&on_toggle_sec);
+                    move |_, win, app| cb(PdfLayoutSection::Typography, win, app)
+                },
+                vec![
+                    layout_choice_row(
+                        "pdf-font-family",
+                        labels.font_family_label.clone(),
+                        labels.font_family_value.clone(),
+                        on_open_font_picker,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_choice_row(
+                        "pdf-font-size",
+                        labels.font_size_label.clone(),
+                        font_size_value.into(),
+                        on_cycle_font_size,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_choice_row(
+                        "pdf-leading",
+                        labels.leading_label.clone(),
+                        leading_value.into(),
+                        layout_callbacks.cycle_leading,
+                        cx,
+                    )
+                    .into_any_element(),
+                    layout_toggle_row(
+                        "pdf-justify",
+                        labels.justify_label.clone(),
+                        state.config.justify,
+                        layout_callbacks.toggle_justify,
+                        cx,
+                    )
+                    .into_any_element(),
+                ],
+                cx,
+            );
+
+            let colors_section = render_layout_section(
+                "pdf-sec-colors",
+                labels.section_colors.clone(),
+                state.sections.colors,
+                {
+                    let cb = Rc::clone(&on_toggle_sec);
+                    move |_, win, app| cb(PdfLayoutSection::Colors, win, app)
+                },
+                vec![
+                    render_color_row(
+                        "pdf-color-accent",
+                        labels.accent_color_label.clone(),
+                        &state.config.accent_color,
+                        state.color_picker_target == Some(PdfColorTarget::Accent),
+                        {
+                            let cb = Rc::clone(&on_open_color);
+                            move |_, win, app| cb(PdfColorTarget::Accent, win, app)
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                    render_color_row(
+                        "pdf-color-text",
+                        labels.text_color_label.clone(),
+                        &state.config.text_color,
+                        state.color_picker_target == Some(PdfColorTarget::Text),
+                        {
+                            let cb = Rc::clone(&on_open_color);
+                            move |_, win, app| cb(PdfColorTarget::Text, win, app)
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                ],
+                cx,
+            );
+
+            let accent_hsla = hex_to_hsla(&state.config.accent_color);
+            let design_section = render_layout_section(
+                "pdf-sec-design",
+                labels.section_design.clone(),
+                state.sections.design,
+                {
+                    let cb = Rc::clone(&on_toggle_sec);
+                    move |_, win, app| cb(PdfLayoutSection::Design, win, app)
+                },
+                vec![
+                    render_heading_preset_cards(
+                        labels.heading_style_label.clone(),
+                        state.config.heading_style,
+                        accent_hsla,
+                        &on_heading,
+                        cx,
+                    )
+                    .into_any_element(),
+                    render_callout_preset_cards(
+                        labels.callout_style_label.clone(),
+                        state.config.callout_style,
+                        accent_hsla,
+                        &on_callout,
+                        cx,
+                    )
+                    .into_any_element(),
+                ],
+                cx,
+            );
+
             div()
                 .v_flex()
-                .gap_3()
-                .child(layout_choice_row(
-                    "pdf-engine",
-                    labels.engine_label.clone(),
-                    "Typst (.typ)".into(),
-                    |_, _, _| {},
-                    cx,
-                ))
-                .child(layout_choice_row(
-                    "pdf-font-family",
-                    labels.font_family_label.clone(),
-                    labels.font_family_value.clone(),
-                    on_open_font_picker,
-                    cx,
-                ))
-                .child(layout_choice_row(
-                    "pdf-font-size",
-                    labels.font_size_label.clone(),
-                    font_size_value.into(),
-                    on_cycle_font_size,
-                    cx,
-                ))
-                .child(layout_choice_row(
-                    "pdf-paper",
-                    labels.paper_label.clone(),
-                    paper_value.into(),
-                    on_cycle_paper,
-                    cx,
-                ))
-                .child(layout_choice_row(
-                    "pdf-orientation",
-                    labels.orientation_label.clone(),
-                    orientation_value.into(),
-                    on_cycle_orientation,
-                    cx,
-                ))
-                .child(layout_choice_row(
-                    "pdf-margin",
-                    labels.margins_label.clone(),
-                    margin_value.into(),
-                    on_cycle_margin,
-                    cx,
-                ))
-                .child(layout_toggle_row(
-                    "pdf-page-break",
-                    labels.page_break_label.clone(),
-                    state.config.page_break_between_files,
-                    on_toggle_page_break,
-                    cx,
-                ))
-                .child(layout_toggle_row(
-                    "pdf-page-numbers",
-                    labels.page_numbers_label.clone(),
-                    state.config.show_page_numbers,
-                    on_toggle_page_numbers,
-                    cx,
-                ))
-                .child(layout_toggle_row(
-                    "pdf-toc",
-                    labels.toc_label.clone(),
-                    state.config.include_toc,
-                    on_toggle_toc,
-                    cx,
-                ))
+                .gap_2p5()
+                .child(page_section)
+                .child(typography_section)
+                .child(colors_section)
+                .child(design_section)
                 .into_any_element()
         }
     };
@@ -783,12 +1032,613 @@ pub fn render_pdf_studio<V: 'static>(
         )
         .child(div().flex_1().min_h_0().w_full().child(preview_body));
 
+    let color_popover = state.color_picker_target.map(|target| {
+        let active_hex = match target {
+            PdfColorTarget::Accent => state.config.accent_color.as_str(),
+            PdfColorTarget::Text => state.config.text_color.as_str(),
+        };
+        let title = match target {
+            PdfColorTarget::Accent => labels.accent_color_label.clone(),
+            PdfColorTarget::Text => labels.text_color_label.clone(),
+        };
+        render_color_popover(
+            title,
+            active_hex,
+            labels.swatches_label.clone(),
+            color_hex_input,
+            layout_callbacks.close_color_picker,
+            layout_callbacks.select_hex_color,
+            cx,
+        )
+        .into_any_element()
+    });
+
     div()
+        .relative()
         .size_full()
         .h_flex()
         .overflow_hidden()
         .child(left_panel)
         .child(right_panel)
+        .children(color_popover)
+}
+
+fn render_layout_section<V: 'static>(
+    id: &'static str,
+    title: SharedString,
+    open: bool,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    rows: Vec<gpui_kit::AnyElement>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let chevron = if open {
+        LucideIcon::ChevronDown
+    } else {
+        LucideIcon::ChevronRight
+    };
+    div()
+        .w_full()
+        .v_flex()
+        .gap_2()
+        .pb_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .id(id)
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .py_1()
+                .cursor_pointer()
+                .on_click(on_toggle)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(title),
+                )
+                .child(
+                    Icon::new(chevron)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        )
+        .children(open.then(|| div().w_full().v_flex().gap_2().children(rows)))
+}
+
+fn render_color_row<V: 'static>(
+    id: &'static str,
+    label: SharedString,
+    hex: &str,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let swatch = hex_to_hsla(hex);
+    div()
+        .id(id)
+        .w_full()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .py_1p5()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(if active {
+            cx.theme().primary
+        } else {
+            cx.theme().border
+        })
+        .bg(if active {
+            cx.theme().secondary
+        } else {
+            cx.theme().background
+        })
+        .cursor_pointer()
+        .hover(|s| s.bg(cx.theme().list_hover))
+        .on_click(on_click)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(label),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hex.to_ascii_uppercase()),
+                )
+                .child(
+                    div()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(swatch),
+                ),
+        )
+}
+
+fn render_color_popover<V: 'static>(
+    title: SharedString,
+    active_hex: &str,
+    swatches_label: SharedString,
+    hex_input: &Entity<InputState>,
+    on_close: PdfClickCb,
+    on_select_hex: PdfActionCb<String>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let (red, green, blue) = rgb_from_hex(active_hex);
+    let active_color = hex_to_hsla(active_hex);
+    let on_select_rc = Rc::new(on_select_hex);
+    let (hue_strip, tone_strip, swatch_grid) = render_color_strips(active_hex, &on_select_rc, cx);
+
+    div()
+        .id("pdf-color-popover")
+        .absolute()
+        .top(px(96.0))
+        .left(px(318.0))
+        .w(px(264.0))
+        .v_flex()
+        .gap_3()
+        .p_3()
+        .bg(cx.theme().popover)
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(cx.theme().radius_lg)
+        .shadow_xl()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().popover_foreground)
+                        .child(title),
+                )
+                .child(
+                    Button::new("pdf-color-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .on_click(move |ev, win, app| on_close(ev, win, app)),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(28.0))
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2p5()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(active_color)
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().popover)
+                        .text_xs()
+                        .text_color(cx.theme().popover_foreground)
+                        .child(format!("rgb({red}, {green}, {blue})")),
+                ),
+        )
+        .child(hue_strip)
+        .child(tone_strip)
+        .child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("HEX"),
+                )
+                .child(div().flex_1().child(Input::new(hex_input).xsmall())),
+        )
+        .child(
+            div()
+                .v_flex()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(swatches_label),
+                )
+                .child(swatch_grid),
+        )
+}
+
+fn render_color_strips<V: 'static>(
+    active_hex: &str,
+    on_select: &Rc<PdfActionCb<String>>,
+    cx: &Context<V>,
+) -> (gpui_kit::Div, gpui_kit::Div, gpui_kit::Div) {
+    const SWATCHES: [&str; 12] = [
+        "#2563EB", "#4F46E5", "#7C3AED", "#BE185D", "#DC2626", "#D97706", "#059669", "#0F766E",
+        "#0284C7", "#18181B", "#334155", "#57534E",
+    ];
+
+    let mut hue_strip = div()
+        .w_full()
+        .h(px(14.0))
+        .h_flex()
+        .rounded(cx.theme().radius)
+        .overflow_hidden();
+    for step in 0_u8..12 {
+        let hue = f32::from(step) / 12.0;
+        let hex = hsl_to_hex(hue, 0.78, 0.50);
+        let cb = Rc::clone(on_select);
+        hue_strip = hue_strip.child(
+            div()
+                .id(ElementId::Name(format!("pdf-hue-{step}").into()))
+                .flex_1()
+                .h_full()
+                .bg(hsla(hue, 0.78, 0.50, 1.0))
+                .cursor_pointer()
+                .on_click(move |_, win, app| cb(hex.clone(), win, app)),
+        );
+    }
+
+    let (base_h, base_s, _) = hsla_components_from_hex(active_hex);
+    let mut tone_strip = div()
+        .w_full()
+        .h(px(14.0))
+        .h_flex()
+        .rounded(cx.theme().radius)
+        .overflow_hidden();
+    for (idx, light) in [0.20_f32, 0.35, 0.50, 0.65, 0.80].into_iter().enumerate() {
+        let hex = hsl_to_hex(base_h, base_s.max(0.25), light);
+        let cb = Rc::clone(on_select);
+        tone_strip = tone_strip.child(
+            div()
+                .id(ElementId::Name(format!("pdf-tone-{idx}").into()))
+                .flex_1()
+                .h_full()
+                .bg(hsla(base_h, base_s.max(0.25), light, 1.0))
+                .cursor_pointer()
+                .on_click(move |_, win, app| cb(hex.clone(), win, app)),
+        );
+    }
+
+    let mut swatch_grid = div().w_full().h_flex().flex_wrap().gap_1p5();
+    for (idx, hex) in SWATCHES.iter().enumerate() {
+        let hex_owned = (*hex).to_owned();
+        let is_active = active_hex.eq_ignore_ascii_case(hex);
+        let cb = Rc::clone(on_select);
+        swatch_grid = swatch_grid.child(
+            div()
+                .id(ElementId::Name(format!("pdf-swatch-{idx}").into()))
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded(cx.theme().radius)
+                .border_2()
+                .border_color(if is_active {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().border
+                })
+                .bg(hex_to_hsla(hex))
+                .cursor_pointer()
+                .on_click(move |_, win, app| cb(hex_owned.clone(), win, app)),
+        );
+    }
+
+    (hue_strip, tone_strip, swatch_grid)
+}
+
+fn render_heading_preset_cards<V: 'static>(
+    label: SharedString,
+    active: HeadingStyle,
+    accent: Hsla,
+    on_select: &Rc<PdfActionCb<HeadingStyle>>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let presets = [
+        (HeadingStyle::Clean, "Clean"),
+        (HeadingStyle::Numbered, "1.1 Numbered"),
+        (HeadingStyle::Underlined, "Underlined"),
+        (HeadingStyle::Editorial, "EDITORIAL"),
+    ];
+    let mut grid = div().w_full().h_flex().flex_wrap().gap_1p5();
+    for (idx, (style, title)) in presets.into_iter().enumerate() {
+        let selected = active == style;
+        let cb = Rc::clone(on_select);
+        let preview = match style {
+            HeadingStyle::Clean => div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().foreground)
+                .child("Section")
+                .into_any_element(),
+            HeadingStyle::Numbered => div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(accent)
+                .child("1.1 Section")
+                .into_any_element(),
+            HeadingStyle::Underlined => div()
+                .v_flex()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(accent)
+                        .child("1.1 Section"),
+                )
+                .child(div().w_full().h(px(1.5)).bg(accent))
+                .into_any_element(),
+            HeadingStyle::Editorial => div()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(accent)
+                .child("SECTION")
+                .into_any_element(),
+        };
+
+        grid = grid.child(
+            div()
+                .id(ElementId::Name(format!("pdf-heading-preset-{idx}").into()))
+                .w(px(132.0))
+                .v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(if selected {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                })
+                .bg(if selected {
+                    cx.theme().secondary
+                } else {
+                    cx.theme().background
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_click(move |_, win, app| cb(style, win, app))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(28.0))
+                        .v_flex()
+                        .justify_center()
+                        .px_1p5()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().sidebar)
+                        .child(preview),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if selected {
+                            cx.theme().foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(title),
+                ),
+        );
+    }
+
+    div()
+        .w_full()
+        .v_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(label),
+        )
+        .child(grid)
+}
+
+fn render_callout_preset_cards<V: 'static>(
+    label: SharedString,
+    active: CalloutStyle,
+    accent: Hsla,
+    on_select: &Rc<PdfActionCb<CalloutStyle>>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let presets = [
+        (CalloutStyle::LeftBar, "Left bar"),
+        (CalloutStyle::SoftTint, "Soft tint"),
+        (CalloutStyle::Bordered, "Bordered"),
+        (CalloutStyle::ClassicRule, "Classic rule"),
+    ];
+    let mut grid = div().w_full().h_flex().flex_wrap().gap_1p5();
+    for (idx, (style, title)) in presets.into_iter().enumerate() {
+        let selected = active == style;
+        let cb = Rc::clone(on_select);
+        grid = grid.child(
+            div()
+                .id(ElementId::Name(format!("pdf-callout-preset-{idx}").into()))
+                .w(px(132.0))
+                .v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(if selected {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                })
+                .bg(if selected {
+                    cx.theme().secondary
+                } else {
+                    cx.theme().background
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_click(move |_, win, app| cb(style, win, app))
+                .child(render_callout_mini_preview(style, accent, cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if selected {
+                            cx.theme().foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(title),
+                ),
+        );
+    }
+
+    div()
+        .w_full()
+        .v_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(label),
+        )
+        .child(grid)
+}
+
+fn render_callout_mini_preview<V: 'static>(
+    style: CalloutStyle,
+    accent: Hsla,
+    cx: &Context<V>,
+) -> gpui_kit::AnyElement {
+    let soft_bg = Hsla { a: 0.16, ..accent };
+    let mini_lines = div()
+        .v_flex()
+        .gap_1()
+        .flex_1()
+        .child(div().w(px(44.0)).h(px(3.0)).rounded_full().bg(accent))
+        .child(
+            div()
+                .w(px(64.0))
+                .h(px(3.0))
+                .rounded_full()
+                .bg(cx.theme().muted_foreground),
+        );
+    match style {
+        CalloutStyle::LeftBar => div()
+            .w_full()
+            .h(px(28.0))
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .px_1p5()
+            .border_l_2()
+            .border_color(accent)
+            .child(mini_lines)
+            .into_any_element(),
+        CalloutStyle::SoftTint => div()
+            .w_full()
+            .h(px(28.0))
+            .h_flex()
+            .items_center()
+            .px_2()
+            .rounded(cx.theme().radius)
+            .bg(soft_bg)
+            .child(mini_lines)
+            .into_any_element(),
+        CalloutStyle::Bordered => div()
+            .w_full()
+            .h(px(28.0))
+            .h_flex()
+            .items_center()
+            .px_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(accent)
+            .child(mini_lines)
+            .into_any_element(),
+        CalloutStyle::ClassicRule => div()
+            .w_full()
+            .h(px(28.0))
+            .h_flex()
+            .items_center()
+            .px_1p5()
+            .border_t_1()
+            .border_b_1()
+            .border_color(accent)
+            .child(mini_lines)
+            .into_any_element(),
+    }
+}
+
+fn rgb_from_hex(hex: &str) -> (u8, u8, u8) {
+    let digits = hex.trim().strip_prefix('#').unwrap_or("");
+    if digits.len() >= 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&digits[0..2], 16),
+            u8::from_str_radix(&digits[2..4], 16),
+            u8::from_str_radix(&digits[4..6], 16),
+        )
+    {
+        return (r, g, b);
+    }
+    (37, 99, 235)
+}
+
+fn hex_to_hsla(hex: &str) -> Hsla {
+    let (r, g, b) = rgb_from_hex(hex);
+    let packed = (u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | 0xFF;
+    Hsla::from(rgba(packed))
+}
+
+fn hsla_components_from_hex(hex: &str) -> (f32, f32, f32) {
+    let c = hex_to_hsla(hex);
+    (c.h, c.s, c.l)
+}
+
+fn hsl_to_hex(hue: f32, sat: f32, light: f32) -> String {
+    let chroma = (1.0 - (2.0 * light - 1.0).abs()) * sat;
+    let hue_sector = (hue.rem_euclid(1.0)) * 6.0;
+    let second = chroma * (1.0 - (hue_sector % 2.0 - 1.0).abs());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let sector = hue_sector as u8;
+    let (red1, green1, blue1) = match sector {
+        0 => (chroma, second, 0.0),
+        1 => (second, chroma, 0.0),
+        2 => (0.0, chroma, second),
+        3 => (0.0, second, chroma),
+        4 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    let match_l = light - chroma / 2.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let to_u8 = |val: f32| ((val + match_l).clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        to_u8(red1),
+        to_u8(green1),
+        to_u8(blue1)
+    )
 }
 
 fn layout_choice_row<V: 'static>(

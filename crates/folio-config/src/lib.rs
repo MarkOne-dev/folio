@@ -355,6 +355,7 @@ impl FolioConfig {
 }
 
 /// Persisted per-project PDF bundle manifest stored in `.folio/pdf.toml`.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PdfProjectConfig {
@@ -378,6 +379,20 @@ pub struct PdfProjectConfig {
     pub font_size_tenths: u16,
     /// Optional workspace-relative path to the active style template (e.g., `templates/style.typ`).
     pub style_template: Option<String>,
+    /// Paragraph line leading in hundredths of `em` (e.g., `65` = `0.65em`).
+    pub leading_hundredths: u16,
+    /// Justify paragraph text.
+    pub justify: bool,
+    /// Hex accent color (e.g., `#2563EB`).
+    pub accent_color: String,
+    /// Hex body text color (e.g., `#18181B`).
+    pub text_color: String,
+    /// Heading visual preset (`clean`, `numbered`, `underlined`, `editorial`).
+    pub heading_style: String,
+    /// Callout/box visual preset (`left_bar`, `soft_tint`, `bordered`, `classic_rule`).
+    pub callout_style: String,
+    /// Render a subtle running header on content pages.
+    pub show_header: bool,
 }
 
 impl Default for PdfProjectConfig {
@@ -393,6 +408,13 @@ impl Default for PdfProjectConfig {
             font_family: None,
             font_size_tenths: 105,
             style_template: None,
+            leading_hundredths: 65,
+            justify: false,
+            accent_color: "#2563EB".to_owned(),
+            text_color: "#18181B".to_owned(),
+            heading_style: "numbered".to_owned(),
+            callout_style: "left_bar".to_owned(),
+            show_header: false,
         }
     }
 }
