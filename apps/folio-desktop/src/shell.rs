@@ -17,7 +17,7 @@ use folio_agent::threads::{PersistedThread, ThreadKind, detect_external_agents, 
 use folio_agent::tools::{AgentMode, restore_checkpoint};
 use folio_analyzer::default_analyzer;
 use folio_config::{
-    AutoSaveMode, DiffModePreference, FolioConfig, LocalePreference, McpServerConfig,
+    AutoSaveMode, DiffModePreference, DockSide, FolioConfig, LocalePreference, McpServerConfig,
     PdfProjectConfig, PreviewModePreference, ThemePreference,
 };
 use folio_core::{
@@ -5537,6 +5537,62 @@ impl FolioShell {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .v_flex()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child("Agent Dock Position"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Explorer, Terminal, Diagnostics & Git dock on the opposite side"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("agent-dock-side-left")
+                                    .xsmall()
+                                    .outline()
+                                    .selected(self.config.agent.dock_side == DockSide::Left)
+                                    .label("Left")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.agent.dock_side = DockSide::Left;
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("agent-dock-side-right")
+                                    .xsmall()
+                                    .outline()
+                                    .selected(self.config.agent.dock_side == DockSide::Right)
+                                    .label("Right")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.agent.dock_side = DockSide::Right;
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
             .child(render_toggle_row(
                 "acp-auto-review-toggle",
                 "Antigravity Auto-Review".into(),
@@ -6174,15 +6230,6 @@ impl FolioShell {
                     .tooltip(preview_tooltip)
                     .on_click(cx.listener(Self::toggle_preview)),
             )
-            .children(self.workspace.is_some().then(|| {
-                Button::new("shell-toggle-agent")
-                    .ghost()
-                    .xsmall()
-                    .icon(LucideIcon::Bot)
-                    .selected(self.agent_panel.open)
-                    .tooltip(self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)))
-                    .on_click(cx.listener(Self::toggle_agent_panel))
-            }))
             .children(self.workspace.is_some().then(|| {
                 Button::new("shell-open-pdf-studio")
                     .ghost()
@@ -9367,106 +9414,134 @@ impl FolioShell {
         let git_active = self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl;
         let settings_active = self.settings_open;
 
-        div()
-            .w_full()
-            .h(px(28.0))
+        let tools_dock = div()
             .h_flex()
             .items_center()
-            .justify_between()
-            .px_3()
-            .bg(cx.theme().sidebar)
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
+            .gap_1()
             .child(
+                Button::new("status-dock-explorer")
+                    .ghost()
+                    .xsmall()
+                    .selected(explorer_active)
+                    .icon(LucideIcon::FolderTree)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE)))
+                    .on_click(cx.listener(Self::show_explorer)),
+            )
+            .child(
+                Button::new("status-dock-terminal")
+                    .ghost()
+                    .xsmall()
+                    .selected(self.terminal_open)
+                    .icon(LucideIcon::Terminal)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE)))
+                    .on_click(cx.listener(Self::toggle_terminal)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .h_flex()
+                    .items_center()
+                    .child(
+                        Button::new("status-dock-diagnostics")
+                            .ghost()
+                            .xsmall()
+                            .selected(self.diagnostics_open)
+                            .icon(LucideIcon::Bug)
+                            .tooltip(
+                                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_ACTION_TOGGLE)),
+                            )
+                            .on_click(cx.listener(Self::toggle_diagnostics)),
+                    )
+                    .children((diag_count > 0).then(|| {
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(cx.theme().danger)
+                    })),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .child(
+                        Button::new("status-dock-git")
+                            .ghost()
+                            .xsmall()
+                            .selected(git_active)
+                            .icon(LucideIcon::GitBranch)
+                            .tooltip(self.t(&LocalizedMessage::new(keys::GIT_TITLE)))
+                            .on_click(cx.listener(Self::toggle_git_view)),
+                    )
+                    .children((git_count > 0).then(|| {
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().primary)
+                            .child(git_count.to_string())
+                    })),
+            )
+            .child(
+                Button::new("status-dock-settings")
+                    .ghost()
+                    .xsmall()
+                    .selected(settings_active)
+                    .icon(LucideIcon::Settings)
+                    .tooltip(self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE)))
+                    .on_click(cx.listener(Self::toggle_settings)),
+            );
+
+        let agent_dock_btn = self.workspace.is_some().then(|| {
+            Button::new("status-dock-agent")
+                .ghost()
+                .xsmall()
+                .selected(self.agent_panel.open)
+                .icon(LucideIcon::Sparkles)
+                .tooltip(self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)))
+                .on_click(cx.listener(Self::toggle_agent_panel))
+        });
+
+        let (left_group, right_group) = match self.config.agent.dock_side {
+            DockSide::Right => (
                 div()
                     .h_flex()
                     .items_center()
                     .gap_3()
+                    .child(tools_dock)
                     .child(state_label)
                     .children(format_label),
-            )
-            .child(
                 div()
                     .h_flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        Button::new("status-dock-explorer")
-                            .ghost()
-                            .xsmall()
-                            .selected(explorer_active)
-                            .icon(LucideIcon::FolderTree)
-                            .tooltip(self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_TITLE)))
-                            .on_click(cx.listener(Self::show_explorer)),
-                    )
-                    .child(
-                        Button::new("status-dock-terminal")
-                            .ghost()
-                            .xsmall()
-                            .selected(self.terminal_open)
-                            .icon(LucideIcon::Terminal)
-                            .tooltip(self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE)))
-                            .on_click(cx.listener(Self::toggle_terminal)),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .h_flex()
-                            .items_center()
-                            .child(
-                                Button::new("status-dock-diagnostics")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(self.diagnostics_open)
-                                    .icon(LucideIcon::Bug)
-                                    .tooltip(
-                                        self.t(&LocalizedMessage::new(
-                                            keys::DIAGNOSTICS_ACTION_TOGGLE,
-                                        )),
-                                    )
-                                    .on_click(cx.listener(Self::toggle_diagnostics)),
-                            )
-                            .children((diag_count > 0).then(|| {
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(cx.theme().danger)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .child(
-                                Button::new("status-dock-git")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(git_active)
-                                    .icon(LucideIcon::GitBranch)
-                                    .tooltip(self.t(&LocalizedMessage::new(keys::GIT_TITLE)))
-                                    .on_click(cx.listener(Self::toggle_git_view)),
-                            )
-                            .children((git_count > 0).then(|| {
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().primary)
-                                    .child(git_count.to_string())
-                            })),
-                    )
-                    .child(
-                        Button::new("status-dock-settings")
-                            .ghost()
-                            .xsmall()
-                            .selected(settings_active)
-                            .icon(LucideIcon::Settings)
-                            .tooltip(self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE)))
-                            .on_click(cx.listener(Self::toggle_settings)),
-                    ),
-            )
+                    .children(agent_dock_btn),
+            ),
+            DockSide::Left => (
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_3()
+                    .children(agent_dock_btn)
+                    .child(state_label)
+                    .children(format_label),
+                tools_dock,
+            ),
+        };
+
+        div()
+            .h(px(28.0))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(left_group)
+            .child(right_group)
     }
 }
 
@@ -9504,35 +9579,48 @@ impl Render for FolioShell {
             self.render_editor_area(cx).into_any_element()
         };
 
+        let agent_dock_side = self.config.agent.dock_side;
         let center_and_agent = if self.agent_panel.open {
             let (split_id, init_width, min_width, max_width) = if self.agent_panel.threads_open {
                 ("shell-agent-split-with-threads", 580.0, 460.0, 820.0)
             } else {
                 ("shell-agent-split", 360.0, 280.0, 560.0)
             };
-            h_resizable(split_id)
-                .child(resizable_panel().child(center_with_banner))
-                .child(
-                    resizable_panel()
-                        .size(px(init_width))
-                        .size_range(px(min_width)..px(max_width))
-                        .child(self.render_agent_dock(window, cx)),
-                )
-                .into_any_element()
+            let agent_panel_res = resizable_panel()
+                .size(px(init_width))
+                .size_range(px(min_width)..px(max_width))
+                .child(self.render_agent_dock(window, cx));
+            let center_res = resizable_panel().child(center_with_banner);
+            match agent_dock_side {
+                DockSide::Right => h_resizable(split_id)
+                    .child(center_res)
+                    .child(agent_panel_res)
+                    .into_any_element(),
+                DockSide::Left => h_resizable(split_id)
+                    .child(agent_panel_res)
+                    .child(center_res)
+                    .into_any_element(),
+            }
         } else {
             center_with_banner
         };
 
         let workspace = if self.sidebar_open {
-            h_resizable("shell-workspace-split")
-                .child(
-                    resizable_panel()
-                        .size(px(240.0))
-                        .size_range(px(180.0)..px(420.0))
-                        .child(self.render_sidebar(cx)),
-                )
-                .child(resizable_panel().child(center_and_agent))
-                .into_any_element()
+            let sidebar_res = resizable_panel()
+                .size(px(240.0))
+                .size_range(px(180.0)..px(420.0))
+                .child(self.render_sidebar(cx));
+            let main_res = resizable_panel().child(center_and_agent);
+            match agent_dock_side.opposite() {
+                DockSide::Left => h_resizable("shell-workspace-split")
+                    .child(sidebar_res)
+                    .child(main_res)
+                    .into_any_element(),
+                DockSide::Right => h_resizable("shell-workspace-split")
+                    .child(main_res)
+                    .child(sidebar_res)
+                    .into_any_element(),
+            }
         } else {
             center_and_agent
         };

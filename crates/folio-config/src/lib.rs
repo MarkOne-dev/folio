@@ -275,6 +275,28 @@ pub struct ExternalAgentConfig {
     pub args: Vec<String>,
 }
 
+/// Side of the window where the Agent panel docks (Explorer/Tools dock uses the opposite side).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSide {
+    /// Agent on the left; Explorer, Terminal, Diagnostics & Git on the right.
+    Left,
+    /// Agent on the right; Explorer, Terminal, Diagnostics & Git on the left.
+    #[default]
+    Right,
+}
+
+impl DockSide {
+    /// Returns the opposite side so the two docks never occupy the same side.
+    #[must_use]
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 /// AI Agent panel provider and model preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -306,6 +328,9 @@ pub struct AgentConfig {
     /// Additional workspace directories passed to ACP `session/new`.
     #[serde(default)]
     pub additional_directories: Vec<String>,
+    /// Side where the Agent panel docks (`left` or `right`); other docks use the opposite side.
+    #[serde(default)]
+    pub dock_side: DockSide,
 }
 
 /// External MCP server entry passed to ACP `mcpServers`.
@@ -339,6 +364,7 @@ impl Default for AgentConfig {
             mcp_servers: Vec::new(),
             auto_review: false,
             additional_directories: Vec::new(),
+            dock_side: DockSide::Right,
         }
     }
 }
