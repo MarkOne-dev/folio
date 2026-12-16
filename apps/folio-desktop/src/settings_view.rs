@@ -27,6 +27,8 @@ pub enum SettingsCategory {
     Preview,
     /// Cross-document analyzer rules.
     Analyzer,
+    /// Language servers (LSP) registry and installation.
+    Languages,
     /// Version control integration settings.
     Git,
     /// Integrated terminal panel settings.
@@ -78,6 +80,7 @@ impl SettingsCategory {
         Self::Editor,
         Self::Preview,
         Self::Analyzer,
+        Self::Languages,
         Self::Git,
         Self::Terminal,
         Self::Agent,
@@ -93,6 +96,7 @@ impl SettingsCategory {
             Self::Editor => "settings-cat:editor",
             Self::Preview => "settings-cat:preview",
             Self::Analyzer => "settings-cat:analyzer",
+            Self::Languages => "settings-cat:languages",
             Self::Git => "settings-cat:git",
             Self::Terminal => "settings-cat:terminal",
             Self::Agent => "settings-cat:agent",
@@ -104,7 +108,9 @@ impl SettingsCategory {
     #[must_use]
     pub const fn label_key(self) -> MessageKey {
         match self {
-            Self::General | Self::Appearance | Self::Keybindings => keys::SETTINGS_CAT_GENERAL,
+            Self::General | Self::Appearance | Self::Languages | Self::Keybindings => {
+                keys::SETTINGS_CAT_GENERAL
+            }
             Self::Editor => keys::SETTINGS_CAT_EDITOR,
             Self::Preview => keys::SETTINGS_CAT_PREVIEW,
             Self::Analyzer => keys::SETTINGS_CAT_ANALYZER,
@@ -123,6 +129,7 @@ impl SettingsCategory {
             Self::Editor => LucideIcon::FileText,
             Self::Preview => LucideIcon::Eye,
             Self::Analyzer => LucideIcon::Bug,
+            Self::Languages => LucideIcon::Globe,
             Self::Git => LucideIcon::GitBranch,
             Self::Terminal => LucideIcon::Terminal,
             Self::Agent => LucideIcon::Sparkles,

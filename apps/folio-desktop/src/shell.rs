@@ -9,6 +9,12 @@ use folio_agent::acp_registry::{
     AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry, fetch_antigravity_usage,
     install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
 };
+use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
+use folio_agent::lsp_registry::{
+    LspRegistryPackage, discover_installed_lsp_names, fetch_lsp_registry, install_lsp_package,
+    load_cached_lsp_registry, preferred_lsp_names_for_extension, resolve_lsp_command,
+    uninstall_lsp_package,
+};
 use folio_agent::migration::inspect_workspace_structure;
 use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
 use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
@@ -232,6 +238,18 @@ pub struct FolioShell {
     agent_connection_status: Option<String>,
     acp_registry_filter_input: Entity<InputState>,
     _acp_filter_sub: Subscription,
+    lsp_registry: Vec<LspRegistryPackage>,
+    installed_lsp_names: BTreeSet<String>,
+    lsp_filter_input: Entity<InputState>,
+    lsp_filter: String,
+    _lsp_filter_sub: Subscription,
+    lsp_only_installed: Option<bool>,
+    lsp_registry_status: Option<String>,
+    lsp_clients: HashMap<String, LspClientHandle>,
+    lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
+    lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,
+    lsp_diagnostics: HashMap<PathBuf, Vec<(String, LspDiagnosticItem)>>,
+    lsp_doc_versions: HashMap<PathBuf, i32>,
     acp_mcp_name_input: Entity<InputState>,
     acp_mcp_target_input: Entity<InputState>,
     custom_cli_name_input: Entity<InputState>,
@@ -565,6 +583,18 @@ impl FolioShell {
                 }
             },
         );
+        let lsp_registry = load_cached_lsp_registry();
+        let installed_lsp_names = discover_installed_lsp_names(&lsp_registry);
+        let lsp_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search language servers…"));
+        let lsp_filter_sub =
+            cx.subscribe(&lsp_filter_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.lsp_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+        let (lsp_event_tx, lsp_event_rx) = std::sync::mpsc::channel();
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -673,6 +703,18 @@ impl FolioShell {
             agent_connection_status: None,
             acp_registry_filter_input,
             _acp_filter_sub: acp_filter_sub,
+            lsp_registry,
+            installed_lsp_names,
+            lsp_filter_input,
+            lsp_filter: String::new(),
+            _lsp_filter_sub: lsp_filter_sub,
+            lsp_only_installed: None,
+            lsp_registry_status: None,
+            lsp_clients: HashMap::new(),
+            lsp_event_tx,
+            lsp_event_rx,
+            lsp_diagnostics: HashMap::new(),
+            lsp_doc_versions: HashMap::new(),
             appearance_expanded: true,
             appearance_sub: AppearanceSubSection::All,
             settings_filter_input,
@@ -996,6 +1038,13 @@ impl FolioShell {
                 }
             }
             self.syncing_editor = false;
+            let abs_path = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().join(doc_id.as_str()));
+            if let Some(path) = abs_path {
+                self.notify_lsp_document(&path, text, false, cx);
+            }
             if self.config.preview.auto_compile {
                 let delay_ms = u64::from(self.config.preview.debounce_ms.clamp(20, 2000));
                 let target_doc = doc_id.clone();
@@ -3164,13 +3213,21 @@ impl FolioShell {
                 let doc_path = buffer.path().to_path_buf();
                 if let Some(pe) = self.pane_editors.get_mut(&pane_id) {
                     self.syncing_editor = true;
+                    let text_clone = text.clone();
                     pe.editor.update(cx, |state, cx| {
                         let lang = editor_language_for(&format, Some(&doc_path));
                         state.set_value(text, window, cx);
                         state.set_highlighter(lang, cx);
                     });
+                    pe.doc_id = Some(doc_id.clone());
                     self.syncing_editor = false;
-                    pe.doc_id = Some(doc_id);
+                    let abs_path = self
+                        .workspace
+                        .as_ref()
+                        .map(|ws| ws.root().join(doc_id.as_str()));
+                    if let Some(path) = abs_path {
+                        self.notify_lsp_document(&path, &text_clone, false, cx);
+                    }
                 }
             }
         }
@@ -8778,6 +8835,9 @@ impl FolioShell {
                 cx,
             ))
             .into_any_element(),
+            SettingsCategory::Languages => {
+                self.render_languages_lsp_settings(cx).into_any_element()
+            }
             SettingsCategory::Git => {
                 let is_unified = self.config.git.default_diff_mode == DiffModePreference::Unified;
                 let limit_label = format!("{} KB", self.config.git.large_patch_limit_kb);
@@ -9515,6 +9575,348 @@ impl FolioShell {
         col
     }
 
+    fn refresh_lsp_registry(&mut self, cx: &mut Context<Self>) {
+        self.lsp_registry_status = Some("Fetching mason-registry…".to_owned());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_lsp_registry() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(pkgs) => {
+                        shell.installed_lsp_names = discover_installed_lsp_names(&pkgs);
+                        shell.lsp_registry_status =
+                            Some(format!("Loaded {} language servers", pkgs.len()));
+                        shell.lsp_registry = pkgs;
+                    }
+                    Err(err) => {
+                        shell.lsp_registry_status = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_lsp_server(&mut self, pkg: LspRegistryPackage, cx: &mut Context<Self>) {
+        let name = pkg.name.clone();
+        self.lsp_registry_status = Some(format!("Installing {name}…"));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { install_lsp_package(&pkg) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                match res {
+                    Ok(_) => {
+                        shell.installed_lsp_names =
+                            discover_installed_lsp_names(&shell.lsp_registry);
+                        shell.lsp_registry_status = Some(format!("Installed {name}"));
+                    }
+                    Err(err) => {
+                        shell.lsp_registry_status = Some(format!("Failed {name}: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn uninstall_lsp_server(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.lsp_clients.remove(name);
+        if let Err(err) = uninstall_lsp_package(name) {
+            self.lsp_registry_status = Some(err.to_string());
+        } else {
+            self.installed_lsp_names.remove(name);
+            self.lsp_registry_status = Some(format!("Removed {name}"));
+        }
+        cx.notify();
+    }
+
+    fn drain_lsp_events(&mut self) {
+        while let Ok(ev) = self.lsp_event_rx.try_recv() {
+            match ev {
+                LspEvent::Diagnostics {
+                    server,
+                    path,
+                    items,
+                } => {
+                    if items.is_empty() {
+                        self.lsp_diagnostics.remove(&path);
+                    } else {
+                        self.lsp_diagnostics.insert(
+                            path,
+                            items.into_iter().map(|i| (server.clone(), i)).collect(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn notify_lsp_document(
+        &mut self,
+        abs_path: &Path,
+        text: &str,
+        is_save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self.workspace.as_ref().map(|w| w.root().to_path_buf()) else {
+            return;
+        };
+        let ext = abs_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let candidates = preferred_lsp_names_for_extension(ext);
+        if candidates.is_empty() {
+            return;
+        }
+        let Some(pkg) = candidates.iter().find_map(|name| {
+            self.lsp_registry
+                .iter()
+                .find(|p| p.name == *name && self.installed_lsp_names.contains(&p.name))
+                .cloned()
+        }) else {
+            return;
+        };
+        let server_name = pkg.name.clone();
+        if !self.lsp_clients.contains_key(&server_name)
+            && let Some(cmd) = resolve_lsp_command(&pkg)
+        {
+            let handle = LspClientHandle::spawn(cmd, &ws_root, self.lsp_event_tx.clone());
+            self.lsp_clients.insert(server_name.clone(), handle);
+        }
+        let Some(client) = self.lsp_clients.get(&server_name) else {
+            return;
+        };
+        let path_owned = abs_path.to_path_buf();
+        let entry = self.lsp_doc_versions.entry(path_owned.clone()).or_insert(0);
+        if *entry == 0 {
+            *entry = 1;
+            client.did_open(path_owned, ext.to_owned(), text.to_owned());
+        } else if is_save {
+            client.did_save(path_owned);
+        } else {
+            *entry += 1;
+            client.did_change(path_owned, *entry, text.to_owned());
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(180))
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.drain_lsp_events();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_languages_lsp_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let needle = self.lsp_filter.trim().to_ascii_lowercase();
+        let total = self.lsp_registry.len();
+        let installed_count = self.installed_lsp_names.len();
+
+        let mut list = div().w_full().v_flex().gap_2();
+        if total == 0 {
+            list = list.child(
+                div()
+                    .p_4()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Click Refresh to fetch Language Servers from mason-org/mason-registry.",
+                    ),
+            );
+        } else {
+            for (idx, pkg) in self
+                .lsp_registry
+                .iter()
+                .filter(|pkg| {
+                    let is_inst = self.installed_lsp_names.contains(&pkg.name);
+                    if let Some(only) = self.lsp_only_installed
+                        && is_inst != only
+                    {
+                        return false;
+                    }
+                    needle.is_empty()
+                        || pkg.name.to_ascii_lowercase().contains(&needle)
+                        || pkg.description.to_ascii_lowercase().contains(&needle)
+                        || pkg
+                            .languages
+                            .iter()
+                            .any(|l| l.to_ascii_lowercase().contains(&needle))
+                })
+                .take(60)
+                .enumerate()
+            {
+                let is_installed = self.installed_lsp_names.contains(&pkg.name);
+                let langs = if pkg.languages.is_empty() {
+                    "Generic".to_owned()
+                } else {
+                    pkg.languages.join(", ")
+                };
+                let pkg_clone = pkg.clone();
+                let name_owned = pkg.name.clone();
+                list = list.child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .p_3()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().foreground)
+                                                .child(pkg.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded(cx.theme().radius)
+                                                .bg(cx.theme().background)
+                                                .text_size(px(10.0))
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(langs),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(
+                                            pkg.description.lines().next().unwrap_or("").to_owned(),
+                                        ),
+                                ),
+                        )
+                        .child(if is_installed {
+                            Button::new(ElementId::Name(format!("lsp-remove-{idx}").into()))
+                                .outline()
+                                .xsmall()
+                                .label("Remove")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.uninstall_lsp_server(&name_owned, cx);
+                                }))
+                        } else {
+                            Button::new(ElementId::Name(format!("lsp-install-{idx}").into()))
+                                .primary()
+                                .xsmall()
+                                .label("Install")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.install_lsp_server(pkg_clone.clone(), cx);
+                                }))
+                        }),
+                );
+            }
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{total} language servers · {installed_count} installed"
+                            )),
+                    )
+                    .child(
+                        Button::new("lsp-registry-refresh")
+                            .outline()
+                            .xsmall()
+                            .icon(LucideIcon::RefreshCw)
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_lsp_registry(cx);
+                            })),
+                    ),
+            )
+            .children(self.lsp_registry_status.as_ref().map(|msg| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().primary)
+                    .child(msg.clone())
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.lsp_filter_input)))
+                    .child(
+                        Button::new("lsp-filter-all")
+                            .outline()
+                            .xsmall()
+                            .selected(self.lsp_only_installed.is_none())
+                            .label("All")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.lsp_only_installed = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("lsp-filter-installed")
+                            .outline()
+                            .xsmall()
+                            .selected(self.lsp_only_installed == Some(true))
+                            .label("Installed")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.lsp_only_installed = Some(true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("lsp-filter-missing")
+                            .outline()
+                            .xsmall()
+                            .selected(self.lsp_only_installed == Some(false))
+                            .label("Not Installed")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.lsp_only_installed = Some(false);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(list)
+    }
+
     #[expect(clippy::too_many_lines)]
     fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
@@ -9532,6 +9934,7 @@ impl FolioShell {
                     || self.appearance_sub == AppearanceSubSection::All);
             let label: SharedString = match *cat {
                 SettingsCategory::Appearance => "Appearance".into(),
+                SettingsCategory::Languages => "Languages & LSP".into(),
                 SettingsCategory::Keybindings => "Keybindings".into(),
                 _ => self.t(&LocalizedMessage::new(cat.label_key())),
             };
@@ -9669,6 +10072,7 @@ impl FolioShell {
 
         let heading: SharedString = match self.settings_category {
             SettingsCategory::Appearance => "Appearance".into(),
+            SettingsCategory::Languages => "Languages & LSP".into(),
             SettingsCategory::Keybindings => "Keybindings".into(),
             _ => self.t(&LocalizedMessage::new(self.settings_category.label_key())),
         };
@@ -10713,7 +11117,8 @@ impl FolioShell {
             self.t(&LocalizedMessage::new(keys::SHELL_STATUS_READY))
         };
         let format_label: Option<SharedString> = self.active_format_label().map(Into::into);
-        let diag_count = self.diagnostics.len();
+        let lsp_diag_count: usize = self.lsp_diagnostics.values().map(Vec::len).sum();
+        let diag_count = self.diagnostics.len() + lsp_diag_count;
         let git_count = self.git_change_count();
         let explorer_active = self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer;
         let git_active = self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl;
@@ -10874,6 +11279,7 @@ impl Render for FolioShell {
     #[expect(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_editor_reloads(window, cx);
+        self.drain_lsp_events();
         let window_active = window.is_window_active();
         if self.was_window_active
             && !window_active
@@ -10992,13 +11398,36 @@ impl Render for FolioShell {
                 .and_then(|(ws, id)| ws.buffer(id))
                 .map(folio_workspace::DocumentBuffer::text)
                 .unwrap_or_default();
-            let rows = self
+            let mut rows: Vec<DiagnosticRow> = self
                 .diagnostics
                 .iter()
                 .map(|diag| {
                     DiagnosticRow::from_diagnostic(diag, &source_text, self.t(diag.message()))
                 })
                 .collect();
+            let ws_root = self.workspace.as_ref().map(|ws| ws.root().to_path_buf());
+            for (path, items) in &self.lsp_diagnostics {
+                let rel = ws_root
+                    .as_ref()
+                    .and_then(|r| path.strip_prefix(r).ok())
+                    .unwrap_or(path.as_path())
+                    .to_string_lossy();
+                for (idx, (server, item)) in items.iter().enumerate() {
+                    let severity = match item.severity {
+                        1 => Severity::Error,
+                        2 => Severity::Warning,
+                        3 => Severity::Info,
+                        _ => Severity::Hint,
+                    };
+                    rows.push(DiagnosticRow {
+                        id: format!("lsp-diag:{rel}:{idx}").into(),
+                        severity,
+                        code: server.clone().into(),
+                        message: item.message.clone().into(),
+                        location: format!("{rel}:{}:{}", item.line, item.col).into(),
+                    });
+                }
+            }
             render_diagnostics_panel(
                 self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
                 self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
