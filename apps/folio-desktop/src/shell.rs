@@ -3985,7 +3985,9 @@ impl FolioShell {
         let ent_slash = entity.clone();
         let ent_copy = entity.clone();
         let ent_work_group = entity.clone();
-        let ent_acp_cfg = entity;
+        let ent_acp_cfg = entity.clone();
+        let ent_hover_model = entity.clone();
+        let ent_hover_usage = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -4081,6 +4083,8 @@ impl FolioShell {
             })),
             toggle_model_picker: Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.model_picker_open = !this.agent_panel.model_picker_open;
+                this.agent_panel.hovered_acp_model_id = None;
+                this.agent_panel.hovered_usage = false;
                 if this.agent_panel.model_picker_open
                     && matches!(
                         AgentProviderKind::from_id(&this.config.agent.provider),
@@ -4278,10 +4282,38 @@ impl FolioShell {
                     {
                         opt.current_value = value;
                     }
-                    if config_id == "model" {
+                    if config_id == "model" || config_id == "thought_level" {
                         this.agent_panel.model_picker_open = false;
+                        this.agent_panel.hovered_acp_model_id = None;
+                        this.agent_panel.hovered_usage = false;
                     }
                     cx.notify();
+                });
+            }),
+            hover_acp_model: Box::new(move |model_id: Option<String>, _, app| {
+                ent_hover_model.update(app, |this, cx| {
+                    if this.agent_panel.hovered_acp_model_id != model_id
+                        || (model_id.is_some() && this.agent_panel.hovered_usage)
+                    {
+                        this.agent_panel.hovered_acp_model_id = model_id;
+                        if this.agent_panel.hovered_acp_model_id.is_some() {
+                            this.agent_panel.hovered_usage = false;
+                        }
+                        cx.notify();
+                    }
+                });
+            }),
+            hover_usage: Box::new(move |hovered: bool, _, app| {
+                ent_hover_usage.update(app, |this, cx| {
+                    if this.agent_panel.hovered_usage != hovered
+                        || (hovered && this.agent_panel.hovered_acp_model_id.is_some())
+                    {
+                        this.agent_panel.hovered_usage = hovered;
+                        if hovered {
+                            this.agent_panel.hovered_acp_model_id = None;
+                        }
+                        cx.notify();
+                    }
                 });
             }),
         }

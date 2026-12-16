@@ -176,8 +176,12 @@ pub struct AgentPanelState {
     pub pending_permission: Option<(String, String)>,
     /// Active permission mode (`Write` vs read-only `Ask`).
     pub mode: AgentMode,
-    /// Whether the inline provider/model picker popover is open.
+    /// Active provider/model picker popover is open.
     pub model_picker_open: bool,
+    /// ACP model ID currently hovered in the model picker (opens `Thinking effort` submenu).
+    pub hovered_acp_model_id: Option<String>,
+    /// Whether `View Usage` is currently hovered in the model picker (opens `Usage` submenu).
+    pub hovered_usage: bool,
     /// Models discovered from the active provider (e.g. Ollama local tags).
     pub discovered_models: Vec<String>,
     /// Whether `@diagnostics` is attached to the next prompt.
@@ -214,6 +218,8 @@ impl Default for AgentPanelState {
             pending_permission: None,
             mode: AgentMode::Write,
             model_picker_open: false,
+            hovered_acp_model_id: None,
+            hovered_usage: false,
             discovered_models: Vec::new(),
             attach_diagnostics: false,
             attach_selection: false,
@@ -329,6 +335,10 @@ pub struct AgentPanelCallbacks {
     pub toggle_attach_menu: AgentClickCb,
     /// Update a dynamic ACP session config option (`session/set_config_option`).
     pub set_acp_config_option: AgentConfigOptionCb,
+    /// Update hovered ACP model ID in the model picker (`None` clears).
+    pub hover_acp_model: AgentArgCb<Option<String>>,
+    /// Update hovered state of `View Usage` in the model picker.
+    pub hover_usage: AgentArgCb<bool>,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -371,6 +381,8 @@ pub fn render_agent_panel<V: 'static>(
     let copy_text_rc = Rc::new(callbacks.copy_text);
     let toggle_work_group_rc = Rc::new(callbacks.toggle_work_group);
     let set_acp_cfg_rc = Rc::new(callbacks.set_acp_config_option);
+    let hover_acp_model_rc = Rc::new(callbacks.hover_acp_model);
+    let hover_usage_rc = Rc::new(callbacks.hover_usage);
 
     let header_title: SharedString = active_thread
         .map(|t| t.title.clone())
@@ -728,12 +740,19 @@ pub fn render_agent_panel<V: 'static>(
             let models = active_thread.map_or(&[][..], |t| t.acp_models.as_slice());
             let current_id = active_thread.and_then(|t| t.acp_current_model.as_deref());
             let cfg_opts = active_thread.map_or(&[][..], |t| t.acp_config_options.as_slice());
+            let token_usage = active_thread.map_or((0, 0), |t| (t.input_tokens, t.output_tokens));
             render_acp_model_picker_popover(
                 models,
                 current_id,
                 cfg_opts,
+                acp_agent_name.as_deref(),
+                token_usage,
+                state.hovered_acp_model_id.as_deref(),
+                state.hovered_usage,
                 &select_acp_model_rc,
                 &set_acp_cfg_rc,
+                &hover_acp_model_rc,
+                &hover_usage_rc,
                 cx,
             )
             .into_any_element()
@@ -2293,58 +2312,109 @@ fn render_model_picker_popover<V: 'static>(
     pop
 }
 
-#[expect(clippy::too_many_lines)]
+fn model_provider_icon(model_name: &str, cx: &App) -> AnyElement {
+    let lower = model_name.to_ascii_lowercase();
+    if lower.contains("gemini") {
+        Icon::new(LucideIcon::Sparkles)
+            .xsmall()
+            .text_color(cx.theme().primary)
+            .into_any_element()
+    } else if lower.contains("claude") {
+        Icon::new(LucideIcon::Sparkles)
+            .xsmall()
+            .text_color(cx.theme().warning)
+            .into_any_element()
+    } else if lower.contains("orchestrator") {
+        div().w(px(14.0)).into_any_element()
+    } else {
+        Icon::new(LucideIcon::Bot)
+            .xsmall()
+            .text_color(cx.theme().muted_foreground)
+            .into_any_element()
+    }
+}
+
+#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn render_acp_model_picker_popover<V: 'static>(
     models: &[AcpModelInfo],
     current_model_id: Option<&str>,
     config_options: &[AcpConfigOption],
+    acp_agent_name: Option<&str>,
+    token_usage: (u64, u64),
+    hovered_model_id: Option<&str>,
+    hovered_usage: bool,
     on_select: &Rc<AgentArgCb<String>>,
     on_set_config: &Rc<AgentConfigOptionCb>,
+    on_hover_model: &Rc<AgentArgCb<Option<String>>>,
+    on_hover_usage: &Rc<AgentArgCb<bool>>,
     cx: &Context<V>,
 ) -> impl IntoElement {
+    let model_opt = config_options
+        .iter()
+        .find(|o| o.id == "model" || o.category.as_deref() == Some("model"));
+    let thought_opt = config_options
+        .iter()
+        .find(|o| o.id == "thought_level" || o.category.as_deref() == Some("thought_level"));
+    let active_thought_label = thought_opt.and_then(|t| {
+        t.options
+            .iter()
+            .find(|o| o.value == t.current_value)
+            .map(|o| o.name.as_str())
+    });
+
     let mut pop = div()
         .id("agent-acp-model-picker-popover")
         .w_full()
-        .max_h(px(320.0))
-        .overflow_y_scrollbar()
         .v_flex()
         .gap_0p5()
-        .p_2()
+        .p_1p5()
         .rounded(cx.theme().radius_lg)
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().popover)
-        .shadow_lg();
-
-    if let Some(model_opt) = config_options
-        .iter()
-        .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
-    {
-        pop = pop.child(
+        .shadow_lg()
+        .child(
             div()
                 .px_2()
-                .pb_1()
+                .py_1()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
                 .child("Model"),
         );
-        for (idx, opt) in model_opt.options.iter().enumerate() {
-            let selected = model_opt.current_value == opt.value;
-            let cb = Rc::clone(on_set_config);
-            let cfg_id = model_opt.id.clone();
+
+    let mut model_rows = div()
+        .id("agent-acp-model-rows")
+        .w_full()
+        .max_h(px(260.0))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_0p5();
+
+    if let Some(m_opt) = model_opt {
+        for (idx, opt) in m_opt.options.iter().enumerate() {
+            let selected = m_opt.current_value == opt.value;
+            let is_hovered = !hovered_usage && hovered_model_id == Some(opt.value.as_str());
+            let set_cb = Rc::clone(on_set_config);
+            let hover_cb = Rc::clone(on_hover_model);
+            let cfg_id = m_opt.id.clone();
             let val = opt.value.clone();
-            pop = pop.child(
+            let hover_val = opt.value.clone();
+
+            model_rows = model_rows.child(
                 div()
                     .id(ElementId::Name(format!("agent-acp-cfg-model-{idx}").into()))
                     .w_full()
                     .h_flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .px_2()
-                    .py_1()
+                    .py_1p5()
                     .rounded(cx.theme().radius)
-                    .bg(if selected {
+                    .bg(if is_hovered {
+                        cx.theme().list_hover
+                    } else if selected {
                         cx.theme().secondary
                     } else {
                         cx.theme().popover
@@ -2353,13 +2423,50 @@ fn render_acp_model_picker_popover<V: 'static>(
                     .text_color(cx.theme().popover_foreground)
                     .cursor_pointer()
                     .hover(|s| s.bg(cx.theme().list_hover))
-                    .on_click(move |_, win, app| cb(cfg_id.clone(), val.clone(), win, app))
-                    .child(opt.name.clone())
-                    .children(selected.then(|| {
+                    .on_hover(move |hovered, win, app| {
+                        if *hovered {
+                            hover_cb(Some(hover_val.clone()), win, app);
+                        }
+                    })
+                    .on_click(move |_, win, app| set_cb(cfg_id.clone(), val.clone(), win, app))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .flex_1()
+                            .child(model_provider_icon(&opt.name, cx))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(if selected {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(opt.name.clone()),
+                            )
+                            .children(active_thought_label.map(|t_lbl| {
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t_lbl.to_owned())
+                            })),
+                    )
+                    .child(if thought_opt.is_some() {
+                        Icon::new(IconName::ChevronRight)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground)
+                            .into_any_element()
+                    } else if selected {
                         Icon::new(IconName::Check)
                             .xsmall()
                             .text_color(cx.theme().primary)
-                    })),
+                            .into_any_element()
+                    } else {
+                        div().w(px(12.0)).into_any_element()
+                    }),
             );
         }
     } else {
@@ -2367,7 +2474,7 @@ fn render_acp_model_picker_popover<V: 'static>(
             let selected = current_model_id == Some(model.model_id.as_str());
             let cb = Rc::clone(on_select);
             let id_owned = model.model_id.clone();
-            pop = pop.child(
+            model_rows = model_rows.child(
                 div()
                     .id(ElementId::Name(
                         format!("agent-acp-pick-model-{idx}").into(),
@@ -2376,8 +2483,9 @@ fn render_acp_model_picker_popover<V: 'static>(
                     .h_flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .px_2()
-                    .py_1()
+                    .py_1p5()
                     .rounded(cx.theme().radius)
                     .bg(if selected {
                         cx.theme().secondary
@@ -2389,7 +2497,16 @@ fn render_acp_model_picker_popover<V: 'static>(
                     .cursor_pointer()
                     .hover(|s| s.bg(cx.theme().list_hover))
                     .on_click(move |_, win, app| cb(id_owned.clone(), win, app))
-                    .child(model.name.clone())
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .flex_1()
+                            .child(model_provider_icon(&model.name, cx))
+                            .child(div().truncate().child(model.name.clone())),
+                    )
                     .children(selected.then(|| {
                         Icon::new(IconName::Check)
                             .xsmall()
@@ -2399,48 +2516,270 @@ fn render_acp_model_picker_popover<V: 'static>(
         }
     }
 
-    if let Some(thought_opt) = config_options
-        .iter()
-        .find(|o| o.id == "thought_level" || o.category.as_deref() == Some("thought_level"))
-    {
-        let mut pills = div().w_full().h_flex().flex_wrap().gap_1();
-        for (idx, opt) in thought_opt.options.iter().enumerate() {
-            let selected = thought_opt.current_value == opt.value;
-            let cb = Rc::clone(on_set_config);
-            let cfg_id = thought_opt.id.clone();
-            let val = opt.value.clone();
-            pills = pills.child(
-                if selected {
-                    Button::new(ElementId::Name(format!("agent-acp-thought-{idx}").into()))
-                        .primary()
+    pop = pop
+        .child(model_rows)
+        .child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
+        .child({
+            let hover_u_cb = Rc::clone(on_hover_usage);
+            div()
+                .id("agent-acp-view-usage-row")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .bg(if hovered_usage {
+                    cx.theme().list_hover
                 } else {
-                    Button::new(ElementId::Name(format!("agent-acp-thought-{idx}").into()))
-                        .outline()
-                }
-                .xsmall()
-                .label(opt.name.clone())
-                .on_click(move |_, win, app| cb(cfg_id.clone(), val.clone(), win, app)),
-            );
-        }
-        pop = pop
-            .child(div().w_full().h(px(1.0)).my_1p5().bg(cx.theme().border))
-            .child(
-                div()
-                    .w_full()
-                    .v_flex()
-                    .gap_1p5()
-                    .px_1()
-                    .pb_0p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Thinking effort"),
-                    )
-                    .child(pills),
-            );
+                    cx.theme().popover
+                })
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_hover(move |hovered, win, app| {
+                    if *hovered {
+                        hover_u_cb(true, win, app);
+                    }
+                })
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(LucideIcon::Activity)
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child("View Usage"),
+                )
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground),
+                )
+        })
+        .child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .pt_1()
+                .pb_0p5()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(acp_agent_name.unwrap_or("ACP Agent").to_owned())
+                .child("ACP"),
+        );
+
+    let submenu: Option<AnyElement> = if hovered_usage {
+        Some(render_acp_usage_submenu(
+            token_usage,
+            model_opt.map(|m| m.current_value.as_str()),
+            active_thought_label,
+            cx,
+        ))
+    } else if let (Some(h_model_id), Some(t_opt)) = (hovered_model_id, thought_opt) {
+        Some(render_acp_thinking_effort_submenu(
+            h_model_id,
+            model_opt,
+            t_opt,
+            on_set_config,
+            cx,
+        ))
+    } else {
+        None
+    };
+
+    div()
+        .id("agent-acp-model-picker-wrapper")
+        .relative()
+        .w_full()
+        .child(pop)
+        .children(submenu.map(|sub| {
+            div()
+                .absolute()
+                .right_full()
+                .bottom_0()
+                .mr_1p5()
+                .w(px(210.0))
+                .occlude()
+                .child(sub)
+        }))
+}
+
+fn render_acp_thinking_effort_submenu<V: 'static>(
+    hovered_model_id: &str,
+    model_opt: Option<&AcpConfigOption>,
+    thought_opt: &AcpConfigOption,
+    on_set_config: &Rc<AgentConfigOptionCb>,
+    cx: &Context<V>,
+) -> AnyElement {
+    let active_model_matches = model_opt.is_some_and(|m| m.current_value == hovered_model_id);
+    let mut card = div()
+        .id("agent-acp-thinking-submenu")
+        .w_full()
+        .v_flex()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg()
+        .child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child("Thinking effort")
+                .child(Icon::new(LucideIcon::Info).xsmall()),
+        );
+
+    for (idx, opt) in thought_opt.options.iter().enumerate() {
+        let selected = active_model_matches && thought_opt.current_value == opt.value;
+        let cb = Rc::clone(on_set_config);
+        let thought_cfg_id = thought_opt.id.clone();
+        let thought_val = opt.value.clone();
+        let model_switch = model_opt.and_then(|m| {
+            (m.current_value != hovered_model_id)
+                .then(|| (m.id.clone(), hovered_model_id.to_owned()))
+        });
+        card = card.child(
+            div()
+                .id(ElementId::Name(format!("agent-acp-thought-{idx}").into()))
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .bg(if selected {
+                    cx.theme().secondary
+                } else {
+                    cx.theme().popover
+                })
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_click(move |_, win, app| {
+                    if let Some((m_cfg_id, m_val)) = &model_switch {
+                        cb(m_cfg_id.clone(), m_val.clone(), win, app);
+                    }
+                    cb(thought_cfg_id.clone(), thought_val.clone(), win, app);
+                })
+                .child(opt.name.clone())
+                .children(selected.then(|| {
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .text_color(cx.theme().primary)
+                })),
+        );
     }
 
-    pop
+    card.into_any_element()
+}
+
+fn render_acp_usage_submenu<V: 'static>(
+    (input_tokens, output_tokens): (u64, u64),
+    active_model: Option<&str>,
+    active_thought: Option<&str>,
+    cx: &Context<V>,
+) -> AnyElement {
+    let total_tokens = input_tokens.saturating_add(output_tokens);
+    div()
+        .id("agent-acp-usage-submenu")
+        .w_full()
+        .v_flex()
+        .gap_1p5()
+        .p_2()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child("Usage"),
+        )
+        .child(
+            div()
+                .v_flex()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().popover_foreground)
+                        .child("Session tokens"),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Input")
+                        .child(format!("{input_tokens}")),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Output")
+                        .child(format!("{output_tokens}")),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().popover_foreground)
+                        .child("Total")
+                        .child(format!("{total_tokens}")),
+                ),
+        )
+        .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+        .child(
+            div()
+                .v_flex()
+                .gap_0p5()
+                .children(active_model.map(|m| {
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().popover_foreground)
+                        .truncate()
+                        .child(match active_thought {
+                            Some(t) => format!("{m} · {t}"),
+                            None => m.to_owned(),
+                        })
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Account quota limits are not exposed over ACP."),
+                ),
+        )
+        .into_any_element()
 }
