@@ -68,6 +68,7 @@ use gpui_kit::{
 use crate::agent_panel::{
     AgentChatEntry, AgentPanelCallbacks, AgentPanelLabels, AgentPanelState, AgentThread,
     MentionItemKind, filtered_mention_items, filtered_slash_commands, render_agent_panel,
+    render_threads_sidebar_panel,
 };
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
@@ -4155,7 +4156,6 @@ impl FolioShell {
         let ent_hover_usage = entity.clone();
         let ent_resume_acp = entity.clone();
         let ent_preview_img = entity.clone();
-        let ent_new_in_ws = entity.clone();
         let ent_voice_play = entity;
 
         AgentPanelCallbacks {
@@ -4187,17 +4187,6 @@ impl FolioShell {
             start_thread_kind: Box::new(move |kind: ThreadKind, win, app| {
                 ent_kind.update(app, |this, cx| {
                     this.start_new_agent_thread_kind(&kind, win, cx);
-                });
-            }),
-            new_thread_in_workspace: Box::new(move |ws_path: PathBuf, _, app| {
-                ent_new_in_ws.update(app, |this, cx| {
-                    let thread =
-                        AgentThread::with_kind(ws_path, "New thread", ThreadKind::FolioAgent);
-                    this.agent_panel.threads.push(thread);
-                    this.agent_panel.active_thread = this.agent_panel.threads.len() - 1;
-                    this.agent_panel.new_thread_menu_open = false;
-                    this.persist_active_agent_thread();
-                    cx.notify();
                 });
             }),
             select_persisted_thread: Box::new(move |id: String, win, app| {
@@ -4618,6 +4607,79 @@ impl FolioShell {
                 this.cycle_agent_voice_device(cx);
             })),
         }
+    }
+
+    fn render_threads_dock(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active_ws = self.workspace.as_ref().map(Workspace::root);
+        let entity = cx.entity();
+        let ent_sel = entity.clone();
+        let ent_new_in_ws = entity.clone();
+        let ent_resume_acp = entity;
+        render_threads_sidebar_panel(
+            &self.agent_panel,
+            active_ws,
+            Box::new(move |id: String, win, app| {
+                ent_sel.update(app, |this, cx| {
+                    this.agent_panel.open = true;
+                    this.select_persisted_agent_thread(&id, win, cx);
+                });
+            }),
+            Box::new(move |ws_path: PathBuf, _, app| {
+                ent_new_in_ws.update(app, |this, cx| {
+                    let thread =
+                        AgentThread::with_kind(ws_path, "New thread", ThreadKind::FolioAgent);
+                    this.agent_panel.threads.push(thread);
+                    this.agent_panel.active_thread = this.agent_panel.threads.len() - 1;
+                    this.agent_panel.open = true;
+                    this.agent_panel.new_thread_menu_open = false;
+                    this.persist_active_agent_thread();
+                    cx.notify();
+                });
+            }),
+            Box::new(move |summary, _, app| {
+                ent_resume_acp.update(app, |this, cx| {
+                    let active_kind = this.agent_panel.current_thread().map_or_else(
+                        || ThreadKind::AcpAgent {
+                            id: "antigravity-acp".to_owned(),
+                            name: "Google Antigravity".to_owned(),
+                        },
+                        |t| t.kind.clone(),
+                    );
+                    let ws_root = summary
+                        .cwd
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .or_else(|| this.workspace.as_ref().map(|w| w.root().to_path_buf()))
+                        .unwrap_or_default();
+                    let title = summary
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&summary.session_id)
+                        .to_owned();
+                    let mut thread =
+                        AgentThread::with_kind(ws_root.clone(), title, active_kind.clone());
+                    thread.acp_session_id = Some(summary.session_id);
+                    let thread_id = thread.id.clone();
+                    this.agent_panel.threads.push(thread);
+                    this.agent_panel.active_thread =
+                        this.agent_panel.threads.len().saturating_sub(1);
+                    this.agent_panel.open = true;
+                    if let ThreadKind::AcpAgent { id, name } = active_kind {
+                        this.ensure_acp_session_for_thread(&thread_id, &id, &name, ws_root, cx);
+                    }
+                    this.persist_active_agent_thread();
+                    cx.notify();
+                });
+            }),
+            Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.open = true;
+                this.agent_panel.new_thread_menu_open = true;
+                this.agent_panel.settings_menu_open = false;
+                cx.notify();
+            })),
+            cx,
+        )
     }
 
     fn try_handle_local_slash_command(
@@ -9491,14 +9553,34 @@ impl FolioShell {
                     .on_click(cx.listener(Self::toggle_settings)),
             );
 
-        let agent_dock_btn = self.workspace.is_some().then(|| {
-            Button::new("status-dock-agent")
-                .ghost()
-                .xsmall()
-                .selected(self.agent_panel.open)
-                .icon(LucideIcon::Sparkles)
-                .tooltip(self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)))
-                .on_click(cx.listener(Self::toggle_agent_panel))
+        let agent_dock_btns = self.workspace.is_some().then(|| {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new("status-dock-agent-threads")
+                        .ghost()
+                        .xsmall()
+                        .selected(self.agent_panel.threads_open)
+                        .icon(LucideIcon::PanelLeft)
+                        .tooltip("Threads sidebar")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.agent_panel.threads_open = !this.agent_panel.threads_open;
+                            this.agent_panel.new_thread_menu_open = false;
+                            this.agent_panel.settings_menu_open = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("status-dock-agent")
+                        .ghost()
+                        .xsmall()
+                        .selected(self.agent_panel.open)
+                        .icon(LucideIcon::Sparkles)
+                        .tooltip(self.t(&LocalizedMessage::new(keys::AGENT_PANEL_TITLE)))
+                        .on_click(cx.listener(Self::toggle_agent_panel)),
+                )
         });
 
         let (left_group, right_group) = match self.config.agent.dock_side {
@@ -9514,14 +9596,14 @@ impl FolioShell {
                     .h_flex()
                     .items_center()
                     .gap_1()
-                    .children(agent_dock_btn),
+                    .children(agent_dock_btns),
             ),
             DockSide::Left => (
                 div()
                     .h_flex()
                     .items_center()
                     .gap_3()
-                    .children(agent_dock_btn)
+                    .children(agent_dock_btns)
                     .child(state_label)
                     .children(format_label),
                 tools_dock,
@@ -9580,27 +9662,49 @@ impl Render for FolioShell {
         };
 
         let agent_dock_side = self.config.agent.dock_side;
-        let center_and_agent = if self.agent_panel.open {
-            let (split_id, init_width, min_width, max_width) = if self.agent_panel.threads_open {
-                ("shell-agent-split-with-threads", 580.0, 460.0, 820.0)
-            } else {
-                ("shell-agent-split", 360.0, 280.0, 560.0)
-            };
-            let agent_panel_res = resizable_panel()
-                .size(px(init_width))
-                .size_range(px(min_width)..px(max_width))
-                .child(self.render_agent_dock(window, cx));
+        let show_threads = self.workspace.is_some() && self.agent_panel.threads_open;
+        let center_and_agent = if self.agent_panel.open || show_threads {
             let center_res = resizable_panel().child(center_with_banner);
+            let threads_res = show_threads.then(|| {
+                resizable_panel()
+                    .size(px(230.0))
+                    .size_range(px(180.0)..px(360.0))
+                    .child(self.render_threads_dock(cx))
+            });
+            let agent_res = self.agent_panel.open.then(|| {
+                resizable_panel()
+                    .size(px(360.0))
+                    .size_range(px(280.0)..px(560.0))
+                    .child(self.render_agent_dock(window, cx))
+            });
+            let split_id = match (self.agent_panel.open, show_threads) {
+                (true, true) => "shell-agent-and-threads-split",
+                (true, false) => "shell-agent-split",
+                (false, true) => "shell-threads-split",
+                (false, false) => unreachable!(),
+            };
+            let mut split = h_resizable(split_id);
             match agent_dock_side {
-                DockSide::Right => h_resizable(split_id)
-                    .child(center_res)
-                    .child(agent_panel_res)
-                    .into_any_element(),
-                DockSide::Left => h_resizable(split_id)
-                    .child(agent_panel_res)
-                    .child(center_res)
-                    .into_any_element(),
+                DockSide::Right => {
+                    split = split.child(center_res);
+                    if let Some(t) = threads_res {
+                        split = split.child(t);
+                    }
+                    if let Some(a) = agent_res {
+                        split = split.child(a);
+                    }
+                }
+                DockSide::Left => {
+                    if let Some(t) = threads_res {
+                        split = split.child(t);
+                    }
+                    if let Some(a) = agent_res {
+                        split = split.child(a);
+                    }
+                    split = split.child(center_res);
+                }
             }
+            split.into_any_element()
         } else {
             center_with_banner
         };

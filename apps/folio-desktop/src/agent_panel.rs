@@ -348,8 +348,6 @@ pub struct AgentPanelCallbacks {
     pub toggle_new_menu: AgentClickCb,
     /// Start a new thread of a given [`ThreadKind`].
     pub start_thread_kind: AgentArgCb<ThreadKind>,
-    /// Create a new thread scoped to a specific workspace path from the threads sidebar.
-    pub new_thread_in_workspace: AgentArgCb<PathBuf>,
     /// Select a persisted thread by its ID.
     pub select_persisted_thread: AgentArgCb<String>,
     /// Send the current prompt (or stop if running).
@@ -443,7 +441,7 @@ pub fn render_agent_panel<V: 'static>(
     labels: &AgentPanelLabels,
     prompt_input: &Entity<TextareaState>,
     workspace_files: &[PathBuf],
-    active_workspace: Option<&std::path::Path>,
+    _active_workspace: Option<&std::path::Path>,
     active_provider: AgentProviderKind,
     active_model: &str,
     configured_providers: &[AgentProviderKind],
@@ -452,7 +450,7 @@ pub fn render_agent_panel<V: 'static>(
     cx: &Context<V>,
 ) -> AnyElement {
     let active_thread = state.current_thread();
-    let select_persisted_rc = Rc::new(callbacks.select_persisted_thread);
+    let _select_persisted_rc = Rc::new(callbacks.select_persisted_thread);
     let start_kind_rc = Rc::new(callbacks.start_thread_kind);
     let open_settings_rc = Rc::new(callbacks.open_settings);
     let respond_perm_rc = Rc::new(callbacks.respond_permission);
@@ -478,8 +476,7 @@ pub fn render_agent_panel<V: 'static>(
     let logout_acp_rc = Rc::new(callbacks.logout_acp);
     let fork_acp_rc = Rc::new(callbacks.fork_acp_session);
     let open_url_rc = Rc::new(callbacks.open_external_url);
-    let resume_acp_rc = Rc::new(callbacks.resume_acp_session);
-    let new_in_ws_rc = Rc::new(callbacks.new_thread_in_workspace);
+    let _resume_acp_rc = Rc::new(callbacks.resume_acp_session);
     let toggle_threads_rc = Rc::new(callbacks.toggle_threads);
     let toggle_new_menu_rc = Rc::new(callbacks.toggle_new_menu);
     let preview_img_rc = Rc::new(callbacks.preview_attached_image);
@@ -580,21 +577,6 @@ pub fn render_agent_panel<V: 'static>(
             &open_settings_rc,
             &fork_acp_rc,
             &logout_acp_rc,
-            cx,
-        )
-    });
-
-    let threads_sidebar = state.threads_open.then(|| {
-        render_threads_sidebar(
-            &state.thread_store,
-            active_workspace,
-            active_thread.map(|t| t.id.as_str()),
-            &state.acp_remote_sessions,
-            &select_persisted_rc,
-            &new_in_ws_rc,
-            &resume_acp_rc,
-            &toggle_threads_rc,
-            &toggle_new_menu_rc,
             cx,
         )
     });
@@ -1525,10 +1507,11 @@ pub fn render_agent_panel<V: 'static>(
 
     let mut main_col = div()
         .relative()
-        .flex_1()
-        .min_w_0()
-        .h_full()
+        .size_full()
         .v_flex()
+        .bg(cx.theme().sidebar)
+        .border_l_1()
+        .border_color(cx.theme().border)
         .child(header);
 
     let plan_card = active_thread.filter(|t| !t.acp_plan.is_empty()).map(|t| {
@@ -1551,48 +1534,9 @@ pub fn render_agent_panel<V: 'static>(
             .child(prompt_box);
     }
 
-    if !state.threads_open {
-        let cb_open = Rc::clone(&toggle_threads_rc);
-        let cb_new = Rc::clone(&toggle_new_menu_rc);
-        main_col = main_col.child(
-            div()
-                .h(px(32.0))
-                .w_full()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .px_2()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .child(
-                    Button::new("agent-threads-bottom-toggle")
-                        .ghost()
-                        .xsmall()
-                        .icon(LucideIcon::PanelLeft)
-                        .tooltip("Open threads sidebar")
-                        .on_click(move |ev, win, app| cb_open(ev, win, app)),
-                )
-                .child(
-                    Button::new("agent-threads-bottom-new")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip("New thread")
-                        .on_click(move |ev, win, app| cb_new(ev, win, app)),
-                ),
-        );
-    }
-
-    let main_col = main_col.children(new_thread_menu).children(settings_menu);
-
-    div()
-        .size_full()
-        .h_flex()
-        .bg(cx.theme().sidebar)
-        .border_l_1()
-        .border_color(cx.theme().border)
-        .children(threads_sidebar)
-        .child(main_col)
+    main_col
+        .children(new_thread_menu)
+        .children(settings_menu)
         .into_any_element()
 }
 
@@ -1934,20 +1878,22 @@ fn render_new_thread_menu<V: 'static>(
         .into_any_element()
 }
 
-#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
-fn render_threads_sidebar<V: 'static>(
-    store: &ThreadStore,
+/// Renders the standalone multi-workspace Threads Sidebar panel placed beside the Agent Panel.
+#[expect(clippy::too_many_lines)]
+pub fn render_threads_sidebar_panel<V: 'static>(
+    state: &AgentPanelState,
     active_workspace: Option<&std::path::Path>,
-    active_thread_id: Option<&str>,
-    acp_remote_sessions: &[AcpSessionSummary],
-    on_select: &Rc<AgentArgCb<String>>,
-    on_new_in_ws: &Rc<AgentArgCb<PathBuf>>,
-    on_resume_acp: &Rc<AgentArgCb<AcpSessionSummary>>,
-    on_toggle_threads: &Rc<AgentClickCb>,
-    on_toggle_new_menu: &Rc<AgentClickCb>,
+    on_select: AgentArgCb<String>,
+    on_new_in_ws: AgentArgCb<PathBuf>,
+    on_resume_acp: AgentArgCb<AcpSessionSummary>,
+    on_new_thread: AgentClickCb,
     cx: &Context<V>,
 ) -> AnyElement {
-    let groups = store.grouped_by_workspace(active_workspace);
+    let active_thread_id = state.current_thread().map(|t| t.id.as_str());
+    let on_select = Rc::new(on_select);
+    let on_new_in_ws = Rc::new(on_new_in_ws);
+    let on_resume_acp = Rc::new(on_resume_acp);
+    let groups = state.thread_store.grouped_by_workspace(active_workspace);
     let mut list = div()
         .id("agent-threads-sidebar-list")
         .flex_1()
@@ -1962,7 +1908,7 @@ fn render_threads_sidebar<V: 'static>(
             || ws_path.to_string_lossy().into_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let cb_new = Rc::clone(on_new_in_ws);
+        let cb_new = Rc::clone(&on_new_in_ws);
         let ws_owned = ws_path;
         let mut group_el = div().w_full().v_flex().gap_0p5().child(
             div()
@@ -2018,7 +1964,7 @@ fn render_threads_sidebar<V: 'static>(
                             .into_any_element()
                     }
                 };
-                let cb = Rc::clone(on_select);
+                let cb = Rc::clone(&on_select);
                 let tid = thread.id.clone();
                 group_el = group_el.child(
                     div()
@@ -2071,7 +2017,7 @@ fn render_threads_sidebar<V: 'static>(
         list = list.child(group_el);
     }
 
-    if !acp_remote_sessions.is_empty() {
+    if !state.acp_remote_sessions.is_empty() {
         let mut remote_group = div().w_full().v_flex().gap_0p5().child(
             div()
                 .px_1p5()
@@ -2081,8 +2027,8 @@ fn render_threads_sidebar<V: 'static>(
                 .text_color(cx.theme().muted_foreground)
                 .child("Remote ACP Sessions"),
         );
-        for (idx, session) in acp_remote_sessions.iter().take(10).enumerate() {
-            let cb = Rc::clone(on_resume_acp);
+        for (idx, session) in state.acp_remote_sessions.iter().take(10).enumerate() {
+            let cb = Rc::clone(&on_resume_acp);
             let s_owned = session.clone();
             let title = session
                 .title
@@ -2123,43 +2069,39 @@ fn render_threads_sidebar<V: 'static>(
         list = list.child(remote_group);
     }
 
-    let cb_collapse = Rc::clone(on_toggle_threads);
-    let cb_new_menu = Rc::clone(on_toggle_new_menu);
-    let bottom_bar = div()
-        .h(px(36.0))
+    let sidebar_header = div()
+        .h(px(38.0))
         .w_full()
         .h_flex()
         .items_center()
         .justify_between()
-        .px_2()
-        .border_t_1()
+        .px_3()
+        .border_b_1()
         .border_color(cx.theme().border)
         .child(
-            Button::new("agent-threads-sidebar-collapse")
-                .ghost()
-                .xsmall()
-                .icon(LucideIcon::PanelLeft)
-                .tooltip("Collapse threads sidebar")
-                .on_click(move |ev, win, app| cb_collapse(ev, win, app)),
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child("Threads"),
         )
         .child(
             Button::new("agent-threads-sidebar-new")
                 .ghost()
                 .xsmall()
                 .icon(IconName::Plus)
-                .on_click(move |ev, win, app| cb_new_menu(ev, win, app)),
+                .tooltip("New thread")
+                .on_click(on_new_thread),
         );
 
     div()
-        .w(px(230.0))
-        .flex_shrink_0()
-        .h_full()
+        .size_full()
         .v_flex()
-        .border_r_1()
+        .border_l_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().sidebar)
+        .child(sidebar_header)
         .child(list)
-        .child(bottom_bar)
         .into_any_element()
 }
 
