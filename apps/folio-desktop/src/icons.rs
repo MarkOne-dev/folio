@@ -2,8 +2,12 @@
 
 use std::borrow::Cow;
 
-use gpui_kit::assets::{AllAssets, IconNamed};
-use gpui_kit::{AssetSource, Result, SharedString};
+use folio_agent::acp_registry::acp_agent_icon_file;
+use gpui_kit::assets::{AllAssets, IconName as LucideIcon, IconNamed};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::{
+    AnyElement, App, AssetSource, IntoElement as _, Result, SharedString, Styled as _, px,
+};
 
 /// Custom SVG icon identifiers bundled into `folio-desktop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +58,14 @@ impl AssetSource for FolioAssets {
         if let Some(data) = bytes {
             return Ok(Some(Cow::Borrowed(data)));
         }
+        if let Some(agent_id) = path
+            .strip_prefix("icons/acp/")
+            .and_then(|rest| rest.strip_suffix(".svg"))
+            && let Some(file_path) = acp_agent_icon_file(agent_id)
+            && let Ok(data) = std::fs::read(&file_path)
+        {
+            return Ok(Some(Cow::Owned(data)));
+        }
         AllAssets.load(path)
     }
 
@@ -70,5 +82,51 @@ impl AssetSource for FolioAssets {
             }
         }
         Ok(items)
+    }
+}
+
+/// Renders the official cached ACP Registry SVG for `agent_id`, or a fallback [`FolioIcon`].
+#[must_use]
+pub fn acp_agent_icon_element(agent_id: &str, size_px: f32, cx: &App) -> AnyElement {
+    if acp_agent_icon_file(agent_id).is_some() {
+        return gpui_kit::svg()
+            .path(format!("icons/acp/{agent_id}.svg"))
+            .size(px(size_px))
+            .text_color(cx.theme().foreground)
+            .flex_shrink_0()
+            .into_any_element();
+    }
+    let lower = agent_id.to_ascii_lowercase();
+    if lower.contains("antigravity") {
+        gpui_kit::svg()
+            .path(FolioIcon::Antigravity.asset_path())
+            .size(px(size_px))
+            .text_color(cx.theme().foreground)
+            .flex_shrink_0()
+            .into_any_element()
+    } else if lower.contains("claude") {
+        gpui_kit::svg()
+            .path(FolioIcon::Claude.asset_path())
+            .size(px(size_px))
+            .flex_shrink_0()
+            .into_any_element()
+    } else if lower.contains("gemini") {
+        gpui_kit::svg()
+            .path(FolioIcon::Gemini.asset_path())
+            .size(px(size_px))
+            .flex_shrink_0()
+            .into_any_element()
+    } else if lower.contains("codex") || lower.contains("openai") {
+        gpui_kit::svg()
+            .path(FolioIcon::OpenAi.asset_path())
+            .size(px(size_px))
+            .text_color(cx.theme().foreground)
+            .flex_shrink_0()
+            .into_any_element()
+    } else {
+        Icon::new(LucideIcon::Bot)
+            .xsmall()
+            .text_color(cx.theme().muted_foreground)
+            .into_any_element()
     }
 }

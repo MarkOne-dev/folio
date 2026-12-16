@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use folio_agent::acp::{AcpSessionHandle, AcpSessionOptions};
 use folio_agent::acp_registry::{
-    AcpRegistryAgent, fetch_acp_registry, fetch_antigravity_usage, install_acp_agent,
-    remove_acp_agent, resolve_installed_acp_command,
+    AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry, fetch_antigravity_usage,
+    install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
 };
 use folio_agent::migration::inspect_workspace_structure;
 use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
@@ -4621,6 +4621,7 @@ impl FolioShell {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let res = fetch_acp_registry().map(|manifest| {
+                cache_acp_registry_icons(&manifest.agents);
                 let installed: BTreeSet<String> = manifest
                     .agents
                     .iter()
@@ -5046,6 +5047,9 @@ impl FolioShell {
                                         .h_flex()
                                         .items_center()
                                         .gap_2()
+                                        .child(crate::icons::acp_agent_icon_element(
+                                            &agent.id, 16.0, cx,
+                                        ))
                                         .child(
                                             div()
                                                 .text_sm()

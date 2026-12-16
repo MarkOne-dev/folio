@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::icons::FolioIcon;
+use crate::icons::{FolioIcon, acp_agent_icon_element};
 use folio_agent::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpQuotaSnapshot,
     AcpRegistryAgent, AcpServerCapabilities, AcpSlashCommand, AcpTierInfo, format_reset_countdown,
@@ -1493,7 +1493,7 @@ fn render_new_thread_menu<V: 'static>(
                             .h_flex()
                             .items_center()
                             .gap_2()
-                            .child(Icon::new(LucideIcon::Bot).xsmall())
+                            .child(acp_agent_icon_element(&agent.id, 14.0, cx))
                             .child(agent.name.clone()),
                     )
                     .child(div().text_xs().text_color(cx.theme().primary).child("ACP")),
@@ -1586,10 +1586,18 @@ fn render_grouped_threads_drawer<V: 'static>(
         } else {
             for (t_idx, thread) in threads.into_iter().enumerate() {
                 let selected = active_thread_id == Some(thread.id.as_str());
-                let icon = match thread.kind {
-                    ThreadKind::FolioAgent => LucideIcon::Sparkles,
-                    ThreadKind::AcpAgent { .. } => LucideIcon::Bot,
-                    ThreadKind::Terminal | ThreadKind::ExternalAgent { .. } => LucideIcon::Terminal,
+                let icon_el: AnyElement = match &thread.kind {
+                    ThreadKind::FolioAgent => Icon::new(LucideIcon::Sparkles)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground)
+                        .into_any_element(),
+                    ThreadKind::AcpAgent { id, .. } => acp_agent_icon_element(id, 13.0, cx),
+                    ThreadKind::Terminal | ThreadKind::ExternalAgent { .. } => {
+                        Icon::new(LucideIcon::Terminal)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground)
+                            .into_any_element()
+                    }
                 };
                 let cb = Rc::clone(on_select);
                 let tid = thread.id.clone();
@@ -1621,11 +1629,7 @@ fn render_grouped_threads_drawer<V: 'static>(
                                 .gap_1p5()
                                 .min_w_0()
                                 .flex_1()
-                                .child(
-                                    Icon::new(icon)
-                                        .xsmall()
-                                        .text_color(cx.theme().muted_foreground),
-                                )
+                                .child(icon_el)
                                 .child(
                                     div()
                                         .text_xs()

@@ -41,6 +41,9 @@ pub struct AcpRegistryAgent {
     /// Optional source repository URL.
     #[serde(default)]
     pub repository: Option<String>,
+    /// Optional SVG icon URL from the ACP Registry.
+    #[serde(default)]
+    pub icon: Option<String>,
     /// Optional website URL.
     #[serde(default)]
     pub website: Option<String>,
@@ -275,6 +278,50 @@ pub fn zed_acp_root() -> PathBuf {
         .join("zed")
         .join("external_agents")
         .join("registry")
+}
+
+/// Returns a locally cached SVG icon path for an ACP registry agent if available.
+#[must_use]
+pub fn acp_agent_icon_file(agent_id: &str) -> Option<PathBuf> {
+    let file_name = format!("{agent_id}.svg");
+    let folio_icon = folio_acp_root().join("icons").join(&file_name);
+    if folio_icon.is_file() {
+        return Some(folio_icon);
+    }
+    let zed_icon = zed_acp_root().join("icons").join(&file_name);
+    if zed_icon.is_file() {
+        return Some(zed_icon);
+    }
+    None
+}
+
+/// Downloads missing SVG icons for ACP registry agents into Folio's local cache.
+pub fn cache_acp_registry_icons(agents: &[AcpRegistryAgent]) {
+    let icons_dir = folio_acp_root().join("icons");
+    if std::fs::create_dir_all(&icons_dir).is_err() {
+        return;
+    }
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent("Folio/0.1")
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+    else {
+        return;
+    };
+    for agent in agents {
+        if acp_agent_icon_file(&agent.id).is_some() {
+            continue;
+        }
+        let Some(url) = agent.icon.as_deref().filter(|u| u.starts_with("https://")) else {
+            continue;
+        };
+        if let Ok(resp) = client.get(url).send()
+            && resp.status().is_success()
+            && let Ok(bytes) = resp.bytes()
+        {
+            let _ = std::fs::write(icons_dir.join(format!("{}.svg", agent.id)), &bytes);
+        }
+    }
 }
 
 /// Returns the current platform's ACP target key (e.g. `linux-x86_64`).
