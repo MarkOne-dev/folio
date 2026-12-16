@@ -19,6 +19,7 @@ folio-analyzer = { path = "crates/folio-analyzer" }
 folio-engine-typst = { path = "crates/folio-engine-typst" }
 folio-runtime = { path = "crates/folio-runtime" }
 folio-vcs = { path = "crates/folio-vcs" }
+alacritty_terminal = "0.26"
 dirs = "7"
 gpui-kit = { version = "1.0.0", features = ["tree-sitter-languages"] }
 notify = "8"
@@ -35,7 +36,6 @@ typst-layout = "0.15.1"
 typst-pdf = "0.15.1"
 typst-render = "0.15.1"
 typst-svg = "0.15.1"
-vt100 = "0.18"
 
 [workspace.lints.rust]
 future_incompatible = { level = "warn", priority = -1 }

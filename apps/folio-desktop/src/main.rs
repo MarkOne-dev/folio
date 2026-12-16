@@ -15,7 +15,6 @@ mod pty_terminal;
 mod settings_view;
 mod shell;
 mod syntax_theme;
-mod terminal_panel;
 
 use gpui_kit::{AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
 use shell::FolioShell;

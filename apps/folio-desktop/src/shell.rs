@@ -50,8 +50,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
 };
 use gpui_kit::{
-    App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
-    Focusable as _, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId,
+    Entity, Focusable as _, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _,
     IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Subscription, Task, Window, div, img, point, px, relative,
@@ -82,13 +82,9 @@ use crate::preview::{
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
 };
 use crate::project_search::{SearchMatch, search_workspace};
-use crate::pty_terminal::{PtyTerminalSession, estimate_pty_dimensions};
+use crate::pty_terminal::PtyTerminalSession;
 use crate::settings_view::{SettingsCategory, render_action_row, render_toggle_row};
 use crate::syntax_theme::apply_folio_highlight_theme;
-use crate::terminal_panel::{
-    TerminalActions, TerminalEntry, TerminalEvent, TerminalLabels, TerminalState,
-    render_terminal_panel, spawn_shell_command,
-};
 
 /// Active view shown inside the left sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,9 +192,6 @@ pub struct FolioShell {
     new_project_init_git: bool,
     new_project_error: Option<String>,
     terminal_open: bool,
-    terminal_state: TerminalState,
-    terminal_input: Entity<InputState>,
-    _terminal_sub: Subscription,
     pdf_studio: PdfStudioState,
     agent_panel: AgentPanelState,
     pty_sessions: HashMap<String, PtyTerminalSession>,
@@ -340,7 +333,6 @@ impl FolioShell {
                     cx.notify();
                 }
             });
-        let terminal_input = cx.new(|cx| InputState::new(window, cx));
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
         let agent_prompt_input = cx.new(|cx| {
@@ -446,19 +438,6 @@ impl FolioShell {
         let new_project_parent_dir = std::env::current_dir()
             .or_else(|_| dirs::home_dir().ok_or(()))
             .unwrap_or_else(|()| PathBuf::from("."));
-        let terminal_sub = cx.subscribe_in(
-            &terminal_input,
-            window,
-            |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let cmd = input.read(cx).value().to_string();
-                    input.update(cx, |state, cx| {
-                        state.set_value("", window, cx);
-                    });
-                    this.run_terminal_command(&cmd, cx);
-                }
-            },
-        );
 
         let tokio_runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -515,9 +494,6 @@ impl FolioShell {
             new_project_init_git: true,
             new_project_error: None,
             terminal_open: false,
-            terminal_state: TerminalState::default(),
-            terminal_input,
-            _terminal_sub: terminal_sub,
             pdf_studio: PdfStudioState::new(),
             agent_panel: AgentPanelState::default(),
             pty_sessions: HashMap::new(),
@@ -1112,102 +1088,21 @@ impl FolioShell {
     fn toggle_terminal(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = !self.terminal_open;
         if self.terminal_open {
-            let placeholder = self.t(&LocalizedMessage::new(keys::TERMINAL_PLACEHOLDER));
-            self.terminal_input.update(cx, |state, cx| {
-                state.set_placeholder(placeholder, window, cx);
-            });
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.ensure_pty_session_for_thread(
+                "__bottom_terminal__",
+                "Terminal",
+                &ThreadKind::Terminal,
+                ws_root,
+                Some(window),
+                cx,
+            );
         }
         cx.notify();
-    }
-
-    fn clear_terminal(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_state.clear();
-        cx.notify();
-    }
-
-    fn stop_terminal_command(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_state.stop_running();
-        cx.notify();
-    }
-
-    fn run_terminal_command(&mut self, raw: &str, cx: &mut Context<Self>) {
-        let command = raw.trim().to_owned();
-        if command.is_empty() || self.terminal_state.running {
-            return;
-        }
-        if command == "clear" || command == "cls" {
-            self.terminal_state.clear();
-            cx.notify();
-            return;
-        }
-        self.terminal_state.history.push(command.clone());
-
-        if let Some(cd_result) = self.terminal_state.try_builtin_cd(&command) {
-            let (output, exit_code) = match cd_result {
-                Ok(_) => (String::new(), 0),
-                Err(err) => (err, 1),
-            };
-            let cwd = self.terminal_state.cwd.display().to_string();
-            self.terminal_state.push_entry(TerminalEntry {
-                cwd,
-                command,
-                output,
-                exit_code: Some(exit_code),
-            });
-            cx.notify();
-            return;
-        }
-
-        let cwd = self.terminal_state.cwd.clone();
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.terminal_state.cancel_flag = Some(Arc::clone(&cancel));
-        self.terminal_state.running = true;
-        self.terminal_state.push_entry(TerminalEntry {
-            cwd: cwd.display().to_string(),
-            command: command.clone(),
-            output: String::new(),
-            exit_code: None,
-        });
-        cx.notify();
-
-        let rx = spawn_shell_command(command, cwd, cancel);
-        cx.spawn(async move |this, cx| {
-            loop {
-                let mut done = false;
-                let mut lines = Vec::new();
-                let mut exit_code = None;
-                while let Ok(ev) = rx.try_recv() {
-                    match ev {
-                        TerminalEvent::Line(line) => lines.push(line),
-                        TerminalEvent::Finished(code) => {
-                            exit_code = Some(code);
-                            done = true;
-                        }
-                    }
-                }
-                if !lines.is_empty() || done {
-                    let updated = this.update(cx, |shell, cx| {
-                        for line in &lines {
-                            shell.terminal_state.append_line(line);
-                        }
-                        if let Some(code) = exit_code {
-                            shell.terminal_state.finish_active(code);
-                        }
-                        cx.notify();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-                if done {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(30))
-                    .await;
-            }
-        })
-        .detach();
     }
 
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -2689,7 +2584,7 @@ impl FolioShell {
         self.diagnostics.clear();
         self.preview = PreviewContent::Empty;
         self.status_error = None;
-        self.terminal_state.set_cwd(workspace.root().to_path_buf());
+        self.pty_sessions.remove("__bottom_terminal__");
         self.workspace_watcher = WorkspaceWatcher::watch(workspace.root()).ok();
         self.watcher_task = self.workspace_watcher.as_ref().map(|_| {
             cx.spawn(async move |this, cx| {
@@ -3256,6 +3151,24 @@ impl FolioShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if thread_id == "__bottom_terminal__" {
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.pty_sessions.remove(thread_id);
+            self.ensure_pty_session_for_thread(
+                thread_id,
+                "Terminal",
+                &ThreadKind::Terminal,
+                ws_root,
+                Some(window),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         let Some(thread) = self
             .agent_panel
             .threads
@@ -3275,6 +3188,73 @@ impl FolioShell {
             cx,
         );
         cx.notify();
+    }
+
+    fn render_pty_session_element(
+        &self,
+        session_id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tid_restart = session_id.to_owned();
+        let tid_ctrl_c = tid_restart.clone();
+        let tid_key = tid_restart.clone();
+        let tid_down = tid_restart.clone();
+        let tid_move = tid_restart.clone();
+        let tid_up = tid_restart.clone();
+        let tid_scroll = tid_restart.clone();
+
+        self.pty_sessions.get(session_id).map(|session| {
+            session
+                .render(
+                    window,
+                    move |this: &mut Self, win, cx| {
+                        this.restart_pty_session(&tid_restart, win, cx);
+                    },
+                    move |this: &mut Self, _, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_ctrl_c) {
+                            s.write_bytes(b"\x03");
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, event, _, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_key)
+                            && s.handle_key_down(event, cx)
+                        {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, event, win, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_down) {
+                            s.focus_handle.focus(win, cx);
+                            s.start_selection(event);
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, event, _, cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_move) {
+                            s.update_selection(event);
+                            cx.notify();
+                        }
+                    },
+                    move |this: &mut Self, _, _cx| {
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_up) {
+                            s.end_selection();
+                        }
+                    },
+                    move |this: &mut Self, event, _, cx| {
+                        let delta_y: f32 = event.delta.pixel_delta(px(18.0)).y.into();
+                        let lines = if delta_y > 0.0 { 3 } else { -3 };
+                        if let Some(s) = this.pty_sessions.get_mut(&tid_scroll) {
+                            s.scroll_by(lines);
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                )
+                .into_any_element()
+        })
     }
 
     fn start_new_agent_thread_kind(
@@ -3636,57 +3616,7 @@ impl FolioShell {
                 None,
                 cx,
             );
-            let win_h: f32 = window.viewport_size().height.into();
-            let panel_w = 360.0;
-            let (rows, cols) = estimate_pty_dimensions(panel_w, win_h);
-            if let Some(session) = self.pty_sessions.get_mut(&active.id) {
-                session.resize(rows, cols);
-            }
-            let tid_restart = active.id.clone();
-            let tid_ctrl_c = active.id.clone();
-            let tid_key = active.id.clone();
-            let tid_focus = active.id.clone();
-            let tid_scroll = active.id;
-            self.pty_sessions.get(&tid_restart).map(|session| {
-                session
-                    .render(
-                        panel_w,
-                        window,
-                        move |this: &mut Self, win, cx| {
-                            this.restart_pty_session(&tid_restart, win, cx);
-                        },
-                        move |this: &mut Self, _, cx| {
-                            if let Some(s) = this.pty_sessions.get_mut(&tid_ctrl_c) {
-                                s.write_bytes(b"\x03");
-                                cx.notify();
-                            }
-                        },
-                        move |this: &mut Self, event, _, cx| {
-                            if let Some(s) = this.pty_sessions.get_mut(&tid_key)
-                                && s.handle_key_down(event)
-                            {
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        },
-                        move |this: &mut Self, _, win, cx| {
-                            if let Some(s) = this.pty_sessions.get(&tid_focus) {
-                                s.focus_handle.focus(win, cx);
-                                cx.notify();
-                            }
-                        },
-                        move |this: &mut Self, event, _, cx| {
-                            let delta_y: f32 = event.delta.pixel_delta(px(16.5)).y.into();
-                            let lines = if delta_y > 0.0 { 3 } else { -3 };
-                            if let Some(s) = this.pty_sessions.get_mut(&tid_scroll) {
-                                s.scroll_by(lines);
-                                cx.notify();
-                            }
-                        },
-                        cx,
-                    )
-                    .into_any_element()
-            })
+            self.render_pty_session_element(&active.id, window, cx)
         } else {
             None
         };
@@ -7427,28 +7357,24 @@ impl Render for FolioShell {
             .into_any_element()
         });
 
-        let terminal_panel = self.terminal_open.then(|| {
-            let labels = TerminalLabels {
-                title: self.t(&LocalizedMessage::new(keys::TERMINAL_TITLE)),
-                empty: self.t(&LocalizedMessage::new(keys::TERMINAL_EMPTY)),
-                running: self.t(&LocalizedMessage::new(keys::TERMINAL_RUNNING)),
-                clear_tooltip: self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_CLEAR)),
-                stop_tooltip: self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_STOP)),
-            };
-            let actions = TerminalActions {
-                stop: cx.listener(Self::stop_terminal_command),
-                clear: cx.listener(Self::clear_terminal),
-                close: cx.listener(Self::toggle_terminal),
-            };
-            render_terminal_panel(
-                &self.terminal_state,
-                &self.terminal_input,
-                &labels,
-                actions,
+        let terminal_panel = if self.terminal_open {
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.ensure_pty_session_for_thread(
+                "__bottom_terminal__",
+                "Terminal",
+                &ThreadKind::Terminal,
+                ws_root,
+                None,
                 cx,
-            )
-            .into_any_element()
-        });
+            );
+            self.render_pty_session_element("__bottom_terminal__", window, cx)
+        } else {
+            None
+        };
 
         let center = if self.terminal_open || self.diagnostics_open {
             let mut split = v_resizable("shell-bottom-split").child(
