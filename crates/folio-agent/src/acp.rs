@@ -1,56 +1,98 @@
-//! JSON-RPC 2.0 Agent Client Protocol (ACP) client over `stdio`.
+//! Persistent JSON-RPC 2.0 Agent Client Protocol (ACP) client over `stdio`.
 //!
-//! Connects Folio's Agent Panel to any external ACP Server (such as `antigravity-acp`,
-//! `gemini`, `github-copilot-cli`, `claude`, `codex`) installed via the ACP Registry.
+//! Spawns an external ACP Server once per thread, performs `initialize` + `session/new`,
+//! surfaces `authMethods` / `authenticate` when login is required, and keeps the session
+//! alive across prompts.
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use crate::AgentError;
-use crate::acp_registry::AcpResolvedCommand;
+use crate::acp_registry::{AcpAuthMethod, AcpResolvedCommand};
 use crate::runtime::AgentEvent;
 
-/// Executes a single ACP prompt turn against an external ACP server subprocess.
-///
-/// Spawns `cmd` in `workspace_root`, performs `initialize` + `session/new`, sends
-/// `session/prompt`, and streams `session/update` notifications and permission prompts
-/// back to the UI via `event_tx`.
-pub fn run_acp_prompt_turn(
-    cmd: &AcpResolvedCommand,
-    workspace_root: &Path,
-    prompt: &str,
-    event_tx: &Sender<AgentEvent>,
-    permission_rx: &Receiver<bool>,
-    cancelled: &Arc<AtomicBool>,
-) {
-    if let Err(err) = run_acp_inner(
-        cmd,
-        workspace_root,
-        prompt,
-        event_tx,
-        permission_rx,
-        cancelled,
-    ) {
-        let _ = event_tx.send(AgentEvent::Error(err.to_string()));
-        let _ = event_tx.send(AgentEvent::TurnFinished);
+enum AcpSessionCommand {
+    Authenticate(String),
+    SendPrompt(String),
+    Shutdown,
+}
+
+/// Persistent handle to a live external ACP server subprocess and session.
+pub struct AcpSessionHandle {
+    cmd_tx: Sender<AcpSessionCommand>,
+    /// Shared cancellation flag for an active prompt turn.
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl AcpSessionHandle {
+    /// Spawns a persistent ACP session in `workspace_root` and starts handshake immediately.
+    #[must_use]
+    pub fn spawn(
+        cmd: AcpResolvedCommand,
+        workspace_root: &Path,
+        agent_name: impl Into<String>,
+        event_tx: Sender<AgentEvent>,
+        permission_rx: Receiver<bool>,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_clone = Arc::clone(&cancelled);
+        let ws_root = workspace_root.to_path_buf();
+        let name = agent_name.into();
+
+        std::thread::spawn(move || {
+            run_acp_actor(
+                &cmd,
+                &ws_root,
+                &name,
+                &cmd_rx,
+                &event_tx,
+                &permission_rx,
+                &cancel_clone,
+            );
+        });
+
+        Self { cmd_tx, cancelled }
+    }
+
+    /// Triggers `authenticate` with the selected `methodId` (e.g. `oauth-personal`).
+    pub fn authenticate(&self, method_id: impl Into<String>) {
+        let _ = self
+            .cmd_tx
+            .send(AcpSessionCommand::Authenticate(method_id.into()));
+    }
+
+    /// Sends a user prompt on the active ACP session.
+    pub fn send_prompt(&self, prompt: impl Into<String>) {
+        self.cancelled.store(false, Ordering::Relaxed);
+        let _ = self
+            .cmd_tx
+            .send(AcpSessionCommand::SendPrompt(prompt.into()));
+    }
+}
+
+impl Drop for AcpSessionHandle {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(AcpSessionCommand::Shutdown);
     }
 }
 
 #[expect(clippy::too_many_lines)]
-fn run_acp_inner(
+fn run_acp_actor(
     cmd: &AcpResolvedCommand,
     workspace_root: &Path,
-    prompt: &str,
+    agent_name: &str,
+    cmd_rx: &Receiver<AcpSessionCommand>,
     event_tx: &Sender<AgentEvent>,
     permission_rx: &Receiver<bool>,
     cancelled: &Arc<AtomicBool>,
-) -> Result<(), AgentError> {
+) {
     let mut process = Command::new(&cmd.program);
     process
         .args(&cmd.args)
@@ -62,21 +104,26 @@ fn run_acp_inner(
         process.env(k, v);
     }
 
-    let mut child: Child = process.spawn().map_err(|err| {
-        AgentError::Provider(format!(
-            "Failed to spawn ACP server '{}': {err}",
-            cmd.program.display()
-        ))
-    })?;
+    let mut child: Child = match process.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = event_tx.send(AgentEvent::Error(format!(
+                "Failed to spawn ACP server '{}': {err}",
+                cmd.program.display()
+            )));
+            let _ = event_tx.send(AgentEvent::TurnFinished);
+            return;
+        }
+    };
 
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| AgentError::Provider("ACP server stdin unavailable".to_owned()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| AgentError::Provider("ACP server stdout unavailable".to_owned()))?;
+    let Some(stdin) = child.stdin.take() else {
+        let _ = event_tx.send(AgentEvent::Error("ACP stdin unavailable".to_owned()));
+        return;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = event_tx.send(AgentEvent::Error("ACP stdout unavailable".to_owned()));
+        return;
+    };
 
     let writer = Arc::new(Mutex::new(stdin));
     let next_id = AtomicU64::new(1);
@@ -84,7 +131,7 @@ fn run_acp_inner(
 
     // 1. initialize
     let init_id = next_id.fetch_add(1, Ordering::Relaxed);
-    send_rpc_line(
+    if let Err(err) = send_rpc_line(
         &writer,
         &json!({
             "jsonrpc": "2.0",
@@ -102,74 +149,205 @@ fn run_acp_inner(
                 }
             }
         }),
-    )?;
-    let _init_resp = wait_for_response(
+    ) {
+        let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+        let _ = child.kill();
+        return;
+    }
+
+    let init_resp = match wait_for_response(
         &mut reader,
         &writer,
         init_id,
         event_tx,
         permission_rx,
         cancelled,
-    )?;
+    ) {
+        Ok(resp) => resp,
+        Err(err) => {
+            let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+            let _ = child.kill();
+            return;
+        }
+    };
 
-    // 2. session/new
-    let sess_id_req = next_id.fetch_add(1, Ordering::Relaxed);
-    send_rpc_line(
+    let auth_methods: Vec<AcpAuthMethod> = init_resp
+        .get("authMethods")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    // 2. Try session/new immediately
+    let mut session_id = try_create_session(
+        &mut reader,
         &writer,
+        &next_id,
+        workspace_root,
+        agent_name,
+        &auth_methods,
+        event_tx,
+        permission_rx,
+        cancelled,
+    );
+
+    // 3. Command loop
+    while let Ok(command) = cmd_rx.recv() {
+        match command {
+            AcpSessionCommand::Shutdown => break,
+            AcpSessionCommand::Authenticate(method_id) => {
+                let auth_id = next_id.fetch_add(1, Ordering::Relaxed);
+                if let Err(err) = send_rpc_line(
+                    &writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": auth_id,
+                        "method": "authenticate",
+                        "params": { "methodId": method_id }
+                    }),
+                ) {
+                    let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                    continue;
+                }
+                match wait_for_response(
+                    &mut reader,
+                    &writer,
+                    auth_id,
+                    event_tx,
+                    permission_rx,
+                    cancelled,
+                ) {
+                    Ok(_) => {
+                        session_id = try_create_session(
+                            &mut reader,
+                            &writer,
+                            &next_id,
+                            workspace_root,
+                            agent_name,
+                            &auth_methods,
+                            event_tx,
+                            permission_rx,
+                            cancelled,
+                        );
+                    }
+                    Err(err) => {
+                        let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                    }
+                }
+            }
+            AcpSessionCommand::SendPrompt(prompt) => {
+                if session_id.is_none() {
+                    session_id = try_create_session(
+                        &mut reader,
+                        &writer,
+                        &next_id,
+                        workspace_root,
+                        agent_name,
+                        &auth_methods,
+                        event_tx,
+                        permission_rx,
+                        cancelled,
+                    );
+                }
+                let Some(sid) = session_id.as_deref() else {
+                    let _ = event_tx.send(AgentEvent::TurnFinished);
+                    continue;
+                };
+                let prompt_id = next_id.fetch_add(1, Ordering::Relaxed);
+                if let Err(err) = send_rpc_line(
+                    &writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": prompt_id,
+                        "method": "session/prompt",
+                        "params": {
+                            "sessionId": sid,
+                            "prompt": [{ "type": "text", "text": prompt }]
+                        }
+                    }),
+                ) {
+                    let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                    let _ = event_tx.send(AgentEvent::TurnFinished);
+                    continue;
+                }
+                if let Err(err) = wait_for_response(
+                    &mut reader,
+                    &writer,
+                    prompt_id,
+                    event_tx,
+                    permission_rx,
+                    cancelled,
+                ) {
+                    let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                }
+                let _ = event_tx.send(AgentEvent::TurnFinished);
+            }
+        }
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[expect(clippy::too_many_arguments)]
+fn try_create_session(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    writer: &Arc<Mutex<ChildStdin>>,
+    next_id: &AtomicU64,
+    workspace_root: &Path,
+    agent_name: &str,
+    auth_methods: &[AcpAuthMethod],
+    event_tx: &Sender<AgentEvent>,
+    permission_rx: &Receiver<bool>,
+    cancelled: &Arc<AtomicBool>,
+) -> Option<String> {
+    let sess_req_id = next_id.fetch_add(1, Ordering::Relaxed);
+    if let Err(err) = send_rpc_line(
+        writer,
         &json!({
             "jsonrpc": "2.0",
-            "id": sess_id_req,
+            "id": sess_req_id,
             "method": "session/new",
             "params": {
                 "cwd": workspace_root.to_string_lossy(),
                 "mcpServers": []
             }
         }),
-    )?;
-    let sess_resp = wait_for_response(
-        &mut reader,
-        &writer,
-        sess_id_req,
+    ) {
+        let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+        return None;
+    }
+
+    match wait_for_response(
+        reader,
+        writer,
+        sess_req_id,
         event_tx,
         permission_rx,
         cancelled,
-    )?;
-    let session_id = sess_resp
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            AgentError::Provider(format!("ACP session/new missing sessionId: {sess_resp}"))
-        })?
-        .to_owned();
-
-    // 3. session/prompt
-    let prompt_id = next_id.fetch_add(1, Ordering::Relaxed);
-    send_rpc_line(
-        &writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": prompt_id,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": prompt }]
+    ) {
+        Ok(resp) => {
+            let sid = resp
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(id) = &sid {
+                let _ = event_tx.send(AgentEvent::AcpReady {
+                    session_id: id.clone(),
+                });
             }
-        }),
-    )?;
-
-    let _ = wait_for_response(
-        &mut reader,
-        &writer,
-        prompt_id,
-        event_tx,
-        permission_rx,
-        cancelled,
-    )?;
-
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = event_tx.send(AgentEvent::TurnFinished);
-    Ok(())
+            sid
+        }
+        Err(err) => {
+            if auth_methods.is_empty() {
+                let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+            } else {
+                let _ = event_tx.send(AgentEvent::AcpAuthRequired {
+                    agent_name: agent_name.to_owned(),
+                    methods: auth_methods.to_vec(),
+                });
+            }
+            None
+        }
+    }
 }
 
 fn send_rpc_line(writer: &Arc<Mutex<ChildStdin>>, payload: &Value) -> Result<(), AgentError> {
@@ -211,7 +389,6 @@ fn wait_for_response(
             continue;
         };
 
-        // Incoming response to one of our requests
         if msg.get("method").is_none()
             && let Some(id_val) = msg.get("id").and_then(Value::as_u64)
             && id_val == target_id
@@ -222,7 +399,6 @@ fn wait_for_response(
             return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
         }
 
-        // Incoming notification or server-initiated request
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             match method {
                 "session/update" => {

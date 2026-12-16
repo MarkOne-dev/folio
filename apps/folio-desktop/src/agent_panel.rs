@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use folio_agent::acp_registry::AcpRegistryAgent;
+use folio_agent::acp_registry::{AcpAuthMethod, AcpRegistryAgent};
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
 use folio_agent::threads::{
@@ -74,6 +74,10 @@ pub struct AgentThread {
     pub input_tokens: u64,
     /// Cumulative completion/output tokens used in this thread.
     pub output_tokens: u64,
+    /// Pending ACP authentication prompt `(agent_name, auth_methods)`.
+    pub acp_auth_prompt: Option<(String, Vec<AcpAuthMethod>)>,
+    /// Whether an ACP session handshake is currently in flight.
+    pub acp_connecting: bool,
 }
 
 impl AgentThread {
@@ -95,6 +99,8 @@ impl AgentThread {
             checkpoint: None,
             input_tokens: 0,
             output_tokens: 0,
+            acp_auth_prompt: None,
+            acp_connecting: false,
         }
     }
 }
@@ -252,6 +258,10 @@ pub struct AgentPanelCallbacks {
     pub open_tool_diff: AgentDiffCb,
     /// Compact long conversation history into a summary.
     pub compact_thread: AgentClickCb,
+    /// Authenticate an external ACP agent using the selected `methodId`.
+    pub authenticate_acp: AgentArgCb<String>,
+    /// Open a real PTY terminal for manual CLI login (`Log in from the terminal`).
+    pub login_acp_terminal: AgentClickCb,
 }
 
 /// Renders the right-docked Agent Panel.
@@ -280,6 +290,8 @@ pub fn render_agent_panel<V: 'static>(
     let toggle_diag_rc = Rc::new(callbacks.toggle_diagnostics_ctx);
     let toggle_sel_rc = Rc::new(callbacks.toggle_selection_ctx);
     let open_diff_rc = Rc::new(callbacks.open_tool_diff);
+    let auth_acp_rc = Rc::new(callbacks.authenticate_acp);
+    let login_term_rc = Rc::new(callbacks.login_acp_terminal);
 
     let header = div()
         .w_full()
@@ -362,7 +374,76 @@ pub fn render_agent_panel<V: 'static>(
 
     let mut feed = div().w_full().v_flex().gap_2p5().p_3();
     if let Some(thread) = active_thread {
-        if thread.entries.is_empty() {
+        if thread.acp_connecting {
+            feed = feed.child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("Connecting to {}…", thread.title)),
+            );
+        }
+        if let Some((agent_name, methods)) = &thread.acp_auth_prompt {
+            let mut buttons_row = div().w_full().h_flex().flex_wrap().gap_1p5();
+            let term_cb = Rc::clone(&login_term_rc);
+            buttons_row = buttons_row.child(
+                Button::new("acp-auth-terminal")
+                    .outline()
+                    .xsmall()
+                    .label("Log in from the terminal")
+                    .on_click(move |ev, win, app| term_cb(ev, win, app)),
+            );
+            for (idx, method) in methods.iter().enumerate() {
+                let cb = Rc::clone(&auth_acp_rc);
+                let method_id = method.id.clone();
+                let is_primary = idx == 0;
+                buttons_row = buttons_row.child(
+                    if is_primary {
+                        Button::new(ElementId::Name(format!("acp-auth-opt-{idx}").into())).primary()
+                    } else {
+                        Button::new(ElementId::Name(format!("acp-auth-opt-{idx}").into())).outline()
+                    }
+                    .xsmall()
+                    .label(method.name.clone())
+                    .on_click(move |_, win, app| cb(method_id.clone(), win, app)),
+                );
+            }
+            feed = feed.child(
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(Icon::new(LucideIcon::Info).xsmall())
+                            .child(format!("Authenticate to {agent_name}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Choose one of the following authentication options:"),
+                    )
+                    .child(buttons_row),
+            );
+        }
+        if thread.entries.is_empty() && !thread.acp_connecting && thread.acp_auth_prompt.is_none() {
             feed = feed.child(render_empty_agent_state(
                 &state.skills,
                 &toggle_skill_rc,

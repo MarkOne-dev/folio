@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
+use crate::acp_registry::AcpAuthMethod;
 use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
 use crate::skills::{AgentSkill, load_workspace_instructions};
 use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
@@ -16,6 +17,18 @@ use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
 pub enum AgentEvent {
     /// Incremental streamed text chunk from the assistant.
     AssistantDelta(String),
+    /// Persistent ACP session initialized and ready for prompts.
+    AcpReady {
+        /// Server-assigned ACP session ID.
+        session_id: String,
+    },
+    /// External ACP server requires user authentication before `session/new`.
+    AcpAuthRequired {
+        /// Display name of the ACP agent.
+        agent_name: String,
+        /// Available authentication methods advertised by `initialize`.
+        methods: Vec<AcpAuthMethod>,
+    },
     /// Token usage reported for the completed provider step.
     TokenUsage {
         /// Prompt/input tokens.

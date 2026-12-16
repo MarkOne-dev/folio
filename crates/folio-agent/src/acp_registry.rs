@@ -91,6 +91,18 @@ pub struct AcpPackageTarget {
     pub env: BTreeMap<String, String>,
 }
 
+/// Authentication method advertised by an ACP server in `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAuthMethod {
+    /// Method identifier (e.g. `oauth-personal`, `gemini-api-key`).
+    pub id: String,
+    /// Human-readable button label (e.g. `Continue with Google`).
+    pub name: String,
+    /// Optional description.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 /// Concrete command + args ready to spawn as an ACP server subprocess.
 #[derive(Debug, Clone)]
 pub struct AcpResolvedCommand {

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use folio_agent::acp::run_acp_prompt_turn;
+use folio_agent::acp::AcpSessionHandle;
 use folio_agent::acp_registry::{
     AcpRegistryAgent, fetch_acp_registry, install_acp_agent, remove_acp_agent,
     resolve_installed_acp_command,
@@ -206,6 +206,7 @@ pub struct FolioShell {
     pdf_studio: PdfStudioState,
     agent_panel: AgentPanelState,
     pty_sessions: HashMap<String, PtyTerminalSession>,
+    acp_sessions: HashMap<String, AcpSessionHandle>,
     agent_prompt_input: Entity<InputState>,
     _agent_prompt_sub: Subscription,
     agent_gemini_key_input: Entity<InputState>,
@@ -545,6 +546,7 @@ impl FolioShell {
             pdf_studio: PdfStudioState::new(),
             agent_panel: AgentPanelState::default(),
             pty_sessions: HashMap::new(),
+            acp_sessions: HashMap::new(),
             agent_prompt_input,
             _agent_prompt_sub: agent_prompt_sub,
             agent_gemini_key_input,
@@ -3339,7 +3341,17 @@ impl FolioShell {
         self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
         self.agent_panel.new_thread_menu_open = false;
         self.agent_panel.threads_open = false;
-        self.ensure_pty_session_for_thread(&thread_id, &title, kind, ws_root, Some(window), cx);
+        self.ensure_pty_session_for_thread(
+            &thread_id,
+            &title,
+            kind,
+            ws_root.clone(),
+            Some(window),
+            cx,
+        );
+        if let ThreadKind::AcpAgent { id, name } = kind {
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
+        }
         self.persist_active_agent_thread();
         cx.notify();
     }
@@ -3432,57 +3444,18 @@ impl FolioShell {
             .map(|t| t.kind.clone())
             .unwrap_or_default();
 
-        if let ThreadKind::AcpAgent { id, .. } = &thread_kind {
-            let Some(agent) = self
+        if let ThreadKind::AcpAgent { id, name } = &thread_kind {
+            let thread_id = self
                 .agent_panel
-                .acp_registry
-                .iter()
-                .find(|a| a.id == *id)
-                .cloned()
-            else {
-                self.agent_panel
-                    .current_thread_mut()
-                    .entries
-                    .push(AgentChatEntry::Error(format!(
-                        "ACP agent '{id}' not found in registry."
-                    )));
-                cx.notify();
-                return;
-            };
-            let Some(cmd) = resolve_installed_acp_command(&agent) else {
-                self.agent_panel
-                    .current_thread_mut()
-                    .entries
-                    .push(AgentChatEntry::Error(format!(
-                        "ACP agent '{}' is not installed. Install it in Settings → Agent.",
-                        agent.name
-                    )));
-                cx.notify();
-                return;
-            };
-            let ws_root = ws.root().to_path_buf();
-            let (event_tx, event_rx) = std::sync::mpsc::channel();
-            let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            self.agent_event_rx = Some(event_rx);
-            self.agent_perm_tx = Some(perm_tx);
-            self.agent_cancel = Some(Arc::clone(&cancel));
-            self.agent_panel.running = true;
-
-            std::thread::spawn(move || {
-                run_acp_prompt_turn(&cmd, &ws_root, &prompt, &event_tx, &perm_rx, &cancel);
-            });
-            self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(80))
-                        .await;
-                    let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
-                    if !keep_going {
-                        break;
-                    }
-                }
-            }));
+                .current_thread()
+                .map(|t| t.id.clone())
+                .unwrap_or_default();
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws.root().to_path_buf(), cx);
+            if let Some(session) = self.acp_sessions.get(&thread_id) {
+                self.agent_panel.running = true;
+                self.agent_cancel = Some(Arc::clone(&session.cancelled));
+                session.send_prompt(prompt);
+            }
             cx.notify();
             return;
         }
@@ -3547,6 +3520,21 @@ impl FolioShell {
         let mut finished = false;
         for ev in events {
             match ev {
+                AgentEvent::AcpReady { .. } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = None;
+                    self.agent_panel.running = false;
+                }
+                AgentEvent::AcpAuthRequired {
+                    agent_name,
+                    methods,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = Some((agent_name, methods));
+                    self.agent_panel.running = false;
+                }
                 AgentEvent::AssistantDelta(delta) => {
                     let entries = &mut self.agent_panel.current_thread_mut().entries;
                     if let Some(AgentChatEntry::Assistant(existing)) = entries.last_mut() {
@@ -3621,10 +3609,9 @@ impl FolioShell {
                 AgentEvent::Error(err) => {
                     self.agent_panel.running = false;
                     self.agent_panel.pending_permission = None;
-                    self.agent_panel
-                        .current_thread_mut()
-                        .entries
-                        .push(AgentChatEntry::Error(err));
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.entries.push(AgentChatEntry::Error(err));
                     finished = true;
                 }
             }
@@ -3649,7 +3636,85 @@ impl FolioShell {
         }
 
         cx.notify();
-        !finished
+        let acp_active = !self.acp_sessions.is_empty();
+        !finished || acp_active
+    }
+
+    fn ensure_acp_session_for_thread(
+        &mut self,
+        thread_id: &str,
+        agent_id: &str,
+        agent_name: &str,
+        ws_root: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.acp_sessions.contains_key(thread_id) {
+            return;
+        }
+        let Some(agent) = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+        else {
+            self.agent_panel
+                .current_thread_mut()
+                .entries
+                .push(AgentChatEntry::Error(format!(
+                    "ACP agent '{agent_id}' not found in registry."
+                )));
+            return;
+        };
+        let Some(cmd) = resolve_installed_acp_command(&agent) else {
+            self.agent_panel
+                .current_thread_mut()
+                .entries
+                .push(AgentChatEntry::Error(format!(
+                    "ACP agent '{}' is not installed. Install it in Settings → Agent.",
+                    agent.name
+                )));
+            return;
+        };
+
+        let cwd = if ws_root.as_os_str().is_empty() {
+            std::env::current_dir()
+                .or_else(|_| dirs::home_dir().ok_or(()))
+                .unwrap_or_else(|()| PathBuf::from("."))
+        } else {
+            ws_root
+        };
+
+        if let Some(thread) = self
+            .agent_panel
+            .threads
+            .iter_mut()
+            .find(|t| t.id == thread_id)
+        {
+            thread.acp_connecting = true;
+            thread.acp_auth_prompt = None;
+        }
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+        self.agent_event_rx = Some(event_rx);
+        self.agent_perm_tx = Some(perm_tx);
+
+        let handle = AcpSessionHandle::spawn(cmd, &cwd, agent_name, event_tx, perm_rx);
+        self.agent_cancel = Some(Arc::clone(&handle.cancelled));
+        self.acp_sessions.insert(thread_id.to_owned(), handle);
+
+        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
     }
 
     fn restore_agent_checkpoint(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -3803,7 +3868,8 @@ impl FolioShell {
         let ent_attach = entity.clone();
         let ent_remove = entity.clone();
         let ent_pick_model = entity.clone();
-        let ent_diff = entity;
+        let ent_diff = entity.clone();
+        let ent_auth_acp = entity;
 
         AgentPanelCallbacks {
             close: Box::new(cx.listener(|this, _, _, cx| {
@@ -3950,6 +4016,25 @@ impl FolioShell {
             }),
             compact_thread: Box::new(cx.listener(|this, _, _, cx| {
                 this.compact_active_agent_thread(cx);
+            })),
+            authenticate_acp: Box::new(move |method_id: String, _, app| {
+                ent_auth_acp.update(app, |this, cx| {
+                    let tid = this
+                        .agent_panel
+                        .current_thread()
+                        .map(|t| t.id.clone())
+                        .unwrap_or_default();
+                    if let Some(session) = this.acp_sessions.get(&tid) {
+                        let thread = this.agent_panel.current_thread_mut();
+                        thread.acp_connecting = true;
+                        thread.acp_auth_prompt = None;
+                        session.authenticate(method_id);
+                        cx.notify();
+                    }
+                });
+            }),
+            login_acp_terminal: Box::new(cx.listener(|this, _, win, cx| {
+                this.start_new_agent_thread_kind(&ThreadKind::Terminal, win, cx);
             })),
         }
     }
@@ -4749,10 +4834,19 @@ impl FolioShell {
                 &active.id,
                 &active.title,
                 &active.kind,
-                active.workspace_root,
+                active.workspace_root.clone(),
                 Some(window),
                 cx,
             );
+            if let ThreadKind::AcpAgent { id, name } = active.kind {
+                self.ensure_acp_session_for_thread(
+                    &active.id,
+                    &id,
+                    &name,
+                    active.workspace_root,
+                    cx,
+                );
+            }
         }
         self.agent_panel.threads_open = false;
         cx.notify();
