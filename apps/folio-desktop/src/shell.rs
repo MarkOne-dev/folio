@@ -5611,8 +5611,7 @@ impl FolioShell {
 
     fn toggle_agent_voice_recording(&mut self, cx: &mut Context<Self>) {
         if let Some((mut child, wav_path)) = self.voice_recorder_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_recorder_gracefully(&mut child);
             self.agent_panel.voice_recording = false;
             self.agent_panel.voice_started_epoch = None;
             if wav_path.is_file() && !self.agent_panel.attached_files.contains(&wav_path) {
@@ -5623,22 +5622,7 @@ impl FolioShell {
         }
 
         let wav_path = std::env::temp_dir().join(format!("folio-voice-{}.wav", now_epoch_secs()));
-        let spawn_res = std::process::Command::new("pw-record")
-            .args(["--format=s16", "--rate=16000", "--channels=1"])
-            .arg(&wav_path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .or_else(|_| {
-                std::process::Command::new("arecord")
-                    .args(["-f", "S16_LE", "-r", "16000", "-c", "1"])
-                    .arg(&wav_path)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-            });
+        let spawn_res = spawn_platform_audio_recorder(&wav_path);
 
         match spawn_res {
             Ok(child) => {
@@ -9758,15 +9742,100 @@ fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
     Vec::new()
 }
 
+fn stop_recorder_gracefully(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id().to_string();
+        let _ = std::process::Command::new("kill")
+            .args(["-INT", &pid])
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if let Ok(None) = child.try_wait() {
+            let _ = child.kill();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+fn spawn_platform_audio_recorder(wav_path: &Path) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("parecord")
+            .args(["--file-format=wav", "--rate=16000", "--channels=1"])
+            .arg(wav_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                std::process::Command::new("pw-record")
+                    .args(["--format=s16", "--rate=16000", "--channels=1"])
+                    .arg(wav_path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            })
+            .or_else(|_| {
+                std::process::Command::new("arecord")
+                    .args(["-f", "S16_LE", "-r", "16000", "-c", "1"])
+                    .arg(wav_path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::process::Command::new("ffmpeg")
+            .args(["-y", "-f"])
+            .arg(if cfg!(target_os = "macos") {
+                "avfoundation"
+            } else {
+                "dshow"
+            })
+            .args([
+                "-i",
+                if cfg!(target_os = "macos") {
+                    ":0"
+                } else {
+                    "audio=default"
+                },
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+            ])
+            .arg(wav_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    }
+}
+
 fn spawn_platform_audio_player(path: &Path) -> Option<std::process::Child> {
     #[cfg(target_os = "linux")]
     {
-        std::process::Command::new("pw-play")
+        std::process::Command::new("paplay")
             .arg(path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
+            .or_else(|_| {
+                std::process::Command::new("pw-play")
+                    .arg(path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            })
             .or_else(|_| {
                 std::process::Command::new("aplay")
                     .arg(path)

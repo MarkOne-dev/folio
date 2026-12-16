@@ -456,6 +456,7 @@ pub fn render_agent_panel<V: 'static>(
     let resume_acp_rc = Rc::new(callbacks.resume_acp_session);
     let preview_img_rc = Rc::new(callbacks.preview_attached_image);
     let voice_play_rc = Rc::new(callbacks.toggle_voice_playback);
+    let toggle_voice_rc = Rc::new(callbacks.toggle_voice_recording);
 
     let header_title: SharedString = active_thread
         .map(|t| t.title.clone())
@@ -1276,6 +1277,78 @@ pub fn render_agent_panel<V: 'static>(
             .into_any_element()
     };
 
+    let recording_bar = state.voice_recording.then(|| {
+        let elapsed = state
+            .voice_started_epoch
+            .map_or(0, |s| now_epoch_secs().saturating_sub(s));
+        let mins = elapsed / 60;
+        let secs = elapsed % 60;
+        let tick = state.voice_anim_tick;
+        let r0 = f32::from((tick % 3) as u8);
+        let r1 = f32::from(((tick + 1) % 3) as u8);
+        let r2 = f32::from(((tick + 2) % 3) as u8);
+        let r_even = f32::from((tick % 2) as u8);
+        let rec_bars = [
+            6.0 + r0 * 3.0,
+            11.0 - r_even * 3.5,
+            13.0 - r1 * 3.0,
+            7.0 + r2 * 2.5,
+        ];
+        let mut eq = div().h_flex().items_center().gap_0p5().h(px(14.0));
+        for h_px in rec_bars {
+            eq = eq.child(
+                div()
+                    .w(px(2.0))
+                    .h(px(h_px))
+                    .rounded_full()
+                    .bg(cx.theme().danger),
+            );
+        }
+        div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().danger)
+            .child(
+                div().h_flex().items_center().gap_2().child(eq).child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().foreground)
+                        .child(format!("Recording · {mins}:{secs:02}")),
+                ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child({
+                        let cb = Rc::clone(&toggle_voice_rc);
+                        Button::new("agent-voice-stop-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(LucideIcon::Square)
+                            .label("Stop")
+                            .on_click(move |ev, win, app| cb(ev, win, app))
+                    })
+                    .child(
+                        Button::new("agent-voice-discard-btn")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("Discard recording")
+                            .on_click(callbacks.discard_voice_recording),
+                    ),
+            )
+    });
+
     let prompt_box = div()
         .w_full()
         .px_3()
@@ -1298,6 +1371,7 @@ pub fn render_agent_panel<V: 'static>(
                 .border_color(cx.theme().border)
                 .bg(cx.theme().background)
                 .children(has_chips.then_some(chips_row))
+                .children(recording_bar)
                 .child(
                     div()
                         .w_full()
@@ -1312,81 +1386,36 @@ pub fn render_agent_panel<V: 'static>(
                         .items_center()
                         .justify_between()
                         .gap_1p5()
-                        .child(footer_left)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(footer_left),
+                        )
                         .child(
                             div()
                                 .h_flex()
                                 .items_center()
                                 .gap_1()
+                                .flex_shrink_0()
                                 .child(if state.voice_recording {
-                                    let elapsed = state
-                                        .voice_started_epoch
-                                        .map_or(0, |s| now_epoch_secs().saturating_sub(s));
-                                    let mins = elapsed / 60;
-                                    let secs = elapsed % 60;
-                                    let tick = state.voice_anim_tick;
-                                    let r0 = f32::from((tick % 3) as u8);
-                                    let r1 = f32::from(((tick + 1) % 3) as u8);
-                                    let r2 = f32::from(((tick + 2) % 3) as u8);
-                                    let r_even = f32::from((tick % 2) as u8);
-                                    let rec_bars = [
-                                        6.0 + r0 * 3.0,
-                                        11.0 - r_even * 3.5,
-                                        13.0 - r1 * 3.0,
-                                        7.0 + r2 * 2.5,
-                                    ];
-                                    let mut eq =
-                                        div().h_flex().items_center().gap_0p5().h(px(14.0));
-                                    for h_px in rec_bars {
-                                        eq = eq.child(
-                                            div()
-                                                .w(px(2.0))
-                                                .h(px(h_px))
-                                                .rounded_full()
-                                                .bg(cx.theme().danger),
-                                        );
-                                    }
-                                    div()
-                                        .h_flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(cx.theme().radius)
-                                        .bg(cx.theme().secondary)
-                                        .border_1()
-                                        .border_color(cx.theme().danger)
-                                        .child(eq)
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().foreground)
-                                                .child(format!("{mins}:{secs:02}")),
-                                        )
-                                        .child(
-                                            Button::new("agent-voice-stop-btn")
-                                                .outline()
-                                                .xsmall()
-                                                .icon(LucideIcon::Square)
-                                                .tooltip("Stop & attach")
-                                                .on_click(callbacks.toggle_voice_recording),
-                                        )
-                                        .child(
-                                            Button::new("agent-voice-discard-btn")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(IconName::Close)
-                                                .tooltip("Discard recording")
-                                                .on_click(callbacks.discard_voice_recording),
-                                        )
+                                    let cb = Rc::clone(&toggle_voice_rc);
+                                    Button::new("agent-voice-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(LucideIcon::MicOff)
+                                        .tooltip("Stop recording")
+                                        .on_click(move |ev, win, app| cb(ev, win, app))
                                         .into_any_element()
                                 } else {
+                                    let cb = Rc::clone(&toggle_voice_rc);
                                     Button::new("agent-voice-btn")
                                         .ghost()
                                         .xsmall()
                                         .icon(LucideIcon::Mic)
                                         .tooltip("Record voice audio")
-                                        .on_click(callbacks.toggle_voice_recording)
+                                        .on_click(move |ev, win, app| cb(ev, win, app))
                                         .into_any_element()
                                 })
                                 .child(if state.running {
