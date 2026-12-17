@@ -9,6 +9,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::gpui::{
@@ -44,17 +45,44 @@ impl FolioShell {
         let mut list = div().w_full().v_flex().gap_2();
 
         if filtered.is_empty() {
-            list = list.child(
-                div()
-                    .w_full()
-                    .p_6()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("No matching ACP agents found. Click Refresh to sync the official registry."),
-            );
+            if self.acp_refreshing {
+                for _ in 0..4 {
+                    list = list.child(
+                        div()
+                            .w_full()
+                            .p_3()
+                            .rounded(cx.theme().radius_lg)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().secondary)
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .v_flex()
+                                    .gap_2()
+                                    .child(Skeleton::new().w(px(160.0)).h(px(14.0)).rounded(cx.theme().radius))
+                                    .child(Skeleton::new().secondary().w_3_4().h(px(11.0)).rounded(cx.theme().radius)),
+                            )
+                            .child(Skeleton::new().w(px(64.0)).h(px(24.0)).rounded(cx.theme().radius)),
+                    );
+                }
+            } else {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .p_6()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No matching ACP agents found. Click Refresh to sync the official registry."),
+                );
+            }
         } else {
             for (idx, agent) in filtered.into_iter().enumerate() {
                 list = list.child(self.render_acp_agent_card(idx, agent, cx));

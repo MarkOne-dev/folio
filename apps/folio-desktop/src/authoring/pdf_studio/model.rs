@@ -109,20 +109,24 @@ pub struct PdfStudioState {
     pub style_caps: StyleCapabilities,
     /// Workspace-relative path to the managed `main.typ` entry file, if active.
     pub entry_typ: Option<PathBuf>,
-    /// Preview zoom percentage (`75`, `100`, `125`, `150`).
+    /// Preview zoom percentage (`50` to `200`).
     pub zoom_pct: u16,
     /// Background compilation in progress.
     pub compiling: bool,
+    /// Background PDF export in progress.
+    pub exporting: bool,
+    /// Last successfully exported PDF path (used for quick open / reveal actions).
+    pub last_exported_path: Option<PathBuf>,
     /// Compiled paged document kept for on-demand page rasterization.
     pub document: Option<Arc<CompiledPdfDocument>>,
     /// Total compiled page count.
     pub page_count: usize,
-    /// Bounded LRU cache of rasterized PNG page images keyed by `0`-based page index.
-    pub page_cache: HashMap<usize, Arc<Image>>,
+    /// Bounded LRU cache of rasterized page images keyed by `(0-based page index, zoom_pct)`.
+    pub page_cache: HashMap<(usize, u16), Arc<Image>>,
     /// LRU access order for `page_cache` eviction.
-    pub page_lru: VecDeque<usize>,
-    /// Page indices currently being rasterized on background threads.
-    pub in_flight_pages: HashSet<usize>,
+    pub page_lru: VecDeque<(usize, u16)>,
+    /// `(page index, zoom_pct)` pairs currently being rasterized on background threads.
+    pub in_flight_pages: HashSet<(usize, u16)>,
     /// Monotonic generation counter to drop stale compile/raster results.
     pub generation: u64,
     /// Debounce task for coalescing rapid option/order changes.
@@ -145,12 +149,13 @@ impl PdfStudioState {
         }
     }
 
-    /// Inserts a rasterized page into the bounded LRU cache (max 20 pages).
-    pub fn cache_page(&mut self, index: usize, image: Arc<Image>) {
-        const MAX_CACHED_PAGES: usize = 20;
-        self.page_lru.retain(|&i| i != index);
-        self.page_lru.push_back(index);
-        self.page_cache.insert(index, image);
+    /// Inserts a rasterized page into the bounded LRU cache (max 24 pages).
+    pub fn cache_page(&mut self, index: usize, zoom_pct: u16, image: Arc<Image>) {
+        const MAX_CACHED_PAGES: usize = 24;
+        let key = (index, zoom_pct);
+        self.page_lru.retain(|&k| k != key);
+        self.page_lru.push_back(key);
+        self.page_cache.insert(key, image);
         while self.page_lru.len() > MAX_CACHED_PAGES {
             if let Some(oldest) = self.page_lru.pop_front() {
                 self.page_cache.remove(&oldest);
@@ -158,7 +163,7 @@ impl PdfStudioState {
         }
     }
 
-    /// Clears all cached page bitmaps (used on recompile or zoom change).
+    /// Clears all cached page bitmaps (used on recompile).
     pub fn clear_page_cache(&mut self) {
         self.page_cache.clear();
         self.page_lru.clear();
@@ -259,6 +264,8 @@ pub struct PdfLayoutCallbacks {
     pub select_heading_style: PdfActionCb<HeadingStyle>,
     /// Select a callout box visual preset.
     pub select_callout_style: PdfActionCb<CalloutStyle>,
+    /// Apply a 1-click document layout preset (`academic`, `book`, `report`, `minimal`).
+    pub apply_preset: PdfActionCb<&'static str>,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.

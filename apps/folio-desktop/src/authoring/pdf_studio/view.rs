@@ -11,12 +11,13 @@ use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
     ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
-    img, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Window, div, img, px, uniform_list,
 };
 
 use super::layout_section::{
@@ -233,6 +234,47 @@ pub fn render_pdf_studio<V: 'static>(
             let on_open_color = Rc::new(layout_callbacks.open_color_picker);
             let on_heading = Rc::new(layout_callbacks.select_heading_style);
             let on_callout = Rc::new(layout_callbacks.select_callout_style);
+            let on_preset = Rc::new(layout_callbacks.apply_preset);
+
+            let presets_bar = div()
+                .w_full()
+                .v_flex()
+                .gap_1p5()
+                .pb_2()
+                .mb_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Quick Presets"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(
+                            [
+                                ("academic", "Academic"),
+                                ("book", "Book"),
+                                ("report", "Report"),
+                                ("minimal", "Minimal"),
+                            ]
+                            .into_iter()
+                            .map(|(id, label)| {
+                                let cb = Rc::clone(&on_preset);
+                                Button::new(ElementId::Name(format!("pdf-preset-{id}").into()))
+                                    .outline()
+                                    .xsmall()
+                                    .label(label)
+                                    .on_click(move |_, win, app| cb(id, win, app))
+                            }),
+                        ),
+                );
 
             let page_section = render_layout_section(
                 "pdf-sec-page",
@@ -357,7 +399,7 @@ pub fn render_pdf_studio<V: 'static>(
                 );
             }
 
-            let mut layout_col = div().v_flex().gap_2p5();
+            let mut layout_col = div().v_flex().gap_2p5().child(presets_bar);
             if state.style_caps.has_page {
                 layout_col = layout_col.child(page_section);
             }
@@ -541,18 +583,66 @@ pub fn render_pdf_studio<V: 'static>(
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .children(state.status_note.as_ref().map(|note| {
+                    let exported_path = state.last_exported_path.clone();
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().success)
-                        .child(SharedString::from(note.clone()))
+                        .w_full()
+                        .v_flex()
+                        .gap_1p5()
+                        .p_2()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().success.opacity(0.08))
+                        .border_1()
+                        .border_color(cx.theme().success.opacity(0.35))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().success)
+                                .child(SharedString::from(note.clone())),
+                        )
+                        .children(exported_path.map(|path| {
+                            let open_url = format!("file://{}", path.display());
+                            let folder_url = path.parent().map_or_else(
+                                || open_url.clone(),
+                                |p| format!("file://{}", p.display()),
+                            );
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("pdf-open-exported")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(LucideIcon::ExternalLink)
+                                        .label("Open PDF")
+                                        .on_click(move |_, _, app| {
+                                            app.open_url(&open_url);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("pdf-reveal-exported")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(LucideIcon::FolderOpen)
+                                        .label("Folder")
+                                        .on_click(move |_, _, app| {
+                                            app.open_url(&folder_url);
+                                        }),
+                                )
+                        }))
                 }))
                 .child(
                     Button::new("pdf-studio-export")
                         .primary()
                         .w_full()
                         .icon(LucideIcon::Download)
-                        .disabled(!any_included || state.compiling)
-                        .label(labels.export_label.clone())
+                        .loading(state.exporting)
+                        .disabled(!any_included || state.compiling || state.exporting)
+                        .label(if state.exporting {
+                            SharedString::from("Exporting…")
+                        } else {
+                            labels.export_label.clone()
+                        })
                         .on_click(on_export),
                 ),
         );
@@ -592,10 +682,21 @@ pub fn render_pdf_studio<V: 'static>(
                 .size_full()
                 .v_flex()
                 .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(labels.compiling_label.clone())
+                .gap_5()
+                .py_6()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(cx.theme().primary)
+                        .child(Spinner::new().xsmall().color(cx.theme().primary))
+                        .child(labels.compiling_label.clone()),
+                )
+                .child(render_pdf_sheet_skeleton(sheet_width, sheet_height, cx))
+                .child(render_pdf_sheet_skeleton(sheet_width, sheet_height, cx))
                 .into_any_element()
         } else if !has_typst_files {
             div()
@@ -639,7 +740,8 @@ pub fn render_pdf_studio<V: 'static>(
                 .into_any_element()
         }
     } else {
-        let cached_pages = state.page_cache.clone();
+        let page_cache = state.page_cache.clone();
+        let zoom_pct = state.zoom_pct;
         let request_pages = Arc::new(on_request_visible_pages);
         uniform_list(
             "pdf-studio-sheets",
@@ -649,20 +751,18 @@ pub fn render_pdf_studio<V: 'static>(
                 range
                     .map(|idx| {
                         let page_num = idx + 1;
-                        let sheet_inner = if let Some(image) = cached_pages.get(&idx) {
+                        let cached_img = page_cache.get(&(idx, zoom_pct)).or_else(|| {
+                            page_cache
+                                .iter()
+                                .find(|((p, _), _)| *p == idx)
+                                .map(|(_, img)| img)
+                        });
+                        let sheet_inner = if let Some(image) = cached_img {
                             img(ImageSource::Image(Arc::clone(image)))
                                 .size_full()
                                 .into_any_element()
                         } else {
-                            div()
-                                .size_full()
-                                .v_flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("{page_num} / {total_pages}"))
-                                .into_any_element()
+                            render_pdf_sheet_skeleton_inner(cx)
                         };
 
                         div()
@@ -733,8 +833,16 @@ pub fn render_pdf_studio<V: 'static>(
                         )
                         .children(state.compiling.then(|| {
                             div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().primary.opacity(0.1))
                                 .text_xs()
                                 .text_color(cx.theme().primary)
+                                .child(Spinner::new().xsmall().color(cx.theme().primary))
                                 .child(labels.compiling_label.clone())
                         })),
                 )
@@ -747,7 +855,7 @@ pub fn render_pdf_studio<V: 'static>(
                             Button::new("pdf-zoom-out")
                                 .ghost()
                                 .xsmall()
-                                .disabled(state.zoom_pct <= 75)
+                                .disabled(state.zoom_pct <= 50)
                                 .icon(LucideIcon::ZoomOut)
                                 .on_click(on_zoom_out),
                         )
@@ -762,7 +870,7 @@ pub fn render_pdf_studio<V: 'static>(
                             Button::new("pdf-zoom-in")
                                 .ghost()
                                 .xsmall()
-                                .disabled(state.zoom_pct >= 150)
+                                .disabled(state.zoom_pct >= 200)
                                 .icon(LucideIcon::ZoomIn)
                                 .on_click(on_zoom_in),
                         ),
@@ -799,5 +907,61 @@ pub fn render_pdf_studio<V: 'static>(
         .child(left_panel)
         .child(right_panel)
         .children(color_popover)
+}
+
+fn render_pdf_sheet_skeleton_inner(cx: &App) -> AnyElement {
+    div()
+        .size_full()
+        .p_8()
+        .v_flex()
+        .gap_4()
+        .child(Skeleton::new().w(px(220.0)).h(px(22.0)).rounded(cx.theme().radius))
+        .child(
+            Skeleton::new()
+                .secondary()
+                .w(px(140.0))
+                .h(px(12.0))
+                .rounded(cx.theme().radius),
+        )
+        .child(
+            div()
+                .v_flex()
+                .gap_2()
+                .pt_2()
+                .child(Skeleton::new().w_full().h(px(12.0)).rounded(cx.theme().radius))
+                .child(Skeleton::new().w_full().h(px(12.0)).rounded(cx.theme().radius))
+                .child(Skeleton::new().w_4_5().h(px(12.0)).rounded(cx.theme().radius)),
+        )
+        .child(
+            Skeleton::new()
+                .secondary()
+                .w_full()
+                .h(px(90.0))
+                .rounded(cx.theme().radius_lg),
+        )
+        .child(
+            div()
+                .v_flex()
+                .gap_2()
+                .child(Skeleton::new().w_full().h(px(12.0)).rounded(cx.theme().radius))
+                .child(Skeleton::new().w_full().h(px(12.0)).rounded(cx.theme().radius))
+                .child(Skeleton::new().w_3_4().h(px(12.0)).rounded(cx.theme().radius)),
+        )
+        .into_any_element()
+}
+
+fn render_pdf_sheet_skeleton(width: f32, height: f32, cx: &App) -> AnyElement {
+    div()
+        .w(px(width))
+        .h(px(height))
+        .flex_shrink_0()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .shadow_lg()
+        .overflow_hidden()
+        .child(render_pdf_sheet_skeleton_inner(cx))
+        .into_any_element()
 }
 

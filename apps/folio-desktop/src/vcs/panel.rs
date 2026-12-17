@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::{
     App, ClickEvent, ClipboardItem, ElementId, Entity, FontWeight, Hsla, Image, ImageSource,
@@ -298,12 +299,20 @@ where
     let diff_body = match diff_status {
         CommitDiffStatus::Loading => div()
             .size_full()
+            .p_4()
             .v_flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(labels.loading_diff.clone())
+            .gap_2p5()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels.loading_diff.clone()),
+            )
+            .child(Skeleton::new().w_1_2().h(px(16.0)).rounded(cx.theme().radius))
+            .child(Skeleton::new().secondary().w_full().h(px(12.0)).rounded(cx.theme().radius))
+            .child(Skeleton::new().w_4_5().h(px(12.0)).rounded(cx.theme().radius))
+            .child(Skeleton::new().secondary().w_full().h(px(12.0)).rounded(cx.theme().radius))
+            .child(Skeleton::new().w_3_4().h(px(12.0)).rounded(cx.theme().radius))
             .into_any_element(),
         CommitDiffStatus::LargeSkipped { .. } => div()
             .size_full()

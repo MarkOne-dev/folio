@@ -514,7 +514,7 @@ impl FolioShell {
 
         self.pdf_studio.debounce_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(120))
+                .timer(std::time::Duration::from_millis(200))
                 .await;
 
             let result = cx
@@ -593,17 +593,19 @@ impl FolioShell {
             return;
         }
         let generation = self.pdf_studio.generation;
-        let pixel_per_pt = 1.5 * (f32::from(self.pdf_studio.zoom_pct) / 100.0);
+        let zoom_pct = self.pdf_studio.zoom_pct;
+        let pixel_per_pt = 1.5 * (f32::from(zoom_pct) / 100.0);
         let start = range.start.saturating_sub(1);
         let end = (range.end + 1).min(total);
 
         for idx in start..end {
-            if self.pdf_studio.page_cache.contains_key(&idx)
-                || self.pdf_studio.in_flight_pages.contains(&idx)
+            let key = (idx, zoom_pct);
+            if self.pdf_studio.page_cache.contains_key(&key)
+                || self.pdf_studio.in_flight_pages.contains(&key)
             {
                 continue;
             }
-            self.pdf_studio.in_flight_pages.insert(idx);
+            self.pdf_studio.in_flight_pages.insert(key);
             let doc_ref = Arc::clone(&doc);
             cx.spawn(async move |this, cx| {
                 let png_opt = cx
@@ -614,10 +616,10 @@ impl FolioShell {
                     if shell.pdf_studio.generation != generation {
                         return;
                     }
-                    shell.pdf_studio.in_flight_pages.remove(&idx);
+                    shell.pdf_studio.in_flight_pages.remove(&key);
                     if let Some(png) = png_opt {
                         let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
-                        shell.pdf_studio.cache_page(idx, image);
+                        shell.pdf_studio.cache_page(idx, zoom_pct, image);
                         cx.notify();
                     }
                 });
@@ -626,7 +628,57 @@ impl FolioShell {
         }
     }
 
+    pub(crate) fn apply_pdf_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
+        match preset {
+            "academic" => {
+                self.pdf_studio.config.paper = PaperSize::A4;
+                self.pdf_studio.config.margin = MarginPreset::Normal;
+                self.pdf_studio.config.font_size_tenths = 110;
+                self.pdf_studio.config.leading_hundredths = 140;
+                self.pdf_studio.config.justify = true;
+                self.pdf_studio.config.show_header = true;
+                self.pdf_studio.config.show_page_numbers = true;
+                self.pdf_studio.config.heading_style = HeadingStyle::Numbered;
+            }
+            "book" => {
+                self.pdf_studio.config.paper = PaperSize::A4;
+                self.pdf_studio.config.margin = MarginPreset::Wide;
+                self.pdf_studio.config.font_size_tenths = 105;
+                self.pdf_studio.config.leading_hundredths = 145;
+                self.pdf_studio.config.justify = true;
+                self.pdf_studio.config.show_header = true;
+                self.pdf_studio.config.show_page_numbers = true;
+                self.pdf_studio.config.heading_style = HeadingStyle::Editorial;
+            }
+            "report" => {
+                self.pdf_studio.config.paper = PaperSize::Letter;
+                self.pdf_studio.config.margin = MarginPreset::Normal;
+                self.pdf_studio.config.font_size_tenths = 105;
+                self.pdf_studio.config.leading_hundredths = 135;
+                self.pdf_studio.config.justify = false;
+                self.pdf_studio.config.show_header = true;
+                self.pdf_studio.config.show_page_numbers = true;
+                self.pdf_studio.config.heading_style = HeadingStyle::Underlined;
+            }
+            _ => {
+                self.pdf_studio.config.paper = PaperSize::A4;
+                self.pdf_studio.config.margin = MarginPreset::Narrow;
+                self.pdf_studio.config.font_size_tenths = 100;
+                self.pdf_studio.config.leading_hundredths = 130;
+                self.pdf_studio.config.justify = false;
+                self.pdf_studio.config.show_header = false;
+                self.pdf_studio.config.show_page_numbers = false;
+                self.pdf_studio.config.heading_style = HeadingStyle::Clean;
+            }
+        }
+        self.recompile_pdf_studio(cx);
+        cx.notify();
+    }
+
     pub(crate) fn export_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_studio.exporting {
+            return;
+        }
         let Some(ws) = &self.workspace else {
             return;
         };
@@ -652,6 +704,11 @@ impl FolioShell {
             let Ok(Ok(Some(dest))) = receiver.await else {
                 return;
             };
+            let _ = this.update(cx, |shell, cx| {
+                shell.pdf_studio.exporting = true;
+                shell.pdf_studio.error = None;
+                cx.notify();
+            });
             let dest_for_msg = dest.clone();
             let result = cx
                 .background_executor()
@@ -665,9 +722,11 @@ impl FolioShell {
                 .await;
 
             let _ = this.update(cx, |shell, cx| {
+                shell.pdf_studio.exporting = false;
                 match result {
                     Ok(()) => {
                         shell.pdf_studio.error = None;
+                        shell.pdf_studio.last_exported_path = Some(dest_for_msg.clone());
                         let msg = shell.t(&LocalizedMessage::new(keys::PDF_EXPORT_SUCCESS)
                             .with_arg("path", dest_for_msg.to_string_lossy().into_owned()));
                         shell.pdf_studio.status_note = Some(msg.to_string());

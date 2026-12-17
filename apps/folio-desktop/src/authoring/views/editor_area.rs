@@ -192,6 +192,14 @@ impl FolioShell {
                         this.recompile_pdf_studio(cx);
                     });
                 }),
+                apply_preset: Box::new({
+                    let ent_preset = cx.entity();
+                    move |preset: &'static str, _, app| {
+                        ent_preset.update(app, |this, cx| {
+                            this.apply_pdf_preset(preset, cx);
+                        });
+                    }
+                }),
             };
             return render_pdf_studio(
                 &self.pdf_studio,
@@ -242,13 +250,11 @@ impl FolioShell {
                     this.recompile_pdf_studio(cx);
                 }),
                 cx.listener(|this, _, _, cx| {
-                    this.pdf_studio.zoom_pct = this.pdf_studio.zoom_pct.saturating_sub(25).max(75);
-                    this.pdf_studio.clear_page_cache();
+                    this.pdf_studio.zoom_pct = this.pdf_studio.zoom_pct.saturating_sub(25).max(50);
                     cx.notify();
                 }),
                 cx.listener(|this, _, _, cx| {
-                    this.pdf_studio.zoom_pct = (this.pdf_studio.zoom_pct + 25).min(150);
-                    this.pdf_studio.clear_page_cache();
+                    this.pdf_studio.zoom_pct = (this.pdf_studio.zoom_pct + 25).min(200);
                     cx.notify();
                 }),
                 cx.listener(|this, checked: &bool, _, cx| {
