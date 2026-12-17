@@ -1,0 +1,299 @@
+//! PDF Studio view with virtualized on-demand page rasterization and top-level layout tabs.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use folio_authoring::typst::{
+    CalloutStyle, CompiledPdfDocument, HeadingStyle,
+    PdfBundleConfig, StyleCapabilities,
+};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::{StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::{
+    App, ClickEvent, Context, Image, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, UniformListScrollHandle, Window, div,
+};
+
+/// Active sidebar tab inside PDF Studio.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PdfStudioTab {
+    /// Ordered list of workspace files to include.
+    #[default]
+    Files,
+    /// Paper size, orientation, margins, font family, and font size.
+    Layout,
+}
+
+/// Reserved path sentinel representing the draggable Table of Contents entry.
+pub const PDF_TOC_SENTINEL: &str = "__folio_toc__";
+
+/// A single workspace file entry (or virtual Table of Contents) in the PDF Studio build order.
+#[derive(Debug, Clone)]
+pub struct PdfBundleEntry {
+    /// Workspace-relative file path (or [`PDF_TOC_SENTINEL`] when `is_toc` is true).
+    pub relative_path: PathBuf,
+    /// Whether this item is included in the compiled PDF.
+    pub included: bool,
+    /// `true` for Markdown/hybrid documents, `false` for native Typst.
+    pub is_markdown: bool,
+    /// `true` when this row represents the auto-generated Table of Contents (`#outline()`).
+    pub is_toc: bool,
+}
+
+/// Collapsible section identifier inside the PDF Studio `Layout` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfLayoutSection {
+    /// Paper size, orientation, margins, page breaks, page numbers, TOC, header.
+    Page,
+    /// Font family, font size, leading, justification.
+    Typography,
+    /// Accent and body text colors.
+    Colors,
+    /// Heading and callout box visual presets.
+    Design,
+}
+
+/// Which color property is currently open in the floating color picker popover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfColorTarget {
+    /// Primary accent color (`accent_color`).
+    Accent,
+    /// Body text color (`text_color`).
+    Text,
+}
+
+/// Expanded/collapsed state for each section in `Page layout`.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfLayoutSections {
+    /// Whether the Page section is expanded.
+    pub page: bool,
+    /// Whether the Typography section is expanded.
+    pub typography: bool,
+    /// Whether the Colors section is expanded.
+    pub colors: bool,
+    /// Whether the Design & Blocks section is expanded.
+    pub design: bool,
+}
+
+impl Default for PdfLayoutSections {
+    fn default() -> Self {
+        Self {
+            page: true,
+            typography: true,
+            colors: true,
+            design: true,
+        }
+    }
+}
+
+/// Retained state for PDF Studio inside `FolioShell`.
+#[derive(Debug, Default)]
+pub struct PdfStudioState {
+    /// Whether PDF Studio is currently visible.
+    pub open: bool,
+    /// Active left-sidebar tab (`Files` or `Layout`).
+    pub active_tab: PdfStudioTab,
+    /// Collapsible section states in `Layout`.
+    pub sections: PdfLayoutSections,
+    /// Active floating color picker target (`None` when closed).
+    pub color_picker_target: Option<PdfColorTarget>,
+    /// Ordered workspace documents.
+    pub entries: Vec<PdfBundleEntry>,
+    /// Layout and paper options.
+    pub config: PdfBundleConfig,
+    /// Workspace-relative path to the active `style.typ` template, if discovered.
+    pub style_template: Option<PathBuf>,
+    /// Detected capabilities inside `style_template` (controls which UI sections appear).
+    pub style_caps: StyleCapabilities,
+    /// Workspace-relative path to the managed `main.typ` entry file, if active.
+    pub entry_typ: Option<PathBuf>,
+    /// Preview zoom percentage (`75`, `100`, `125`, `150`).
+    pub zoom_pct: u16,
+    /// Background compilation in progress.
+    pub compiling: bool,
+    /// Compiled paged document kept for on-demand page rasterization.
+    pub document: Option<Arc<CompiledPdfDocument>>,
+    /// Total compiled page count.
+    pub page_count: usize,
+    /// Bounded LRU cache of rasterized PNG page images keyed by `0`-based page index.
+    pub page_cache: HashMap<usize, Arc<Image>>,
+    /// LRU access order for `page_cache` eviction.
+    pub page_lru: VecDeque<usize>,
+    /// Page indices currently being rasterized on background threads.
+    pub in_flight_pages: HashSet<usize>,
+    /// Monotonic generation counter to drop stale compile/raster results.
+    pub generation: u64,
+    /// Debounce task for coalescing rapid option/order changes.
+    pub debounce_task: Option<Task<()>>,
+    /// Virtualized list scroll handle.
+    pub sheet_scroll: UniformListScrollHandle,
+    /// Compilation or export error message.
+    pub error: Option<String>,
+    /// Confirmation message after exporting a PDF.
+    pub status_note: Option<String>,
+}
+
+impl PdfStudioState {
+    /// Creates default PDF Studio state with 100% zoom.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            zoom_pct: 100,
+            ..Self::default()
+        }
+    }
+
+    /// Inserts a rasterized page into the bounded LRU cache (max 20 pages).
+    pub fn cache_page(&mut self, index: usize, image: Arc<Image>) {
+        const MAX_CACHED_PAGES: usize = 20;
+        self.page_lru.retain(|&i| i != index);
+        self.page_lru.push_back(index);
+        self.page_cache.insert(index, image);
+        while self.page_lru.len() > MAX_CACHED_PAGES {
+            if let Some(oldest) = self.page_lru.pop_front() {
+                self.page_cache.remove(&oldest);
+            }
+        }
+    }
+
+    /// Clears all cached page bitmaps (used on recompile or zoom change).
+    pub fn clear_page_cache(&mut self) {
+        self.page_cache.clear();
+        self.page_lru.clear();
+        self.in_flight_pages.clear();
+    }
+}
+
+/// Localized labels passed to [`render_pdf_studio`].
+pub struct PdfStudioLabels {
+    /// View title.
+    pub title: SharedString,
+    /// Files tab/section heading.
+    pub files_heading: SharedString,
+    /// Layout tab/section heading.
+    pub layout_heading: SharedString,
+    /// Paper size label.
+    pub paper_label: SharedString,
+    /// Orientation label.
+    pub orientation_label: SharedString,
+    /// Margins label.
+    pub margins_label: SharedString,
+    /// Font family label.
+    pub font_family_label: SharedString,
+    /// Font size label.
+    pub font_size_label: SharedString,
+    /// Active font display name.
+    pub font_family_value: SharedString,
+    /// Page break between files label.
+    pub page_break_label: SharedString,
+    /// Page numbers label.
+    pub page_numbers_label: SharedString,
+    /// Table of contents label.
+    pub toc_label: SharedString,
+    /// Empty selection hint.
+    pub empty_selection: SharedString,
+    /// Compiling indicator.
+    pub compiling_label: SharedString,
+    /// Export button label.
+    pub export_label: SharedString,
+    /// Formatted page count.
+    pub page_count_label: SharedString,
+    /// Engine row label.
+    pub engine_label: SharedString,
+    /// Guidance shown when no `.typ` files exist in the workspace.
+    pub no_typst_files_hint: SharedString,
+    /// Button label to scaffold a starter `main.typ`.
+    pub create_main_typ_label: SharedString,
+    /// Section label: Page.
+    pub section_page: SharedString,
+    /// Section label: Typography.
+    pub section_typography: SharedString,
+    /// Section label: Colors.
+    pub section_colors: SharedString,
+    /// Section label: Design & Blocks.
+    pub section_design: SharedString,
+    /// Leading label.
+    pub leading_label: SharedString,
+    /// Justify label.
+    pub justify_label: SharedString,
+    /// Accent color label.
+    pub accent_color_label: SharedString,
+    /// Body text color label.
+    pub text_color_label: SharedString,
+    /// Heading style label.
+    pub heading_style_label: SharedString,
+    /// Callout style label.
+    pub callout_style_label: SharedString,
+    /// Running header label.
+    pub header_label: SharedString,
+    /// Swatches heading in color popover.
+    pub swatches_label: SharedString,
+}
+
+/// Click callback used in PDF Studio layout controls.
+pub type PdfClickCb = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// Boolean switch callback used in PDF Studio layout controls.
+pub type PdfToggleCb = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+/// Typed action callback used in PDF Studio layout controls.
+pub type PdfActionCb<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
+
+/// Callback bundle for advanced `Page layout` interactions in PDF Studio.
+pub struct PdfLayoutCallbacks {
+    /// Toggle a collapsible section.
+    pub toggle_section: PdfActionCb<PdfLayoutSection>,
+    /// Cycle paragraph leading.
+    pub cycle_leading: PdfClickCb,
+    /// Toggle paragraph justification.
+    pub toggle_justify: PdfToggleCb,
+    /// Toggle running header.
+    pub toggle_header: PdfToggleCb,
+    /// Open or close the floating color picker for a target.
+    pub open_color_picker: PdfActionCb<PdfColorTarget>,
+    /// Close the floating color picker.
+    pub close_color_picker: PdfClickCb,
+    /// Apply a hex color (`#RRGGBB`) to the active color target.
+    pub select_hex_color: PdfActionCb<String>,
+    /// Select a heading visual preset.
+    pub select_heading_style: PdfActionCb<HeadingStyle>,
+    /// Select a callout box visual preset.
+    pub select_callout_style: PdfActionCb<CalloutStyle>,
+}
+
+/// Payload carried while dragging a document row inside PDF Studio.
+#[derive(Clone)]
+pub struct DraggedPdfEntry {
+    /// Original index of the dragged row.
+    pub source_idx: usize,
+    /// Display filename shown in the drag ghost pill.
+    pub label: SharedString,
+}
+
+pub(super) struct DragPdfEntryPreview {
+    pub(super) label: SharedString,
+}
+
+impl Render for DragPdfEntryPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2p5()
+            .py_1()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().drag_border)
+            .bg(cx.theme().popover)
+            .text_xs()
+            .text_color(cx.theme().popover_foreground)
+            .shadow_md()
+            .child(Icon::new(LucideIcon::GripVertical).size_3())
+            .child(self.label.clone())
+    }
+}
+
+/// Drop handler wired from `FolioShell` into [`render_pdf_studio`].
+pub type PdfStudioDrop = Box<dyn Fn(&DraggedPdfEntry, &mut Window, &mut App) + 'static>;
+
