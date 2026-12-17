@@ -11,7 +11,7 @@ use folio_authoring::typst::{
     toggle_design_library_in_style, update_entry_typ, update_style_typ,
 };
 use folio_extensions::infrastructure::design_registry::{
-    design_preview_cache_path, fetch_design_catalog,
+    design_preview_cache_path, extract_typst_example_from_readme, fetch_design_catalog,
 };
 use folio_authoring::workspace::Workspace;
 use folio_kernel::{
@@ -907,22 +907,26 @@ impl FolioShell {
                         let _ = std::fs::create_dir_all(parent);
                     }
 
-                    // 1. Prefer live micro-render of curated snippet when typst binary is available.
+                    // 1. Live in-memory micro-render of curated snippet when typst binary is available.
+                    let bin_opt = typst_bin.read().ok().and_then(|g| g.clone());
                     if let Some(snippet) = pkg.example_snippet.as_deref()
-                        && let Some(bin) = typst_bin.read().ok().and_then(|g| g.clone())
-                        && let Some(rendered) =
-                            render_typst_snippet_to_png(&bin, snippet, &cache_path)
+                        && let Some(bin) = bin_opt.as_deref()
+                        && let Some(rendered) = render_typst_snippet_to_png(bin, snippet)
                     {
+                        let _ = std::fs::write(&cache_path, &rendered);
                         return Some(rendered);
                     }
 
+                    let client = reqwest::blocking::Client::builder()
+                        .user_agent("Folio-IDE/1.0")
+                        .timeout(std::time::Duration::from_secs(6))
+                        .build()
+                        .ok();
+
                     // 2. Fallback to remote thumbnail.png from Typst Universe.
                     if let Some(url) = pkg.preview_url.as_deref()
-                        && let Ok(client) = reqwest::blocking::Client::builder()
-                            .user_agent("Folio-IDE/1.0")
-                            .timeout(std::time::Duration::from_secs(6))
-                            .build()
-                        && let Ok(resp) = client.get(url).send()
+                        && let Some(c) = client.as_ref()
+                        && let Ok(resp) = c.get(url).send()
                         && resp.status().is_success()
                         && let Ok(bytes) = resp.bytes()
                         && !bytes.is_empty()
@@ -930,6 +934,29 @@ impl FolioShell {
                         let vec = bytes.to_vec();
                         let _ = std::fs::write(&cache_path, &vec);
                         return Some(vec);
+                    }
+
+                    // 3. Extract first ```typ/```typst block from README.md and render in memory.
+                    if let Some(bin) = bin_opt.as_deref()
+                        && let Some(c) = client.as_ref()
+                    {
+                        let readme_url = format!(
+                            "https://raw.githubusercontent.com/typst/packages/main/packages/preview/{}/{}/README.md",
+                            pkg.id, pkg.version
+                        );
+                        if let Ok(resp) = c.get(&readme_url).send()
+                            && resp.status().is_success()
+                            && let Ok(readme) = resp.text()
+                            && let Some(snippet) = extract_typst_example_from_readme(
+                                &readme,
+                                &pkg.id,
+                                &pkg.version,
+                            )
+                            && let Some(rendered) = render_typst_snippet_to_png(bin, &snippet)
+                        {
+                            let _ = std::fs::write(&cache_path, &rendered);
+                            return Some(rendered);
+                        }
                     }
 
                     None
@@ -956,28 +983,23 @@ impl FolioShell {
     }
 }
 
-fn render_typst_snippet_to_png(
-    typst_bin: &Path,
-    snippet: &str,
-    out_png: &Path,
-) -> Option<Vec<u8>> {
+fn render_typst_snippet_to_png(typst_bin: &Path, snippet: &str) -> Option<Vec<u8>> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
     let mut child = Command::new(typst_bin)
-        .args(["compile", "--format", "png", "--ppi", "144", "-"])
-        .arg(out_png)
+        .args(["compile", "--format", "png", "--ppi", "120", "-", "-"])
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(snippet.as_bytes());
     }
-    let status = child.wait().ok()?;
-    if !status.success() {
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() || output.stdout.is_empty() {
         return None;
     }
-    std::fs::read(out_png).ok().filter(|b| !b.is_empty())
+    Some(output.stdout)
 }
