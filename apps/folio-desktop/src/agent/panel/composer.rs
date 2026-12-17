@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::icons::FolioIcon;
 use folio_agent::infrastructure::provider::AgentProviderKind;
@@ -13,11 +14,12 @@ use gpui_kit::StyledImage as _;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    Anchor, AnyElement, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
 use super::pickers::{
@@ -385,23 +387,48 @@ pub(super) fn render_composer_and_meter<V: 'static>(
                     ),
             );
         } else {
+            let full_path = path.display().to_string();
+            let chip = div()
+                .id(ElementId::Name(format!("agent-attach-{idx}").into()))
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .on_click(move |_, win, app| cb(idx, win, app))
+                .child(format!("@{name} ×"));
             chips_row = chips_row.child(
-                div()
-                    .id(ElementId::Name(format!("agent-attach-{idx}").into()))
-                    .h_flex()
-                    .items_center()
-                    .gap_1()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().secondary)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(cx.theme().foreground)
-                    .cursor_pointer()
-                    .on_click(move |_, win, app| cb(idx, win, app))
-                    .child(format!("@{name} ×")),
+                HoverCard::new(ElementId::Name(format!("agent-attach-hover-{idx}").into()))
+                    .anchor(Anchor::TopLeft)
+                    .open_delay(Duration::from_millis(350))
+                    .close_delay(Duration::from_millis(150))
+                    .trigger(chip)
+                    .content(move |_, _, cx| {
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .max_w(px(280.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().popover_foreground)
+                                    .child(full_path.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Attached file context · Click chip to remove"),
+                            )
+                    }),
             );
         }
     }

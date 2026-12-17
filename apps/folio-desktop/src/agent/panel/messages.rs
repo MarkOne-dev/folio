@@ -9,13 +9,14 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::message::{
     Message, MessageAlignment, MessageContent, MessageFooter, MessageHeader,
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, ElementId,
+    Anchor, Animation, AnimationExt as _, App, ElementId,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, ease_in_out, px,
 };
@@ -187,12 +188,49 @@ pub(super) fn render_chat_entry(
             } else {
                 assistant_label
             };
+            let model_hover_name = display_model.to_owned();
+            let model_badge = div()
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .cursor_default()
+                .child(model_provider_icon(display_model, cx))
+                .child(div().truncate().child(display_model.to_owned()));
+            let model_hover = HoverCard::new(ElementId::Name(
+                format!("agent-msg-model-hover-{idx}").into(),
+            ))
+            .anchor(Anchor::TopLeft)
+            .open_delay(Duration::from_millis(350))
+            .close_delay(Duration::from_millis(150))
+            .trigger(model_badge)
+            .content(move |_, _, cx| {
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .max_w(px(240.0))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().popover_foreground)
+                            .child(model_provider_icon(&model_hover_name, cx))
+                            .child(model_hover_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Assistant response · Use Copy below to copy markdown."),
+                    )
+            });
+
             let header = MessageHeader::new()
                 .content_inset(false)
                 .items_center()
-                .gap_1p5()
-                .child(model_provider_icon(display_model, cx))
-                .child(div().truncate().child(display_model.to_owned()));
+                .child(model_hover);
             let body = Bubble::new()
                 .with_variant(BubbleVariant::Ghost)
                 .w_full()

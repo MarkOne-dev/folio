@@ -1,17 +1,20 @@
 //! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
 
 
+use std::time::Duration;
+
 use folio_settings::config::DockSide;
 use folio_settings::i18n::locales::keys;
 use folio_settings::i18n::LocalizedMessage;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
 };
 use gpui_kit::{
-    ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    Anchor, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
@@ -151,13 +154,47 @@ impl FolioShell {
                                 .child(name)
                         }))
                         .children(self.git_branch.as_deref().map(|branch| {
-                            Button::new("titlebar-branch-switcher")
-                                .ghost()
-                                .xsmall()
-                                .icon(LucideIcon::GitBranch)
-                                .label(SharedString::from(branch.to_owned()))
-                                .tooltip(self.t(&LocalizedMessage::new(keys::GIT_BRANCH_SWITCH)))
-                                .on_click(cx.listener(Self::open_branch_switcher))
+                            let branch_name = branch.to_owned();
+                            let pending_changes = self.git_change_count();
+                            let switch_label =
+                                self.t(&LocalizedMessage::new(keys::GIT_BRANCH_SWITCH));
+                            HoverCard::new("titlebar-branch-hover")
+                                .anchor(Anchor::BottomLeft)
+                                .open_delay(Duration::from_millis(350))
+                                .close_delay(Duration::from_millis(150))
+                                .trigger(
+                                    Button::new("titlebar-branch-switcher")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(LucideIcon::GitBranch)
+                                        .label(SharedString::from(branch_name.clone()))
+                                        .on_click(cx.listener(Self::open_branch_switcher)),
+                                )
+                                .content(move |_, _, cx| {
+                                    div()
+                                        .v_flex()
+                                        .gap_1()
+                                        .min_w(px(180.0))
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().popover_foreground)
+                                                .child(Icon::new(LucideIcon::GitBranch).xsmall())
+                                                .child(branch_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "{pending_changes} pending change(s) · {switch_label}"
+                                                )),
+                                        )
+                                })
                         })),
                 )
                 .child(self.render_title_bar_actions(cx)),
@@ -360,30 +397,54 @@ impl FolioShell {
                     .tooltip(self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE)))
                     .on_click(cx.listener(Self::toggle_terminal)),
             )
-            .child(
-                div()
-                    .relative()
-                    .h_flex()
-                    .items_center()
-                    .child(
-                        Button::new("status-dock-diagnostics")
-                            .ghost()
-                            .xsmall()
-                            .selected(self.diagnostics_open)
-                            .icon(LucideIcon::Bug)
-                            .tooltip(
-                                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_ACTION_TOGGLE)),
-                            )
-                            .on_click(cx.listener(Self::toggle_diagnostics)),
-                    )
-                    .children((diag_count > 0).then(|| {
+            .child({
+                let diag_hint =
+                    self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_ACTION_TOGGLE));
+                HoverCard::new("status-dock-diagnostics-hover")
+                    .anchor(Anchor::TopLeft)
+                    .open_delay(Duration::from_millis(350))
+                    .close_delay(Duration::from_millis(150))
+                    .trigger(
                         div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(cx.theme().danger)
-                    })),
-            )
+                            .relative()
+                            .h_flex()
+                            .items_center()
+                            .child(
+                                Button::new("status-dock-diagnostics")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(self.diagnostics_open)
+                                    .icon(LucideIcon::Bug)
+                                    .on_click(cx.listener(Self::toggle_diagnostics)),
+                            )
+                            .children((diag_count > 0).then(|| {
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(cx.theme().danger)
+                            })),
+                    )
+                    .content(move |_, _, cx| {
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .min_w(px(170.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().popover_foreground)
+                                    .child(format!("{diag_count} active diagnostic(s)")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(diag_hint.clone()),
+                            )
+                    })
+            })
             .child(
                 div()
                     .h_flex()
