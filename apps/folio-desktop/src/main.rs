@@ -1,18 +1,13 @@
 //! Folio desktop application entry point.
 
-mod agent_panel;
-mod audio;
+mod agent;
+mod authoring;
 mod avatars;
 mod command_palette;
 mod extensions;
-mod file_tree;
 mod icons;
 mod intelligence;
-mod new_project_modal;
-mod pane_tree;
-mod pdf_studio;
-mod preview;
-mod project_search;
+#[path = "settings/view.rs"]
 mod settings_view;
 mod shell;
 mod terminal;
