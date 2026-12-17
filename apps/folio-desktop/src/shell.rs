@@ -9,6 +9,11 @@ use folio_agent::acp_registry::{
     AcpCompatibility, AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry,
     fetch_antigravity_usage, install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
 };
+use folio_agent::icon_theme_registry::{
+    LoadedIconTheme, ZedIconThemeExtension, discover_installed_icon_theme_ids,
+    fetch_icon_theme_registry, install_icon_theme_package, list_installed_icon_theme_variants,
+    load_cached_icon_theme_registry, load_installed_icon_theme, uninstall_icon_theme_package,
+};
 use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
 use folio_agent::lsp_registry::{
     LspCompatibility, LspRegistryPackage, discover_installed_lsp_names, fetch_lsp_registry,
@@ -85,7 +90,7 @@ use crate::git_panel::{
     ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
     lane_color, render_commit_detail, render_graph_lanes, status_letter,
 };
-use crate::icons::FolioIcon;
+use crate::icons::{FolioIcon, icon_theme_svg_element};
 use crate::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
 use crate::new_project_modal::{
     NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
@@ -177,12 +182,14 @@ struct DraggedTab {
     source_pane: PaneId,
     tab: PaneTab,
     label: SharedString,
+    icon_asset: Option<String>,
 }
 
 struct DragTabPreview {
     label: SharedString,
     is_preview: bool,
     is_image: bool,
+    icon_asset: Option<String>,
 }
 
 impl Render for DragTabPreview {
@@ -194,6 +201,10 @@ impl Render for DragTabPreview {
         } else {
             LucideIcon::FileText
         };
+        let icon_el = self.icon_asset.as_deref().map_or_else(
+            || Icon::new(icon).size_3().into_any_element(),
+            |asset| icon_theme_svg_element(asset, 16.0, cx),
+        );
         div()
             .px_3()
             .py_1()
@@ -207,7 +218,7 @@ impl Render for DragTabPreview {
             .text_xs()
             .text_color(cx.theme().popover_foreground)
             .shadow_md()
-            .child(Icon::new(icon).size_3())
+            .child(icon_el)
             .child(self.label.clone())
     }
 }
@@ -258,6 +269,19 @@ pub struct FolioShell {
     lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
     lsp_anim_tick: u64,
     lsp_anim_task: Option<Task<()>>,
+    icon_theme_registry: Vec<ZedIconThemeExtension>,
+    installed_icon_theme_ids: BTreeSet<String>,
+    active_icon_theme: Option<LoadedIconTheme>,
+    icon_theme_filter_input: Entity<InputState>,
+    icon_theme_filter: String,
+    _icon_theme_filter_sub: Subscription,
+    icon_theme_only_installed: Option<bool>,
+    icon_theme_refreshing: bool,
+    installing_icon_theme_ids: BTreeSet<String>,
+    icon_theme_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    icon_theme_status: Option<String>,
+    pending_icon_theme_preview: Option<(Option<String>, Option<String>)>,
+    pending_icon_theme_locked: bool,
     lsp_clients: HashMap<String, LspClientHandle>,
     lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
     lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,
@@ -618,6 +642,26 @@ impl FolioShell {
                     cx.notify();
                 }
             });
+        let icon_theme_registry = load_cached_icon_theme_registry();
+        let installed_icon_theme_ids = discover_installed_icon_theme_ids();
+        let active_icon_theme = config.general.icon_theme.as_deref().and_then(|id| {
+            load_installed_icon_theme(
+                id,
+                config.general.icon_theme_variant.as_deref(),
+                theme_mode == ThemeMode::Dark,
+            )
+        });
+        let icon_theme_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search icon themes…"));
+        let icon_theme_filter_sub = cx.subscribe(
+            &icon_theme_filter_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.icon_theme_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let (lsp_event_tx, lsp_event_rx) = std::sync::mpsc::channel();
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
@@ -739,6 +783,19 @@ impl FolioShell {
             lsp_recent_reactions: HashMap::new(),
             lsp_anim_tick: 0,
             lsp_anim_task: None,
+            icon_theme_registry,
+            installed_icon_theme_ids,
+            active_icon_theme,
+            icon_theme_filter_input,
+            icon_theme_filter: String::new(),
+            _icon_theme_filter_sub: icon_theme_filter_sub,
+            icon_theme_only_installed: None,
+            icon_theme_refreshing: false,
+            installing_icon_theme_ids: BTreeSet::new(),
+            icon_theme_recent_reactions: HashMap::new(),
+            icon_theme_status: None,
+            pending_icon_theme_preview: None,
+            pending_icon_theme_locked: false,
             lsp_clients: HashMap::new(),
             lsp_event_tx,
             lsp_event_rx,
@@ -1941,6 +1998,9 @@ impl FolioShell {
         if self.settings_open && self.pending_theme_preview.is_some() {
             self.revert_theme_preview(window, cx);
         }
+        if self.settings_open && self.pending_icon_theme_preview.is_some() {
+            self.revert_icon_theme_preview(cx);
+        }
         self.settings_open = !self.settings_open;
         if self.settings_open {
             self.active_diff = None;
@@ -2842,6 +2902,7 @@ impl FolioShell {
         self.persist_config();
         Theme::change(next, Some(window), cx);
         self.apply_ui_typography_to_theme(cx);
+        self.reload_active_icon_theme_for_appearance(cx);
         apply_folio_highlight_theme(cx, next == ThemeMode::Dark);
         Arc::make_mut(&mut self.typst_block_cache).clear();
         if self.config.preview.auto_compile {
@@ -2924,6 +2985,7 @@ impl FolioShell {
             cx,
         );
         self.apply_ui_typography_to_theme(cx);
+        self.reload_active_icon_theme_for_appearance(cx);
         Arc::make_mut(&mut self.typst_block_cache).clear();
         if self.config.preview.auto_compile {
             self.refresh_preview_for_active(cx);
@@ -7707,6 +7769,7 @@ impl FolioShell {
     }
 
     fn render_tree_dir_row(
+        &self,
         name: String,
         path: PathBuf,
         depth: usize,
@@ -7724,6 +7787,32 @@ impl FolioShell {
         } else {
             LucideIcon::Folder
         };
+        let chevron_el = self
+            .active_icon_theme
+            .as_ref()
+            .and_then(|theme| theme.chevron_icon_asset(expanded))
+            .map_or_else(
+                || {
+                    Icon::new(chevron)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground)
+                        .into_any_element()
+                },
+                |asset| icon_theme_svg_element(&asset, 16.0, cx),
+            );
+        let folder_el = self
+            .active_icon_theme
+            .as_ref()
+            .and_then(|theme| theme.directory_icon_asset(&name, expanded))
+            .map_or_else(
+                || {
+                    Icon::new(folder_icon)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground)
+                        .into_any_element()
+                },
+                |asset| icon_theme_svg_element(&asset, 16.0, cx),
+            );
         let element_id = ElementId::Name(format!("tree-dir:{}", path.display()).into());
         let toggle_path = path;
 
@@ -7744,16 +7833,8 @@ impl FolioShell {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_dir(&toggle_path, cx);
             }))
-            .child(
-                Icon::new(chevron)
-                    .xsmall()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .child(
-                Icon::new(folder_icon)
-                    .xsmall()
-                    .text_color(cx.theme().muted_foreground),
-            )
+            .child(chevron_el)
+            .child(folder_el)
             .child(div().truncate().child(SharedString::from(name)))
     }
 
@@ -7797,6 +7878,14 @@ impl FolioShell {
         } else {
             LucideIcon::FileText
         };
+        let file_icon_el = self
+            .active_icon_theme
+            .as_ref()
+            .and_then(|theme| theme.file_icon_asset(&name))
+            .map_or_else(
+                || Icon::new(file_icon).xsmall().into_any_element(),
+                |asset| icon_theme_svg_element(&asset, 16.0, cx),
+            );
         let element_id = ElementId::Name(format!("tree-file:{id}").into());
 
         div()
@@ -7829,7 +7918,7 @@ impl FolioShell {
                     .gap_2()
                     .min_w_0()
                     .flex_1()
-                    .child(Icon::new(file_icon).xsmall())
+                    .child(file_icon_el)
                     .child(div().truncate().child(SharedString::from(name))),
             )
             .children(git_badge.map(|(letter, color)| {
@@ -7848,7 +7937,9 @@ impl FolioShell {
                 path,
                 depth,
                 expanded,
-            } => Self::render_tree_dir_row(name, path, depth, expanded, cx).into_any_element(),
+            } => self
+                .render_tree_dir_row(name, path, depth, expanded, cx)
+                .into_any_element(),
             VisibleTreeRow::File {
                 name,
                 id,
@@ -8096,6 +8187,13 @@ impl FolioShell {
                     .and_then(|ws| ws.buffer(doc_id))
                     .is_some_and(folio_workspace::DocumentBuffer::is_dirty);
 
+            let tab_icon_asset = if is_preview {
+                None
+            } else {
+                self.active_icon_theme
+                    .as_ref()
+                    .and_then(|theme| theme.file_icon_asset(&file_name))
+            };
             let display: SharedString = if is_preview {
                 self.t(&LocalizedMessage::new(keys::PREVIEW_TAB_TITLE).with_arg("name", file_name))
             } else if is_dirty {
@@ -8111,14 +8209,23 @@ impl FolioShell {
                 source_pane: pane_id,
                 tab: tab.clone(),
                 label: display.clone(),
+                icon_asset: tab_icon_asset.clone(),
             };
             let close_elem_id = ElementId::Name(
                 format!("tab-close:{}:{}:{}", pane_id.0, is_preview, doc_id).into(),
             );
 
-            let tab_item = Tab::new()
-                .label(display)
-                .selected(is_active)
+            let mut tab_item = Tab::new().label(display).selected(is_active);
+            if let Some(asset) = tab_icon_asset {
+                tab_item = tab_item.prefix(
+                    div()
+                        .pr_1()
+                        .h_flex()
+                        .items_center()
+                        .child(icon_theme_svg_element(&asset, 16.0, cx)),
+                );
+            }
+            let tab_item = tab_item
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_pane_tab(pane_id, &select_tab, window, cx);
                 }))
@@ -8126,10 +8233,12 @@ impl FolioShell {
                     let label = drag.label.clone();
                     let is_preview = drag.tab.is_preview();
                     let is_image = drag.tab.is_image();
+                    let icon_asset = drag.icon_asset.clone();
                     cx.new(move |_| DragTabPreview {
                         label,
                         is_preview,
                         is_image,
+                        icon_asset,
                     })
                 })
                 .drag_over::<DraggedTab>(|this, _, _, cx| {
@@ -9918,6 +10027,12 @@ impl FolioShell {
                 .child(theme_cards);
         }
 
+        if show(AppearanceSubSection::IconThemes) {
+            col = col
+                .child(render_zed_section_header("Icon Themes", cx))
+                .child(self.render_icon_themes_settings(cx));
+        }
+
         if show(AppearanceSubSection::BufferFont) {
             col = col
                 .child(render_zed_section_header("Buffer Font", cx))
@@ -10314,6 +10429,850 @@ impl FolioShell {
         col
     }
 
+    fn reload_active_icon_theme_for_appearance(&mut self, cx: &App) {
+        let prefer_dark = cx.theme().mode.is_dark();
+        let variant = self.config.general.icon_theme_variant.as_deref();
+        self.active_icon_theme = self
+            .config
+            .general
+            .icon_theme
+            .as_deref()
+            .and_then(|id| load_installed_icon_theme(id, variant, prefer_dark));
+    }
+
+    fn refresh_icon_theme_registry(&mut self, cx: &mut Context<Self>) {
+        if self.icon_theme_refreshing {
+            return;
+        }
+        self.icon_theme_refreshing = true;
+        self.icon_theme_status = Some("Fetching Zed Icon Themes…".to_owned());
+        self.ensure_lsp_animation_ticker(cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_icon_theme_registry() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.icon_theme_refreshing = false;
+                match res {
+                    Ok(exts) => {
+                        shell.installed_icon_theme_ids = discover_installed_icon_theme_ids();
+                        shell.icon_theme_status =
+                            Some(format!("Loaded {} icon themes", exts.len()));
+                        shell.icon_theme_registry = exts;
+                    }
+                    Err(err) => {
+                        shell.icon_theme_status = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_icon_theme(
+        &mut self,
+        ext: ZedIconThemeExtension,
+        activate_after: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let id = ext.id.clone();
+        let name = ext.name.clone();
+        if self.installing_icon_theme_ids.contains(&id) {
+            return;
+        }
+        self.installing_icon_theme_ids.insert(id.clone());
+        self.icon_theme_status = Some(format!("Installing {name}…"));
+        self.ensure_lsp_animation_ticker(cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { install_icon_theme_package(&ext) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.installing_icon_theme_ids.remove(&id);
+                match res {
+                    Ok(_) => {
+                        shell.installed_icon_theme_ids = discover_installed_icon_theme_ids();
+                        shell.icon_theme_status = Some(format!("Installed {name}"));
+                        shell
+                            .icon_theme_recent_reactions
+                            .insert(id.clone(), (true, None, std::time::Instant::now()));
+                        if activate_after {
+                            shell.select_icon_theme(Some(id), None, cx);
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        shell.icon_theme_status = Some(format!("Failed {name}: {msg}"));
+                        shell
+                            .icon_theme_recent_reactions
+                            .insert(id, (false, Some(msg), std::time::Instant::now()));
+                    }
+                }
+                shell.ensure_lsp_animation_ticker(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn uninstall_icon_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Err(err) = uninstall_icon_theme_package(id) {
+            let msg = err.to_string();
+            self.icon_theme_status = Some(msg.clone());
+            self.icon_theme_recent_reactions
+                .insert(id.to_owned(), (false, Some(msg), std::time::Instant::now()));
+        } else {
+            self.installed_icon_theme_ids.remove(id);
+            if self.config.general.icon_theme.as_deref() == Some(id) {
+                self.config.general.icon_theme = None;
+                self.config.general.icon_theme_variant = None;
+                self.active_icon_theme = None;
+                self.persist_config();
+            }
+            self.icon_theme_status = Some(format!("Removed {id}"));
+            self.icon_theme_recent_reactions.insert(
+                id.to_owned(),
+                (true, Some("Removed".to_owned()), std::time::Instant::now()),
+            );
+        }
+        self.ensure_lsp_animation_ticker(cx);
+        cx.notify();
+    }
+
+    fn preview_icon_theme_live(
+        &mut self,
+        ext_id: Option<&str>,
+        variant: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let prefer_dark = cx.theme().mode.is_dark();
+        self.pending_icon_theme_preview =
+            Some((ext_id.map(str::to_owned), variant.map(str::to_owned)));
+        self.active_icon_theme =
+            ext_id.and_then(|id| load_installed_icon_theme(id, variant, prefer_dark));
+        cx.notify();
+    }
+
+    fn revert_icon_theme_preview(&mut self, cx: &mut Context<Self>) {
+        self.pending_icon_theme_preview = None;
+        self.pending_icon_theme_locked = false;
+        self.reload_active_icon_theme_for_appearance(cx);
+        cx.notify();
+    }
+
+    fn confirm_icon_theme_preview(&mut self, cx: &mut Context<Self>) {
+        self.pending_icon_theme_locked = false;
+        if let Some((ext_id, variant)) = self.pending_icon_theme_preview.take() {
+            self.select_icon_theme(ext_id, variant, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn select_icon_theme(
+        &mut self,
+        id: Option<String>,
+        variant: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_icon_theme_preview = None;
+        self.pending_icon_theme_locked = false;
+        self.config.general.icon_theme = id;
+        self.config.general.icon_theme_variant = variant;
+        self.reload_active_icon_theme_for_appearance(cx);
+        self.persist_config();
+        cx.notify();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_icon_theme_card(
+        &self,
+        idx: usize,
+        ext: &ZedIconThemeExtension,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+        let is_installed = self.installed_icon_theme_ids.contains(&ext.id);
+        let is_installing = self.installing_icon_theme_ids.contains(&ext.id);
+        let is_active = self.config.general.icon_theme.as_deref() == Some(ext.id.as_str());
+        let reaction = self.icon_theme_recent_reactions.get(&ext.id);
+        let frame_idx =
+            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
+        let spinner = SPINNER_FRAMES[frame_idx];
+
+        let (border_color, card_bg) = if is_installing {
+            let pulse = if self.lsp_anim_tick % 2 == 0 {
+                0.75
+            } else {
+                0.45
+            };
+            (
+                cx.theme().primary.opacity(pulse),
+                cx.theme().primary.opacity(0.06),
+            )
+        } else if let Some((ok, _, ts)) = reaction {
+            let elapsed = ts.elapsed().as_secs_f32();
+            let fade = (1.0 - (elapsed / 2.4)).clamp(0.15, 1.0);
+            if *ok {
+                (
+                    cx.theme().success.opacity(0.8 * fade),
+                    cx.theme().success.opacity(0.08 * fade),
+                )
+            } else {
+                (
+                    cx.theme().danger.opacity(0.85 * fade),
+                    cx.theme().danger.opacity(0.08 * fade),
+                )
+            }
+        } else if is_active {
+            (cx.theme().primary, cx.theme().primary.opacity(0.08))
+        } else {
+            (cx.theme().border, cx.theme().secondary)
+        };
+
+        let mut title_row = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(ext.name.clone()),
+            );
+
+        if !ext.version.trim().is_empty() {
+            let ver = if ext.version.starts_with('v') {
+                ext.version.clone()
+            } else {
+                format!("v{}", ext.version)
+            };
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ver),
+            );
+        }
+
+        if ext.download_count > 0 {
+            let dl_label = if ext.download_count >= 1000 {
+                format!("{}k downloads", ext.download_count / 1000)
+            } else {
+                format!("{} downloads", ext.download_count)
+            };
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(dl_label),
+            );
+        }
+
+        let mut meta_row = div().h_flex().items_center().gap_2().flex_wrap();
+        if !ext.authors.is_empty() {
+            meta_row = meta_row.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ext.authors.join(", ")),
+            );
+        }
+        if !ext.repository.trim().is_empty() {
+            let repo_url = ext.repository.clone();
+            meta_row = meta_row.child(
+                Button::new(ElementId::Name(format!("icon-theme-repo-{idx}").into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::GitBranch)
+                    .label("Repo")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.open_url(&repo_url);
+                    })),
+            );
+        }
+        if let Some((ok, Some(note), _)) = reaction {
+            meta_row = meta_row.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(if *ok {
+                        cx.theme().success
+                    } else {
+                        cx.theme().danger
+                    })
+                    .child(note.clone()),
+            );
+        }
+
+        let ext_clone = ext.clone();
+        let id_use = ext.id.clone();
+        let id_remove = ext.id.clone();
+        let action_el = if is_installing {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .px_2p5()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().primary.opacity(0.14))
+                .text_xs()
+                .text_color(cx.theme().primary)
+                .child(spinner)
+                .child("Installing…")
+                .into_any_element()
+        } else if is_installed {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(if is_active {
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().primary.opacity(0.16))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().primary)
+                        .child("● Active")
+                        .into_any_element()
+                } else {
+                    Button::new(ElementId::Name(format!("icon-theme-use-{idx}").into()))
+                        .primary()
+                        .xsmall()
+                        .label("Use")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_icon_theme(Some(id_use.clone()), None, cx);
+                        }))
+                        .into_any_element()
+                })
+                .child(
+                    Button::new(ElementId::Name(format!("icon-theme-remove-{idx}").into()))
+                        .outline()
+                        .xsmall()
+                        .label("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.uninstall_icon_theme(&id_remove, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            Button::new(ElementId::Name(format!("icon-theme-install-{idx}").into()))
+                .primary()
+                .xsmall()
+                .label("Install")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.install_icon_theme(ext_clone.clone(), true, cx);
+                }))
+                .into_any_element()
+        };
+
+        div()
+            .id(ElementId::Name(format!("icon-theme-card-{idx}").into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_3()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(border_color)
+            .bg(card_bg)
+            .hover(|s| {
+                s.bg(cx.theme().accent.opacity(0.32))
+                    .border_color(cx.theme().primary.opacity(0.45))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .v_flex()
+                    .gap_1()
+                    .child(title_row)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(ext.description.clone()),
+                    )
+                    .child(meta_row),
+            )
+            .child(action_el)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_icon_themes_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+        let needle = self.icon_theme_filter.trim().to_ascii_lowercase();
+        let total = self.icon_theme_registry.len();
+        let installed_count = self.installed_icon_theme_ids.len();
+        let frame_idx =
+            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
+        let spinner = SPINNER_FRAMES[frame_idx];
+
+        let mut list = div().w_full().v_flex().gap_2();
+        if total == 0 {
+            list = list.child(
+                div()
+                    .p_4()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Click Refresh to fetch Zed Icon Themes from api.zed.dev/extensions."),
+            );
+        } else {
+            for (idx, ext) in self
+                .icon_theme_registry
+                .iter()
+                .filter(|ext| {
+                    let is_inst = self.installed_icon_theme_ids.contains(&ext.id);
+                    if let Some(only) = self.icon_theme_only_installed
+                        && is_inst != only
+                    {
+                        return false;
+                    }
+                    needle.is_empty()
+                        || ext.name.to_ascii_lowercase().contains(&needle)
+                        || ext.id.to_ascii_lowercase().contains(&needle)
+                        || ext.description.to_ascii_lowercase().contains(&needle)
+                })
+                .take(40)
+                .enumerate()
+            {
+                list = list.child(self.render_icon_theme_card(idx, ext, cx));
+            }
+        }
+
+        let refresh_btn = if self.icon_theme_refreshing {
+            Button::new("icon-theme-refresh")
+                .outline()
+                .xsmall()
+                .disabled(true)
+                .label(format!("{spinner} Refreshing…"))
+        } else {
+            Button::new("icon-theme-refresh")
+                .outline()
+                .xsmall()
+                .icon(LucideIcon::RefreshCw)
+                .label("Refresh")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_icon_theme_registry(cx);
+                }))
+        };
+
+        let variants = list_installed_icon_theme_variants();
+        let saved_ext = self.config.general.icon_theme.as_deref();
+        let saved_variant = self.config.general.icon_theme_variant.as_deref();
+        let active_resolved_name = self
+            .active_icon_theme
+            .as_ref()
+            .map(|t| t.theme.name.as_str());
+
+        let mut variant_cards = div()
+            .id("icon-theme-variants-grid")
+            .w_full()
+            .v_flex()
+            .gap_1()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered
+                    && !this.pending_icon_theme_locked
+                    && this.pending_icon_theme_preview.is_some()
+                {
+                    this.revert_icon_theme_preview(cx);
+                }
+            }));
+
+        let is_default_saved = saved_ext.is_none();
+        let is_default_preview = self
+            .pending_icon_theme_preview
+            .as_ref()
+            .is_some_and(|(e, _)| e.is_none());
+        variant_cards = variant_cards.child(
+            div()
+                .id("icon-variant-default")
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(if is_default_preview || is_default_saved {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                })
+                .bg(if is_default_preview || is_default_saved {
+                    cx.theme().primary.opacity(0.08)
+                } else {
+                    cx.theme().secondary
+                })
+                .cursor_pointer()
+                .hover(|s| {
+                    s.border_color(cx.theme().primary.opacity(0.65))
+                        .bg(cx.theme().accent.opacity(0.35))
+                })
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered && !this.pending_icon_theme_locked {
+                        this.preview_icon_theme_live(None, None, cx);
+                    }
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pending_icon_theme_locked = true;
+                    this.preview_icon_theme_live(None, None, cx);
+                }))
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(LucideIcon::Folder)
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .child("Default (Lucide)"),
+                        ),
+                )
+                .children(if is_default_preview && !is_default_saved {
+                    Some(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().warning)
+                            .child("● Preview"),
+                    )
+                } else if is_default_saved {
+                    Some(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().primary)
+                            .child("● Active"),
+                    )
+                } else {
+                    None
+                }),
+        );
+
+        for (vidx, var) in variants.iter().enumerate() {
+            let is_saved = saved_ext == Some(var.extension_id.as_str())
+                && (saved_variant == Some(var.name.as_str())
+                    || (saved_variant.is_none()
+                        && active_resolved_name == Some(var.name.as_str())));
+            let is_preview = self
+                .pending_icon_theme_preview
+                .as_ref()
+                .is_some_and(|(e, v)| {
+                    e.as_deref() == Some(var.extension_id.as_str())
+                        && v.as_deref() == Some(var.name.as_str())
+                });
+            let hover_ext = var.extension_id.clone();
+            let hover_var = var.name.clone();
+            let click_ext = var.extension_id.clone();
+            let click_var = var.name.clone();
+            let sample_icon = load_installed_icon_theme(
+                &var.extension_id,
+                Some(&var.name),
+                var.appearance.eq_ignore_ascii_case("dark"),
+            )
+            .and_then(|t| t.directory_icon_asset("src", false))
+            .map_or_else(
+                || {
+                    Icon::new(LucideIcon::Folder)
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground)
+                        .into_any_element()
+                },
+                |asset| icon_theme_svg_element(&asset, 16.0, cx),
+            );
+
+            variant_cards = variant_cards.child(
+                div()
+                    .id(ElementId::Name(format!("icon-variant-{vidx}").into()))
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(if is_preview || is_saved {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().border
+                    })
+                    .bg(if is_preview || is_saved {
+                        cx.theme().primary.opacity(0.08)
+                    } else {
+                        cx.theme().secondary
+                    })
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.border_color(cx.theme().primary.opacity(0.65))
+                            .bg(cx.theme().accent.opacity(0.35))
+                    })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && !this.pending_icon_theme_locked {
+                            this.preview_icon_theme_live(Some(&hover_ext), Some(&hover_var), cx);
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pending_icon_theme_locked = true;
+                        this.preview_icon_theme_live(Some(&click_ext), Some(&click_var), cx);
+                    }))
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(sample_icon)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(var.name.clone()),
+                            )
+                            .children((!var.appearance.is_empty()).then(|| {
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().background)
+                                    .text_size(px(10.0))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(var.appearance.clone())
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(var.extension_id.clone()),
+                            ),
+                    )
+                    .children(if is_preview && !is_saved {
+                        Some(
+                            div()
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().warning)
+                                .child("● Preview"),
+                        )
+                    } else if is_saved {
+                        Some(
+                            div()
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().primary)
+                                .child("● Active"),
+                        )
+                    } else {
+                        None
+                    }),
+            );
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_2p5()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(format!(
+                        "Active Icon Theme ({} variants installed)",
+                        variants.len()
+                    )),
+            )
+            .children(self.pending_icon_theme_preview.as_ref().map(|(e, v)| {
+                let label = match (e.as_deref(), v.as_deref()) {
+                    (_, Some(name)) => name.to_owned(),
+                    (Some(id), None) => id.to_owned(),
+                    (None, None) => "Default (Lucide)".to_owned(),
+                };
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().primary.opacity(0.65))
+                    .bg(cx.theme().primary.opacity(0.1))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(format!("Previewing icon theme: {label}")),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("icon-theme-preview-cancel")
+                                    .outline()
+                                    .xsmall()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.revert_icon_theme_preview(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("icon-theme-preview-confirm")
+                                    .primary()
+                                    .xsmall()
+                                    .label("Confirm & Save")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_icon_theme_preview(cx);
+                                    })),
+                            ),
+                    )
+            }))
+            .child(variant_cards)
+            .child(
+                div()
+                    .pt_2()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{total} icon theme packs · {installed_count} installed"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .children(self.config.general.icon_theme.is_some().then(|| {
+                                Button::new("icon-theme-reset-default")
+                                    .outline()
+                                    .xsmall()
+                                    .label("Use Default Icons")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.select_icon_theme(None, None, cx);
+                                    }))
+                            }))
+                            .child(refresh_btn),
+                    ),
+            )
+            .children(self.icon_theme_status.as_ref().map(|msg| {
+                let is_busy =
+                    self.icon_theme_refreshing || !self.installing_icon_theme_ids.is_empty();
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().primary.opacity(0.08))
+                    .text_xs()
+                    .text_color(cx.theme().primary)
+                    .children(is_busy.then_some(spinner))
+                    .child(msg.clone())
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.icon_theme_filter_input)),
+                    )
+                    .child(
+                        Button::new("icon-theme-filter-all")
+                            .outline()
+                            .xsmall()
+                            .selected(self.icon_theme_only_installed.is_none())
+                            .label("All")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.icon_theme_only_installed = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("icon-theme-filter-installed")
+                            .outline()
+                            .xsmall()
+                            .selected(self.icon_theme_only_installed == Some(true))
+                            .label("Installed")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.icon_theme_only_installed = Some(true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("icon-theme-filter-available")
+                            .outline()
+                            .xsmall()
+                            .selected(self.icon_theme_only_installed == Some(false))
+                            .label("Not Installed")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.icon_theme_only_installed = Some(false);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(list)
+    }
+
     fn ensure_lsp_animation_ticker(&mut self, cx: &mut Context<Self>) {
         if self.lsp_anim_task.is_some() {
             return;
@@ -10332,12 +11291,18 @@ impl FolioShell {
                         shell
                             .acp_recent_reactions
                             .retain(|_, (_, _, ts)| now.duration_since(*ts).as_millis() < 2400);
+                        shell
+                            .icon_theme_recent_reactions
+                            .retain(|_, (_, _, ts)| now.duration_since(*ts).as_millis() < 2400);
                         let active = shell.lsp_refreshing
                             || shell.acp_refreshing
+                            || shell.icon_theme_refreshing
                             || !shell.installing_lsp_names.is_empty()
                             || !shell.installing_acp_ids.is_empty()
+                            || !shell.installing_icon_theme_ids.is_empty()
                             || !shell.lsp_recent_reactions.is_empty()
-                            || !shell.acp_recent_reactions.is_empty();
+                            || !shell.acp_recent_reactions.is_empty()
+                            || !shell.icon_theme_recent_reactions.is_empty();
                         if active {
                             shell.lsp_anim_tick = shell.lsp_anim_tick.wrapping_add(1);
                             cx.notify();
@@ -10430,6 +11395,7 @@ impl FolioShell {
                         shell
                             .lsp_recent_reactions
                             .insert(name, (true, None, std::time::Instant::now()));
+                        shell.attach_lsp_to_open_editors(cx);
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -10465,6 +11431,24 @@ impl FolioShell {
         }
         self.ensure_lsp_animation_ticker(cx);
         cx.notify();
+    }
+
+    fn attach_lsp_to_open_editors(&mut self, cx: &mut Context<Self>) {
+        let Some(ws_root) = self.workspace.as_ref().map(|w| w.root().to_path_buf()) else {
+            return;
+        };
+        let open_docs: Vec<(PathBuf, String)> = self
+            .pane_editors
+            .values()
+            .filter_map(|pe| {
+                let doc_id = pe.doc_id.as_ref()?;
+                let text = pe.editor.read(cx).value().to_string();
+                Some((ws_root.join(doc_id.as_str()), text))
+            })
+            .collect();
+        for (abs_path, text) in open_docs {
+            self.notify_lsp_document(&abs_path, &text, false, cx);
+        }
     }
 
     fn drain_lsp_events(&mut self, cx: &mut Context<Self>) {

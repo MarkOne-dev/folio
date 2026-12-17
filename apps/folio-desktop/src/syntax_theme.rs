@@ -23,14 +23,36 @@ const FOLIO_DARK_HIGHLIGHT_JSON: &str = r##"{
       "comment": { "color": "#7f848e", "font_style": "italic" },
       "comment.doc": { "color": "#8b92a0", "font_style": "italic" },
       "constant": { "color": "#d19a66" },
+      "constant.builtin": { "color": "#d19a66" },
+      "constant.builtin.boolean": { "color": "#d19a66" },
+      "constant.character": { "color": "#98c379" },
+      "constant.character.escape": { "color": "#56b6c2" },
+      "constant.numeric": { "color": "#d19a66" },
       "constructor": { "color": "#61afef" },
       "embedded": { "color": "#e4e4e7" },
       "emphasis": { "color": "#56b6c2", "font_style": "italic" },
       "emphasis.strong": { "color": "#e5c07b", "font_weight": 700 },
       "function": { "color": "#61afef" },
+      "function.method": { "color": "#61afef" },
       "keyword": { "color": "#c678dd" },
+      "keyword.control": { "color": "#c678dd" },
+      "keyword.operator": { "color": "#56b6c2" },
+      "keyword.storage": { "color": "#c678dd" },
       "link_text": { "color": "#61afef", "font_style": "normal" },
       "link_uri": { "color": "#56b6c2", "font_style": "italic" },
+      "markup.bold": { "color": "#e5c07b", "font_weight": 700 },
+      "markup.heading": { "color": "#61afef", "font_weight": 700 },
+      "markup.heading.1": { "color": "#61afef", "font_weight": 700 },
+      "markup.heading.2": { "color": "#61afef", "font_weight": 700 },
+      "markup.heading.3": { "color": "#56b6c2", "font_weight": 700 },
+      "markup.heading.4": { "color": "#56b6c2", "font_weight": 600 },
+      "markup.heading.5": { "color": "#c678dd", "font_weight": 600 },
+      "markup.heading.6": { "color": "#c678dd", "font_weight": 600 },
+      "markup.heading.marker": { "color": "#e06c75", "font_weight": 700 },
+      "markup.italic": { "color": "#56b6c2", "font_style": "italic" },
+      "markup.list": { "color": "#e06c75", "font_weight": 600 },
+      "markup.quote": { "color": "#7f848e", "font_style": "italic" },
+      "markup.raw.block": { "color": "#98c379" },
       "number": { "color": "#d19a66" },
       "operator": { "color": "#56b6c2" },
       "preproc": { "color": "#c678dd" },
@@ -71,14 +93,36 @@ const FOLIO_LIGHT_HIGHLIGHT_JSON: &str = r##"{
       "comment": { "color": "#6b7280", "font_style": "italic" },
       "comment.doc": { "color": "#52525b", "font_style": "italic" },
       "constant": { "color": "#b45309" },
+      "constant.builtin": { "color": "#b45309" },
+      "constant.builtin.boolean": { "color": "#b45309" },
+      "constant.character": { "color": "#15803d" },
+      "constant.character.escape": { "color": "#0e7490" },
+      "constant.numeric": { "color": "#b45309" },
       "constructor": { "color": "#2563eb" },
       "embedded": { "color": "#18181b" },
       "emphasis": { "color": "#0e7490", "font_style": "italic" },
       "emphasis.strong": { "color": "#b45309", "font_weight": 700 },
       "function": { "color": "#2563eb" },
+      "function.method": { "color": "#2563eb" },
       "keyword": { "color": "#7c3aed" },
+      "keyword.control": { "color": "#7c3aed" },
+      "keyword.operator": { "color": "#0e7490" },
+      "keyword.storage": { "color": "#7c3aed" },
       "link_text": { "color": "#2563eb", "font_style": "normal" },
       "link_uri": { "color": "#0e7490", "font_style": "italic" },
+      "markup.bold": { "color": "#b45309", "font_weight": 700 },
+      "markup.heading": { "color": "#2563eb", "font_weight": 700 },
+      "markup.heading.1": { "color": "#2563eb", "font_weight": 700 },
+      "markup.heading.2": { "color": "#2563eb", "font_weight": 700 },
+      "markup.heading.3": { "color": "#0e7490", "font_weight": 700 },
+      "markup.heading.4": { "color": "#0e7490", "font_weight": 600 },
+      "markup.heading.5": { "color": "#7c3aed", "font_weight": 600 },
+      "markup.heading.6": { "color": "#7c3aed", "font_weight": 600 },
+      "markup.heading.marker": { "color": "#dc2626", "font_weight": 700 },
+      "markup.italic": { "color": "#0e7490", "font_style": "italic" },
+      "markup.list": { "color": "#dc2626", "font_weight": 600 },
+      "markup.quote": { "color": "#6b7280", "font_style": "italic" },
+      "markup.raw.block": { "color": "#15803d" },
       "number": { "color": "#b45309" },
       "operator": { "color": "#0e7490" },
       "preproc": { "color": "#7c3aed" },
@@ -103,8 +147,30 @@ const FOLIO_LIGHT_HIGHLIGHT_JSON: &str = r##"{
   }
 }"##;
 
+fn normalize_typst_highlights_query(raw: &str) -> String {
+    raw.replace("@markup.heading.marker", "@keyword")
+        .replace("@markup.heading.1", "@title")
+        .replace("@markup.heading.2", "@title")
+        .replace("@markup.heading.3", "@title")
+        .replace("@markup.heading.4", "@title")
+        .replace("@markup.heading.5", "@title")
+        .replace("@markup.heading.6", "@title")
+        .replace("@markup.list", "@punctuation.list_marker")
+        .replace("@markup.italic", "@emphasis")
+        .replace("@markup.bold", "@emphasis.strong")
+        .replace("@markup.quote", "@comment")
+        .replace("@markup.raw.block", "@text.code.span")
+        .replace("@constant.builtin.boolean", "@boolean")
+        .replace("@constant.numeric", "@number")
+        .replace("@constant.character.escape", "@string.escape")
+        .replace("@constant.character", "@string")
+}
+
 /// Registers extra Tree-sitter AST grammars (such as Typst) into the global registry.
 pub fn register_extra_languages() {
+    let highlights: &'static str = Box::leak(
+        normalize_typst_highlights_query(arborium_typst::HIGHLIGHTS_QUERY).into_boxed_str(),
+    );
     let typst_config = GrammarConfig::new(
         "typst",
         arborium_typst::language().into(),
@@ -121,7 +187,7 @@ pub fn register_extra_languages() {
             SharedString::from("bash"),
             SharedString::from("sql"),
         ],
-        arborium_typst::HIGHLIGHTS_QUERY,
+        highlights,
         arborium_typst::INJECTIONS_QUERY,
         "",
     );
