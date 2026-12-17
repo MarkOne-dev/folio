@@ -1,4 +1,8 @@
-//! Presentation layer for AI Agent & Orchestration (`folio-agent`).
+//! Agent bounded context UI components, state, and views.
 
-pub mod audio;
-pub mod panel;
+pub(crate) mod audio;
+pub(crate) mod panel;
+pub(crate) mod state;
+pub(crate) mod views;
+
+pub(crate) use state::AgentSettingsTab;
