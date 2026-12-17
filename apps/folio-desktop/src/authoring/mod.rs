@@ -1,8 +1,12 @@
-//! Presentation layer for Workspace & Document Authoring (`folio-authoring`).
+//! Authoring bounded context UI components, state, and views.
 
-pub mod file_tree;
-pub mod new_project_modal;
-pub mod pane_tree;
-pub mod pdf_studio;
-pub mod preview;
-pub mod project_search;
+pub(crate) mod file_tree;
+pub(crate) mod new_project_modal;
+pub(crate) mod pane_tree;
+pub(crate) mod pdf_studio;
+pub(crate) mod preview;
+pub(crate) mod project_search;
+pub(crate) mod state;
+pub(crate) mod views;
+
+pub(crate) use state::{DragTabPreview, DraggedTab, PaneEditor};
