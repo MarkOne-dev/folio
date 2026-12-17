@@ -352,6 +352,19 @@ impl FolioShell {
         );
 
         let engine_catalog = load_cached_engine_catalog();
+        let mut engine_resolved_cache = HashMap::new();
+        let mut engine_installed_versions_cache = HashMap::new();
+        for pkg in &engine_catalog {
+            let cfg = config.engines.get(&pkg.id);
+            let resolved = resolve_active_engine(
+                &pkg.id,
+                cfg.and_then(|c| c.active_version.as_deref()),
+                cfg.and_then(|c| c.custom_binary.as_deref()),
+            );
+            let versions = folio_extensions::infrastructure::engine_registry::list_installed_engine_versions(&pkg.id);
+            engine_resolved_cache.insert(pkg.id.clone(), resolved);
+            engine_installed_versions_cache.insert(pkg.id.clone(), versions);
+        }
         let engine_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search document engines…"));
         let engine_filter_sub =
@@ -489,6 +502,8 @@ impl FolioShell {
             lsp_recent_reactions: HashMap::new(),
             lsp_anim_task: None,
             engine_catalog,
+            engine_resolved_cache,
+            engine_installed_versions_cache,
             engine_filter_input,
             engine_filter: String::new(),
             _engine_filter_sub: engine_filter_sub,
