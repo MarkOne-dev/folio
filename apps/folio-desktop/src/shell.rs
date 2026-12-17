@@ -92,10 +92,6 @@ use crate::command_palette::PaletteCommand;
 use crate::diagnostics::{UnifiedDiagnostic, unify_diagnostics};
 use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
-use crate::git_panel::{
-    ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
-    lane_color, render_commit_detail, render_graph_lanes, status_letter,
-};
 use crate::icons::{FolioIcon, icon_theme_svg_element};
 use crate::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
 use crate::new_project_modal::{
@@ -110,16 +106,20 @@ use crate::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
 };
+use crate::vcs::{
+    ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
+    lane_color, render_commit_detail, render_graph_lanes, status_letter,
+};
 
 #[path = "settings/mod.rs"]
 mod settings;
 use crate::project_search::{SearchMatch, search_workspace};
-use crate::pty_terminal::{PtyTerminalSession, TerminalFontStyle};
 use crate::settings_view::{
     AppearanceSubSection, SettingsCategory, render_action_row, render_stepper_control,
     render_toggle_row, render_zed_section_header, render_zed_setting_row,
 };
 use crate::syntax_theme::apply_folio_highlight_theme;
+use crate::terminal::{PtyTerminalSession, TerminalFontStyle};
 use crate::themes::{
     apply_named_or_mode_theme, init_theme_registry, parse_swatch_color, theme_preview_colors,
     user_themes_dir,
