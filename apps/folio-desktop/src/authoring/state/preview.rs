@@ -11,6 +11,7 @@ use folio_authoring::runtime::RuntimeCommand;
 use folio_authoring::typst::{
     TypstCliEngine, discover_style_template, wrap_chapter_with_style,
 };
+use folio_extensions::infrastructure::engine_registry::find_engine_for_extension;
 use folio_intelligence::analyzer::default_analyzer;
 use folio_kernel::{
     Analyzer as _, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
@@ -111,11 +112,16 @@ impl FolioShell {
             return;
         }
 
-        if snapshot.format() == &DocumentFormat::TYPST {
-            if self.resolved_engine("typst").is_none() {
+        let ext = snapshot
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        if let Some(pkg) = find_engine_for_extension(&self.engine_catalog, ext).cloned() {
+            if self.resolved_engine(&pkg.id).is_none() {
                 let missing = PreviewContent::MissingEngine {
-                    engine_id: "typst".to_owned(),
-                    engine_name: "Typst".to_owned(),
+                    engine_id: pkg.id,
+                    engine_name: pkg.name,
                 };
                 self.doc_previews.insert(doc_id.clone(), missing.clone());
                 if is_active {
@@ -137,8 +143,9 @@ impl FolioShell {
             let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
             let resolver: Arc<dyn WorkspaceFileResolver> =
                 Arc::new(build_typst_resolver(workspace, doc_dir));
-            let compiled_snapshot = if let Some(style_rel) =
-                discover_style_template(workspace.root(), None) && let Ok(style_src) = std::fs::read_to_string(workspace.root().join(&style_rel))
+            let compiled_snapshot = if pkg.id == "typst"
+                && let Some(style_rel) = discover_style_template(workspace.root(), None)
+                && let Ok(style_src) = std::fs::read_to_string(workspace.root().join(&style_rel))
             {
                 let doc_rel = snapshot
                     .path()
@@ -380,7 +387,7 @@ impl FolioShell {
 
         Arc::make_mut(&mut self.typst_block_cache).insert(key.clone(), TypstBlockRender::Loading);
 
-        let typst_bin = Arc::clone(&self.active_typst_binary);
+        let typst_bin = self.engine_binary_slot("typst");
         let ws_root_shared = Arc::clone(&self.active_workspace_root);
         let task = cx.background_executor().spawn(async move {
             let engine = TypstCliEngine::from_shared(typst_bin, ws_root_shared);

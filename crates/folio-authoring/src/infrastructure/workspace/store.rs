@@ -121,6 +121,13 @@ impl Workspace {
                 }
                 self.walk_dir(&path, discovered, assets)?;
             } else if file_type.is_file() {
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".folio-tmp-"))
+                {
+                    continue;
+                }
                 let format = DocumentFormat::from_path(&path);
                 if !format.is_unknown() {
                     if let Ok(relative) = path.strip_prefix(&self.root) {

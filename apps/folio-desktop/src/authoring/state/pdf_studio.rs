@@ -523,7 +523,7 @@ impl FolioShell {
         }
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
-        let typst_bin = Arc::clone(&self.active_typst_binary);
+        let typst_bin = self.engine_binary_slot("typst");
         let ws_root_shared = Arc::clone(&self.active_workspace_root);
         self.pdf_studio.compiling = true;
         self.pdf_studio.error = None;
@@ -739,7 +739,7 @@ impl FolioShell {
         );
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
-        let typst_bin = Arc::clone(&self.active_typst_binary);
+        let typst_bin = self.engine_binary_slot("typst");
         let ws_root_shared = Arc::clone(&self.active_workspace_root);
         let receiver = cx.prompt_for_new_path(&default_dir, Some(&default_name));
 

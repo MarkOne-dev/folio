@@ -13,6 +13,43 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use folio_kernel::DomainError;
 use serde::{Deserialize, Serialize};
 
+/// How source text is passed to an external engine CLI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineInputMode {
+    /// Pipe source bytes to stdin (`-`).
+    #[default]
+    Stdin,
+    /// Stage source into a temporary file inside `/tmp` and pass `{input}`.
+    TempFile,
+}
+
+/// Output format produced by an engine's preview command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineOutputKind {
+    /// Paginated SVG files (`page-*.svg`) in `{out_dir}`.
+    #[default]
+    SvgPages,
+    /// Single PDF file in `{out_dir}` / `{out_file}`.
+    Pdf,
+    /// Single HTML document in `{out_file}`.
+    Html,
+}
+
+/// Declarative CLI invocation recipe for a document engine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineInvocationSpec {
+    /// How input is passed (`stdin` or `temp_file`).
+    pub input_mode: EngineInputMode,
+    /// Output format of `preview_args`.
+    pub output_kind: EngineOutputKind,
+    /// Arguments for preview compilation (supports `{input}`, `{root}`, `{out_dir}`, `{out_file}`).
+    pub preview_args: Vec<String>,
+    /// Arguments for PDF export (supports `{input}`, `{root}`, `{out_dir}`, `{out_file}`).
+    pub export_pdf_args: Vec<String>,
+}
+
 /// Known document engine descriptor and remotely discovered release versions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineRegistryPackage {
@@ -28,6 +65,9 @@ pub struct EngineRegistryPackage {
     pub repo: String,
     /// File extensions associated with this engine.
     pub extensions: Vec<String>,
+    /// Declarative CLI invocation recipe.
+    #[serde(default)]
+    pub invocation: EngineInvocationSpec,
     /// Available versions discovered from GitHub Releases (newest first).
     pub releases: Vec<EngineReleaseAsset>,
 }
@@ -106,6 +146,10 @@ struct BuiltinEngineSpec {
     binary_name: &'static str,
     repo: &'static str,
     extensions: &'static [&'static str],
+    input_mode: EngineInputMode,
+    output_kind: EngineOutputKind,
+    preview_args: &'static [&'static str],
+    export_pdf_args: &'static [&'static str],
 }
 
 const BUILTIN_ENGINES: &[BuiltinEngineSpec] = &[
@@ -116,6 +160,26 @@ const BUILTIN_ENGINES: &[BuiltinEngineSpec] = &[
         binary_name: "typst",
         repo: "typst/typst",
         extensions: &["typ"],
+        input_mode: EngineInputMode::Stdin,
+        output_kind: EngineOutputKind::SvgPages,
+        preview_args: &[
+            "compile",
+            "--format",
+            "svg",
+            "-",
+            "{out_dir}/page-{p}.svg",
+            "--root",
+            "{root}",
+        ],
+        export_pdf_args: &[
+            "compile",
+            "--format",
+            "pdf",
+            "-",
+            "{out_file}",
+            "--root",
+            "{root}",
+        ],
     },
     BuiltinEngineSpec {
         id: "tectonic",
@@ -124,6 +188,10 @@ const BUILTIN_ENGINES: &[BuiltinEngineSpec] = &[
         binary_name: "tectonic",
         repo: "tectonic-typesetting/tectonic",
         extensions: &["tex", "ltx"],
+        input_mode: EngineInputMode::TempFile,
+        output_kind: EngineOutputKind::Pdf,
+        preview_args: &["-X", "compile", "{input}", "--outdir", "{out_dir}"],
+        export_pdf_args: &["-X", "compile", "{input}", "--outdir", "{out_dir}"],
     },
     BuiltinEngineSpec {
         id: "pandoc",
@@ -131,9 +199,83 @@ const BUILTIN_ENGINES: &[BuiltinEngineSpec] = &[
         description: "Universal markup and document format converter",
         binary_name: "pandoc",
         repo: "jgm/pandoc",
-        extensions: &["md", "rst", "org"],
+        extensions: &["rst", "org"],
+        input_mode: EngineInputMode::Stdin,
+        output_kind: EngineOutputKind::Html,
+        preview_args: &["-t", "html5", "-o", "{out_file}"],
+        export_pdf_args: &["-o", "{out_file}"],
     },
 ];
+
+impl BuiltinEngineSpec {
+    fn to_package(&self, releases: Vec<EngineReleaseAsset>) -> EngineRegistryPackage {
+        EngineRegistryPackage {
+            id: self.id.to_owned(),
+            name: self.name.to_owned(),
+            description: self.description.to_owned(),
+            binary_name: self.binary_name.to_owned(),
+            repo: self.repo.to_owned(),
+            extensions: self.extensions.iter().map(|s| (*s).to_owned()).collect(),
+            invocation: EngineInvocationSpec {
+                input_mode: self.input_mode,
+                output_kind: self.output_kind,
+                preview_args: self.preview_args.iter().map(|s| (*s).to_owned()).collect(),
+                export_pdf_args: self
+                    .export_pdf_args
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+            },
+            releases,
+        }
+    }
+}
+
+/// Returns the cache file path for the engine catalog (`~/.folio/cache/engines.json`).
+#[must_use]
+pub fn engine_catalog_cache_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".folio")
+        .join("cache")
+        .join("engines.json")
+}
+
+/// Loads the cached engine catalog from disk, falling back to [`default_engine_packages`].
+#[must_use]
+pub fn load_cached_engine_catalog() -> Vec<EngineRegistryPackage> {
+    let path = engine_catalog_cache_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return default_engine_packages();
+    };
+    serde_json::from_str::<Vec<EngineRegistryPackage>>(&raw)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(default_engine_packages)
+}
+
+/// Persists the engine catalog to `~/.folio/cache/engines.json`.
+pub fn save_engine_catalog(packages: &[EngineRegistryPackage]) {
+    let path = engine_catalog_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(packages) {
+        let _ = fs::write(path, json);
+    }
+}
+
+/// Finds the first engine package in `catalog` supporting `ext` (case-insensitive, without dot).
+#[must_use]
+pub fn find_engine_for_extension<'a>(
+    catalog: &'a [EngineRegistryPackage],
+    ext: &str,
+) -> Option<&'a EngineRegistryPackage> {
+    let clean = ext.trim().trim_start_matches('.');
+    catalog
+        .iter()
+        .find(|pkg| pkg.extensions.iter().any(|e| e.eq_ignore_ascii_case(clean)))
+}
 
 /// Returns the root directory for Folio-managed toolchains (`~/.folio/toolchains`).
 #[must_use]
@@ -149,15 +291,7 @@ pub fn toolchains_root() -> PathBuf {
 pub fn default_engine_packages() -> Vec<EngineRegistryPackage> {
     BUILTIN_ENGINES
         .iter()
-        .map(|spec| EngineRegistryPackage {
-            id: spec.id.to_owned(),
-            name: spec.name.to_owned(),
-            description: spec.description.to_owned(),
-            binary_name: spec.binary_name.to_owned(),
-            repo: spec.repo.to_owned(),
-            extensions: spec.extensions.iter().map(|s| (*s).to_owned()).collect(),
-            releases: Vec::new(),
-        })
+        .map(|spec| spec.to_package(Vec::new()))
         .collect()
 }
 
@@ -173,24 +307,18 @@ pub fn fetch_engine_catalog() -> Vec<EngineRegistryPackage> {
         .build()
         .ok();
 
-    BUILTIN_ENGINES
+    let catalog: Vec<EngineRegistryPackage> = BUILTIN_ENGINES
         .iter()
         .map(|spec| {
             let releases = client
                 .as_ref()
                 .map(|c| fetch_repo_releases(c, spec.id, spec.repo))
                 .unwrap_or_default();
-            EngineRegistryPackage {
-                id: spec.id.to_owned(),
-                name: spec.name.to_owned(),
-                description: spec.description.to_owned(),
-                binary_name: spec.binary_name.to_owned(),
-                repo: spec.repo.to_owned(),
-                extensions: spec.extensions.iter().map(|s| (*s).to_owned()).collect(),
-                releases,
-            }
+            spec.to_package(releases)
         })
-        .collect()
+        .collect();
+    save_engine_catalog(&catalog);
+    catalog
 }
 
 fn fetch_repo_releases(

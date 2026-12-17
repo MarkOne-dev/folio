@@ -45,6 +45,8 @@ pub struct DocumentFormat(Cow<'static, str>);
 impl DocumentFormat {
     /// Typst source document (`.typ`).
     pub const TYPST: Self = Self::from_static("typst");
+    /// LaTeX source document (`.tex`, `.ltx`).
+    pub const LATEX: Self = Self::from_static("latex");
     /// Markdown or MDX document (`.md`, `.markdown`, `.mdx`).
     pub const MARKDOWN: Self = Self::from_static("markdown");
     /// `AsciiDoc` document (`.adoc`, `.asciidoc`).
@@ -75,6 +77,8 @@ impl DocumentFormat {
 
         if ext.eq_ignore_ascii_case("typ") {
             Self::TYPST
+        } else if ext.eq_ignore_ascii_case("tex") || ext.eq_ignore_ascii_case("ltx") {
+            Self::LATEX
         } else if ext.eq_ignore_ascii_case("md")
             || ext.eq_ignore_ascii_case("markdown")
             || ext.eq_ignore_ascii_case("mdx")

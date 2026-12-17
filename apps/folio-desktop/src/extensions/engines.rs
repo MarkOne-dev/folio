@@ -30,11 +30,25 @@ impl FolioShell {
         )
     }
 
-    /// Synchronizes the shared dynamic binary and workspace root handles used by CLI engines.
+    /// Returns the shared binary slot for `engine_id`.
+    #[must_use]
+    pub(crate) fn engine_binary_slot(
+        &self,
+        engine_id: &str,
+    ) -> std::sync::Arc<std::sync::RwLock<Option<std::path::PathBuf>>> {
+        self.active_engine_binaries
+            .get(engine_id)
+            .cloned()
+            .unwrap_or_else(|| std::sync::Arc::new(std::sync::RwLock::new(None)))
+    }
+
+    /// Synchronizes all shared dynamic binary slots and workspace root used by CLI engines.
     pub(crate) fn sync_active_engine_paths(&self) {
-        let typst_bin = self.resolved_engine("typst").map(|r| r.binary_path);
-        if let Ok(mut guard) = self.active_typst_binary.write() {
-            *guard = typst_bin;
+        for (engine_id, slot) in &self.active_engine_binaries {
+            let resolved = self.resolved_engine(engine_id).map(|r| r.binary_path);
+            if let Ok(mut guard) = slot.write() {
+                *guard = resolved;
+            }
         }
         let ws_root = self.workspace.as_ref().map(|w| w.root().to_path_buf());
         if let Ok(mut guard) = self.active_workspace_root.write() {

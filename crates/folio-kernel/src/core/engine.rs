@@ -15,6 +15,12 @@ impl EngineId {
         Self(Cow::Borrowed(id))
     }
 
+    /// Creates an engine identifier from an owned or static string.
+    #[must_use]
+    pub fn new(id: impl Into<Cow<'static, str>>) -> Self {
+        Self(id.into())
+    }
+
     /// Returns the identifier as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
