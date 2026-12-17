@@ -2364,6 +2364,7 @@ dependencies = [
  "folio-intelligence",
  "folio-kernel",
  "folio-runtime",
+ "folio-settings",
  "folio-terminal",
  "folio-vcs",
  "folio-workspace",
@@ -2441,11 +2442,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-settings"
+version = "0.1.0"
+dependencies = [
+ "folio-config",
+ "folio-i18n",
+ "folio-kernel",
+ "serde",
+]
+
+[[package]]
 name = "folio-terminal"
 version = "0.1.0"
 dependencies = [
  "folio-kernel",
- "portable-pty",
  "serde",
 ]
 

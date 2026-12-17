@@ -23,6 +23,7 @@ folio-workspace = { path = "crates/folio-workspace" }
 folio-analyzer = { path = "crates/folio-analyzer" }
 folio-engine-typst = { path = "crates/folio-engine-typst" }
 folio-runtime = { path = "crates/folio-runtime" }
+folio-settings = { path = "crates/folio-settings" }
 folio-vcs = { path = "crates/folio-vcs" }
 alacritty_terminal = "0.26"
 dirs = "7"

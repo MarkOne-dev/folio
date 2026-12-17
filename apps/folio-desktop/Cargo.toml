@@ -26,6 +26,7 @@ folio-i18n.workspace = true
 folio-intelligence.workspace = true
 folio-kernel.workspace = true
 folio-runtime.workspace = true
+folio-settings.workspace = true
 folio-terminal.workspace = true
 folio-vcs.workspace = true
 folio-workspace.workspace = true
