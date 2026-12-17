@@ -159,6 +159,19 @@ pub struct PdfStudioState {
     pub design_category_filter: Option<DesignPackageCategory>,
     /// Show only active design libraries in Design tab.
     pub design_only_active: bool,
+    /// Lazy disk-cached visual previews for Typst Universe packages keyed by package ID.
+    pub design_previews: HashMap<String, DesignPreviewEntry>,
+}
+
+/// Cached visual preview state for a Design Library package.
+#[derive(Clone, Debug)]
+pub enum DesignPreviewEntry {
+    /// Background download or micro-render in flight.
+    Loading,
+    /// Decoded preview image ready to display in `HoverCard`.
+    Ready(Arc<Image>),
+    /// No thumbnail or engine available for this package.
+    Unavailable,
 }
 
 impl PdfStudioState {
@@ -296,6 +309,8 @@ pub struct PdfLayoutCallbacks {
     pub set_design_category: PdfActionCb<Option<DesignPackageCategory>>,
     /// Toggle "Active only" filter in Design tab.
     pub toggle_design_only_active: PdfClickCb,
+    /// Trigger lazy background preview loading/rendering for a design package ID.
+    pub ensure_design_preview: PdfActionCb<String>,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.

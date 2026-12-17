@@ -58,6 +58,12 @@ pub struct DesignLibraryPackage {
     pub repo: String,
     /// Typst code injected inside `templates/style.typ` when enabled.
     pub style_snippet: String,
+    /// Optional remote preview thumbnail URL (e.g. `thumbnail.png` in `typst/packages`).
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    /// Optional self-contained snippet for local micro-render preview fallback.
+    #[serde(default)]
+    pub example_snippet: Option<String>,
 }
 
 struct BuiltinDesignSpec {
@@ -67,6 +73,7 @@ struct BuiltinDesignSpec {
     default_version: &'static str,
     description: &'static str,
     snippet_template: &'static str,
+    example_template: &'static str,
 }
 
 const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
@@ -77,6 +84,7 @@ const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
         default_version: "1.3.0",
         description: "Modern code blocks with language badges, line numbers, and copy-ready framing",
         snippet_template: "#import \"@preview/codly:{ver}\": *\n#show: codly-init.with()",
+        example_template: "#set page(width: 240pt, height: auto, margin: 8pt)\n#import \"@preview/codly:{ver}\": *\n#show: codly-init.with()\n```rust\nfn main() { println!(\"Hello Folio\"); }\n```",
     },
     BuiltinDesignSpec {
         id: "showybox",
@@ -85,6 +93,7 @@ const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
         default_version: "2.0.4",
         description: "Colorful, customizable rounded callout boxes and framed containers",
         snippet_template: "#import \"@preview/showybox:{ver}\": showybox",
+        example_template: "#set page(width: 240pt, height: auto, margin: 8pt)\n#import \"@preview/showybox:{ver}\": showybox\n#showybox(title: \"Note\", frame: (border-color: blue, title-color: blue.lighten(80%)))[Styled callout container]",
     },
     BuiltinDesignSpec {
         id: "gentle-clues",
@@ -93,6 +102,7 @@ const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
         default_version: "1.2.0",
         description: "Clean admonitions for info, tip, warning, quote, and task callouts",
         snippet_template: "#import \"@preview/gentle-clues:{ver}\": *",
+        example_template: "#set page(width: 240pt, height: auto, margin: 8pt)\n#import \"@preview/gentle-clues:{ver}\": info\n#info[Clean admonition callout in Folio.]",
     },
     BuiltinDesignSpec {
         id: "cetz",
@@ -101,6 +111,7 @@ const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
         default_version: "0.3.4",
         description: "TikZ-inspired 2D vector drawing and canvas library for Typst",
         snippet_template: "#import \"@preview/cetz:{ver}\"",
+        example_template: "#set page(width: 220pt, height: auto, margin: 8pt)\n#import \"@preview/cetz:{ver}\"\n#cetz.canvas({ import cetz.draw: *; circle((0,0), radius: 0.8, stroke: blue); rect((1.2,-0.6), (2.4,0.6), stroke: teal) })",
     },
     BuiltinDesignSpec {
         id: "fletcher",
@@ -109,6 +120,7 @@ const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
         default_version: "0.5.7",
         description: "Commutative diagrams, flowcharts, and node-edge graphs built on CeTZ",
         snippet_template: "#import \"@preview/fletcher:{ver}\" as fletcher: diagram, node, edge",
+        example_template: "#set page(width: 220pt, height: auto, margin: 8pt)\n#import \"@preview/fletcher:{ver}\" as fletcher: diagram, node, edge\n#diagram(node((0,0))[Input], edge(\"->\"), node((1,0))[PDF])",
     },
     BuiltinDesignSpec {
         id: "lilaq",
@@ -117,6 +129,7 @@ const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
         default_version: "0.2.0",
         description: "Scientific data visualization, line/bar/scatter plots for Typst",
         snippet_template: "#import \"@preview/lilaq:{ver}\" as lq",
+        example_template: "#set page(width: 240pt, height: auto, margin: 8pt)\n#import \"@preview/lilaq:{ver}\" as lq\n#lq.diagram(width: 190pt, height: 90pt, lq.plot((1, 2, 3, 4), (2, 5, 3, 7)))",
     },
     BuiltinDesignSpec {
         id: "tablem",
@@ -125,12 +138,18 @@ const BUILTIN_DESIGN_SPECS: &[BuiltinDesignSpec] = &[
         default_version: "0.2.0",
         description: "Clean Markdown-like table syntax and styled data grids inside Typst",
         snippet_template: "#import \"@preview/tablem:{ver}\": tablem",
+        example_template: "#set page(width: 220pt, height: auto, margin: 8pt)\n#import \"@preview/tablem:{ver}\": tablem\n#tablem[| Engine | Speed |\n| --- | --- |\n| Typst | Fast |]",
     },
 ];
 
 impl BuiltinDesignSpec {
     fn to_package(&self, version: String) -> DesignLibraryPackage {
         let style_snippet = self.snippet_template.replace("{ver}", &version);
+        let example_snippet = Some(self.example_template.replace("{ver}", &version));
+        let preview_url = Some(format!(
+            "https://raw.githubusercontent.com/typst/packages/main/packages/preview/{}/{version}/thumbnail.png",
+            self.id
+        ));
         DesignLibraryPackage {
             id: self.id.to_owned(),
             name: self.name.to_owned(),
@@ -140,6 +159,8 @@ impl BuiltinDesignSpec {
             description: self.description.to_owned(),
             repo: "typst/packages".to_owned(),
             style_snippet,
+            preview_url,
+            example_snippet,
         }
     }
 }
@@ -177,12 +198,41 @@ pub fn load_cached_design_catalog() -> Vec<DesignLibraryPackage> {
     if cached.is_empty() {
         return defaults;
     }
+    for pkg in &mut cached {
+        if pkg.preview_url.is_none() {
+            pkg.preview_url = Some(format!(
+                "https://raw.githubusercontent.com/typst/packages/main/packages/preview/{}/{}/thumbnail.png",
+                pkg.id, pkg.version
+            ));
+        }
+        if pkg.example_snippet.is_none()
+            && let Some(def) = defaults.iter().find(|d| d.id == pkg.id)
+        {
+            pkg.example_snippet = def.example_snippet.as_ref().map(|_| {
+                BUILTIN_DESIGN_SPECS
+                    .iter()
+                    .find(|s| s.id == pkg.id)
+                    .map_or_else(String::new, |s| s.example_template.replace("{ver}", &pkg.version))
+            });
+        }
+    }
     for def in defaults {
         if !cached.iter().any(|p| p.id == def.id) {
             cached.push(def);
         }
     }
     cached
+}
+
+/// Cross-platform disk cache path for a rendered/downloaded design preview PNG.
+#[must_use]
+pub fn design_preview_cache_path(engine_id: &str, pkg_id: &str, version: &str) -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("folio")
+        .join("design_previews")
+        .join(engine_id)
+        .join(format!("{pkg_id}-{version}.png"))
 }
 
 /// Saves the design catalog to `~/.folio/cache/design_packages.json`.
@@ -267,6 +317,10 @@ pub fn parse_typst_universe_index(raw: &str) -> Result<Vec<DesignLibraryPackage>
         }
         let category = classify_universe_package(&name, entry.description.as_deref(), &entry.categories);
         let style_snippet = format!("#import \"@preview/{name}:{}\": *", entry.version);
+        let preview_url = Some(format!(
+            "https://raw.githubusercontent.com/typst/packages/main/packages/preview/{name}/{}/thumbnail.png",
+            entry.version
+        ));
         catalog.push(DesignLibraryPackage {
             id: name.clone(),
             name,
@@ -278,6 +332,8 @@ pub fn parse_typst_universe_index(raw: &str) -> Result<Vec<DesignLibraryPackage>
                 .unwrap_or_else(|| "Typst Universe @preview package".to_owned()),
             repo: "typst/packages".to_owned(),
             style_snippet,
+            preview_url,
+            example_snippet: None,
         });
     }
 
