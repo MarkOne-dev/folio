@@ -41,6 +41,8 @@ pub trait ProjectTemplate: Send + Sync {
     fn preview_tree(&self) -> &'static str;
     /// Project-relative entry file opened automatically after creation.
     fn entry_file(&self) -> &'static str;
+    /// External engine toolchain IDs required by this template (e.g. `["typst"]`, `["tectonic"]`).
+    fn required_engines(&self) -> &'static [&'static str];
     /// Generates all files for the project given its display name.
     fn files(&self, project_name: &str) -> Vec<TemplateFile>;
 }
@@ -65,6 +67,7 @@ impl TemplateRegistry {
     pub fn with_defaults() -> Self {
         let mut registry = Self::new();
         registry.register(TypstTemplate);
+        registry.register(LatexTemplate);
         registry.register(MarkdownTemplate);
         registry.register(DualTemplate);
         registry.register(HybridTemplate);
@@ -230,6 +233,9 @@ impl ProjectTemplate for TypstTemplate {
     fn entry_file(&self) -> &'static str {
         "main.typ"
     }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["typst"]
+    }
     fn files(&self, project_name: &str) -> Vec<TemplateFile> {
         vec![
             TemplateFile {
@@ -294,6 +300,9 @@ impl ProjectTemplate for MarkdownTemplate {
     fn entry_file(&self) -> &'static str {
         "content/index.md"
     }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn files(&self, project_name: &str) -> Vec<TemplateFile> {
         vec![
             TemplateFile {
@@ -349,6 +358,9 @@ impl ProjectTemplate for DualTemplate {
     }
     fn entry_file(&self) -> &'static str {
         "markdown/index.md"
+    }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["typst"]
     }
     fn files(&self, project_name: &str) -> Vec<TemplateFile> {
         vec![
@@ -428,6 +440,9 @@ impl ProjectTemplate for HybridTemplate {
     fn entry_file(&self) -> &'static str {
         "content/index.md"
     }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["pandoc", "typst"]
+    }
     fn files(&self, project_name: &str) -> Vec<TemplateFile> {
         vec![
             TemplateFile {
@@ -472,6 +487,59 @@ impl ProjectTemplate for HybridTemplate {
     }
 }
 
+struct LatexTemplate;
+
+impl ProjectTemplate for LatexTemplate {
+    fn id(&self) -> &'static str {
+        "latex"
+    }
+    fn title(&self) -> &'static str {
+        "LaTeX (Tectonic)"
+    }
+    fn subtitle(&self) -> &'static str {
+        ".tex · Academic & PDF"
+    }
+    fn preview_tree(&self) -> &'static str {
+        "├── .folio/\n│   └── config.toml\n├── assets/\n│   └── images/\n├── chapters/\n│   └── 01-intro.tex\n├── outputs/\n├── main.tex\n└── README.md"
+    }
+    fn entry_file(&self) -> &'static str {
+        "main.tex"
+    }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["tectonic"]
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: "README.md",
+                contents: common_readme(project_name, "LaTeX (Tectonic)"),
+            },
+            TemplateFile {
+                path: "assets/images/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "outputs/.gitkeep",
+                contents: String::new(),
+            },
+            TemplateFile {
+                path: "main.tex",
+                contents: format!(
+                    "\\documentclass[11pt,a4paper]{{article}}\n\\usepackage[utf8]{{inputenc}}\n\\title{{{project_name}}}\n\\date{{\\today}}\n\n\\begin{{document}}\n\\maketitle\n\\input{{chapters/01-intro}}\n\\end{{document}}\n"
+                ),
+            },
+            TemplateFile {
+                path: "chapters/01-intro.tex",
+                contents: "\\section{Introduction}\nWrite your LaTeX chapter here.\n".to_owned(),
+            },
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,7 +560,7 @@ mod tests {
     fn scaffold_project_should_create_all_four_templates_and_refuse_overwrite()
     -> Result<(), Box<dyn std::error::Error>> {
         let registry = TemplateRegistry::with_defaults();
-        assert_eq!(registry.all().len(), 4);
+        assert_eq!(registry.all().len(), 5);
 
         let base = std::env::temp_dir().join(format!("folio-scaffold-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
@@ -502,7 +570,7 @@ mod tests {
             let result = scaffold_project(&base, tpl.id(), tpl.as_ref(), false)?;
             assert!(result.root.join(&result.entry_file).is_file());
             assert!(result.root.join(".folio/config.toml").is_file());
-            if tpl.id() != "markdown" {
+            if tpl.id() != "markdown" && tpl.id() != "latex" {
                 assert!(result.root.join(".folio/pdf.toml").is_file());
             }
             assert!(matches!(

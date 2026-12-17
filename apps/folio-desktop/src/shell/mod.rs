@@ -42,7 +42,8 @@ use crate::agent::panel::AgentPanelState;
 use crate::authoring::PaneEditor;
 use crate::authoring::file_tree::FileTree;
 use crate::authoring::new_project_modal::{
-    NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
+    NewProjectActions, NewProjectLabels, NewProjectViewState, RequiredEngineStatus,
+    render_new_project_modal,
 };
 use crate::authoring::pane_tree::{DropPlacement, PaneId, PaneTab, PaneTree};
 use crate::authoring::pdf_studio::PdfStudioState;
@@ -527,13 +528,18 @@ impl Render for FolioShell {
                 create_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CREATE)),
                 cancel_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CANCEL)),
             };
-            let needs_typst = self.new_project_template_id.contains("typst");
-            let required_engine_id = needs_typst.then_some("typst");
-            let resolved_engine_ver = required_engine_id
-                .and_then(|id| self.resolved_engine(id))
-                .map(|r| r.version);
-            let engine_installing = required_engine_id
-                .is_some_and(|id| self.engine_installing.contains(id));
+            let required_engine_ids = self
+                .template_registry
+                .find(&self.new_project_template_id)
+                .map_or(&[][..], |t| t.required_engines());
+            let required_engines: Vec<RequiredEngineStatus<'_>> = required_engine_ids
+                .iter()
+                .map(|&engine_id| RequiredEngineStatus {
+                    engine_id,
+                    installed_version: self.resolved_engine(engine_id).map(|r| r.version),
+                    installing: self.engine_installing.contains(engine_id),
+                })
+                .collect();
 
             let view_state = NewProjectViewState {
                 name_input: &self.new_project_name_input,
@@ -542,11 +548,10 @@ impl Render for FolioShell {
                 selected_template_id: &self.new_project_template_id,
                 init_git: self.new_project_init_git,
                 error: self.new_project_error.as_deref(),
-                required_engine_id,
-                engine_version: resolved_engine_ver.as_deref(),
-                engine_installing,
+                required_engines: &required_engines,
             };
             let this_for_tpl = cx.entity();
+            let this_for_eng = cx.entity();
             let actions = NewProjectActions {
                 select_template: move |id: String, _: &mut Window, cx: &mut App| {
                     this_for_tpl.update(cx, |shell, cx| {
@@ -563,9 +568,11 @@ impl Render for FolioShell {
                     this.new_project_init_git = *checked;
                     cx.notify();
                 }),
-                install_engine: cx.listener(|this, _, _, cx| {
-                    this.install_engine_toolchain_action("typst".to_owned(), None, cx);
-                }),
+                install_engine: move |engine_id: String, _: &mut Window, cx: &mut App| {
+                    this_for_eng.update(cx, |shell, cx| {
+                        shell.install_engine_toolchain_action(engine_id, None, cx);
+                    });
+                },
             };
             render_new_project_modal(&self.template_registry, &view_state, &labels, actions, cx)
                 .into_any_element()

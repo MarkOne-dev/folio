@@ -58,6 +58,16 @@ pub struct NewProjectActions<S, B, Cr, Cl, K, G, Ie> {
     pub install_engine: Ie,
 }
 
+/// Status of a single external engine required by the selected template.
+pub struct RequiredEngineStatus<'a> {
+    /// Engine identifier (`"typst"`, `"tectonic"`, `"pandoc"`).
+    pub engine_id: &'a str,
+    /// Installed version string, or `None` if missing.
+    pub installed_version: Option<String>,
+    /// Whether this engine is currently installing.
+    pub installing: bool,
+}
+
 /// Snapshot of modal state needed for rendering.
 pub struct NewProjectViewState<'a> {
     /// Project name text input entity.
@@ -72,12 +82,8 @@ pub struct NewProjectViewState<'a> {
     pub init_git: bool,
     /// Optional validation/creation error shown inline.
     pub error: Option<&'a str>,
-    /// Engine ID required by the selected template (e.g. `"typst"`), if any.
-    pub required_engine_id: Option<&'a str>,
-    /// Installed version of the required engine, or `None` if missing.
-    pub engine_version: Option<&'a str>,
-    /// Whether the required engine is currently installing.
-    pub engine_installing: bool,
+    /// External engine toolchains required by the selected template.
+    pub required_engines: &'a [RequiredEngineStatus<'a>],
 }
 
 #[derive(Default)]
@@ -194,9 +200,10 @@ where
     Cl: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     K: Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
     G: Fn(&bool, &mut Window, &mut App) + 'static,
-    Ie: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    Ie: Fn(String, &mut Window, &mut App) + 'static,
 {
     let on_select = Rc::new(actions.select_template);
+    let on_install_engine = Rc::new(actions.install_engine);
     let on_close_bg = Rc::new(actions.close);
     let on_close_x = Rc::clone(&on_close_bg);
     let on_close_btn = Rc::clone(&on_close_bg);
@@ -262,7 +269,7 @@ where
                     .truncate()
                     .child(SharedString::from(tpl.subtitle())),
             );
-        if idx < 2 {
+        if idx < 3 {
             row_top = row_top.child(card);
         } else {
             row_bottom = row_bottom.child(card);
@@ -407,61 +414,74 @@ where
                         )
                         .child(render_template_tree(&selected_files, cx)),
                 )
-                .children(state.required_engine_id.map(|engine_id| {
-                    let is_ready = state.engine_version.is_some();
-                    div()
-                        .w_full()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(if is_ready {
-                            cx.theme().border
-                        } else {
-                            cx.theme().warning
-                        })
-                        .bg(cx.theme().secondary)
-                        .child(
+                .children((!state.required_engines.is_empty()).then(|| {
+                    let mut col = div().w_full().v_flex().gap_1p5();
+                    for eng in state.required_engines {
+                        let is_ready = eng.installed_version.is_some();
+                        let eng_id = eng.engine_id.to_owned();
+                        let install_cb = Rc::clone(&on_install_engine);
+                        col = col.child(
                             div()
+                                .w_full()
                                 .h_flex()
                                 .items_center()
-                                .gap_1p5()
-                                .text_xs()
-                                .text_color(if is_ready {
-                                    cx.theme().success
+                                .justify_between()
+                                .gap_2()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(if is_ready {
+                                    cx.theme().border
                                 } else {
                                     cx.theme().warning
                                 })
-                                .child(if let Some(ver) = state.engine_version {
-                                    format!("● Engine ready: {engine_id} ({ver})")
-                                } else {
-                                    format!("○ {engine_id} engine is not installed")
-                                }),
-                        )
-                        .children((!is_ready).then(|| {
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .children(state.engine_installing.then(|| {
-                                    Spinner::new().xsmall().color(cx.theme().primary)
-                                }))
+                                .bg(cx.theme().secondary)
                                 .child(
-                                    Button::new("new-project-install-engine")
-                                        .primary()
-                                        .xsmall()
-                                        .label(if state.engine_installing {
-                                            "Installing…".to_owned()
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .text_color(if is_ready {
+                                            cx.theme().success
                                         } else {
-                                            format!("Install {engine_id}")
+                                            cx.theme().warning
                                         })
-                                        .on_click(actions.install_engine),
+                                        .child(if let Some(ver) = &eng.installed_version {
+                                            format!("● Engine ready: {} ({ver})", eng.engine_id)
+                                        } else {
+                                            format!("○ {} engine is not installed", eng.engine_id)
+                                        }),
                                 )
-                        }))
+                                .children((!is_ready).then(|| {
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .children(eng.installing.then(|| {
+                                            Spinner::new().xsmall().color(cx.theme().primary)
+                                        }))
+                                        .child(
+                                            Button::new(ElementId::Name(
+                                                format!("new-project-install-{}", eng.engine_id)
+                                                    .into(),
+                                            ))
+                                            .primary()
+                                            .xsmall()
+                                            .label(if eng.installing {
+                                                "Installing…".to_owned()
+                                            } else {
+                                                format!("Install {}", eng.engine_id)
+                                            })
+                                            .on_click(move |_, win, app| {
+                                                install_cb(eng_id.clone(), win, app);
+                                            }),
+                                        )
+                                })),
+                        );
+                    }
+                    col
                 }))
                 .child(
                     div()
