@@ -11,7 +11,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::AgentError;
+use folio_kernel::DomainError;
 
 /// Official Zed Extensions API endpoint.
 pub const ZED_EXTENSIONS_API_URL: &str = "https://api.zed.dev/extensions";
@@ -248,22 +248,26 @@ pub fn load_cached_icon_theme_registry() -> Vec<ZedIconThemeExtension> {
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] if the HTTP request or JSON parsing fails.
-pub fn fetch_icon_theme_registry() -> Result<Vec<ZedIconThemeExtension>, AgentError> {
+/// Returns [`DomainError`] if the HTTP request or JSON parsing fails.
+pub fn fetch_icon_theme_registry() -> Result<Vec<ZedIconThemeExtension>, DomainError> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("Folio-IconTheme-Client/0.1")
         .build()
-        .map_err(|err| AgentError::Provider(err.to_string()))?;
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
 
     let url = format!("{ZED_EXTENSIONS_API_URL}?max_schema_version=1");
     let body = client
         .get(&url)
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|err| AgentError::Provider(format!("Icon theme registry fetch failed: {err}")))?
+        .map_err(|err| {
+            DomainError::Infrastructure(format!("Icon theme registry fetch failed: {err}"))
+        })?
         .text()
-        .map_err(|err| AgentError::Provider(format!("Failed reading registry body: {err}")))?;
+        .map_err(|err| {
+            DomainError::Infrastructure(format!("Failed reading registry body: {err}"))
+        })?;
 
     let mut exts = parse_icon_theme_extensions(&body)?;
     exts.sort_by_key(|a| std::cmp::Reverse(a.download_count));
@@ -278,9 +282,10 @@ pub fn fetch_icon_theme_registry() -> Result<Vec<ZedIconThemeExtension>, AgentEr
     Ok(exts)
 }
 
-fn parse_icon_theme_extensions(body: &str) -> Result<Vec<ZedIconThemeExtension>, AgentError> {
-    let parsed = serde_json::from_str::<ExtensionsResponse>(body)
-        .map_err(|err| AgentError::Provider(format!("Invalid Zed extensions JSON: {err}")))?;
+fn parse_icon_theme_extensions(body: &str) -> Result<Vec<ZedIconThemeExtension>, DomainError> {
+    let parsed = serde_json::from_str::<ExtensionsResponse>(body).map_err(|err| {
+        DomainError::Infrastructure(format!("Invalid Zed extensions JSON: {err}"))
+    })?;
     let all = match parsed {
         ExtensionsResponse::Wrapped { data } | ExtensionsResponse::List(data) => data,
     };
@@ -320,10 +325,11 @@ pub fn discover_installed_icon_theme_ids() -> BTreeSet<String> {
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] if downloading or extracting fails.
-pub fn install_icon_theme_package(ext: &ZedIconThemeExtension) -> Result<PathBuf, AgentError> {
-    let root = icon_themes_install_root()
-        .ok_or_else(|| AgentError::Provider("Cannot determine local data directory".to_owned()))?;
+/// Returns [`DomainError`] if downloading or extracting fails.
+pub fn install_icon_theme_package(ext: &ZedIconThemeExtension) -> Result<PathBuf, DomainError> {
+    let root = icon_themes_install_root().ok_or_else(|| {
+        DomainError::Infrastructure("Cannot determine local data directory".to_owned())
+    })?;
     let dest_dir = root.join(&ext.id);
     let _ = fs::remove_dir_all(&dest_dir);
     fs::create_dir_all(&dest_dir)?;
@@ -332,7 +338,7 @@ pub fn install_icon_theme_package(ext: &ZedIconThemeExtension) -> Result<PathBuf
         .timeout(std::time::Duration::from_secs(60))
         .user_agent("Folio-IconTheme-Client/0.1")
         .build()
-        .map_err(|err| AgentError::Provider(err.to_string()))?;
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
 
     let download_url = format!("{ZED_EXTENSIONS_API_URL}/{}/download", ext.id);
     let bytes = match client
@@ -352,13 +358,13 @@ pub fn install_icon_theme_package(ext: &ZedIconThemeExtension) -> Result<PathBuf
                     .and_then(reqwest::blocking::Response::error_for_status)
                     .and_then(reqwest::blocking::Response::bytes)
                     .map_err(|_| {
-                        AgentError::Provider(format!(
+                        DomainError::Infrastructure(format!(
                             "Failed downloading {} ({primary_err})",
                             ext.id
                         ))
                     })?
             } else {
-                return Err(AgentError::Provider(format!(
+                return Err(DomainError::Infrastructure(format!(
                     "Failed downloading {} ({primary_err})",
                     ext.id
                 )));
@@ -381,7 +387,7 @@ pub fn install_icon_theme_package(ext: &ZedIconThemeExtension) -> Result<PathBuf
 
     if !status.success() {
         let _ = fs::remove_dir_all(&dest_dir);
-        return Err(AgentError::Provider(format!(
+        return Err(DomainError::Infrastructure(format!(
             "Failed to extract icon theme archive for {}",
             ext.id
         )));
@@ -407,7 +413,7 @@ pub fn install_icon_theme_package(ext: &ZedIconThemeExtension) -> Result<PathBuf
 
     if !dest_dir.join("icon_themes").is_dir() {
         let _ = fs::remove_dir_all(&dest_dir);
-        return Err(AgentError::Provider(format!(
+        return Err(DomainError::Infrastructure(format!(
             "Extension {} does not contain an `icon_themes/` directory",
             ext.id
         )));
@@ -420,8 +426,8 @@ pub fn install_icon_theme_package(ext: &ZedIconThemeExtension) -> Result<PathBuf
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] if directory deletion fails.
-pub fn uninstall_icon_theme_package(id: &str) -> Result<(), AgentError> {
+/// Returns [`DomainError`] if directory deletion fails.
+pub fn uninstall_icon_theme_package(id: &str) -> Result<(), DomainError> {
     let Some(root) = icon_themes_install_root() else {
         return Ok(());
     };

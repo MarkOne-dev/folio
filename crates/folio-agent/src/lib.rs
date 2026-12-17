@@ -2,10 +2,8 @@
 //! safe file tools with checkpoints, and project migration detection for Folio.
 
 pub mod acp;
-pub mod acp_registry;
-pub mod icon_theme_registry;
+pub use folio_extensions::infrastructure::{acp_registry, icon_theme_registry, lsp_registry};
 pub mod lsp;
-pub mod lsp_registry;
 pub mod migration;
 pub mod provider;
 pub mod runtime;
@@ -27,4 +25,7 @@ pub enum AgentError {
     /// Missing API key or invalid configuration.
     #[error("configuration error: {0}")]
     Config(String),
+    /// Error propagated from a shared domain/extension layer.
+    #[error(transparent)]
+    Domain(#[from] folio_kernel::DomainError),
 }

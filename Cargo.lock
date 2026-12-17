@@ -2298,6 +2298,8 @@ dependencies = [
  "folio-config",
  "folio-core",
  "folio-engine-typst",
+ "folio-extensions",
+ "folio-kernel",
  "folio-workspace",
  "reqwest",
  "serde",
@@ -2344,7 +2346,9 @@ dependencies = [
  "folio-config",
  "folio-core",
  "folio-engine-typst",
+ "folio-extensions",
  "folio-i18n",
+ "folio-kernel",
  "folio-runtime",
  "folio-vcs",
  "folio-workspace",
@@ -2375,8 +2379,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-extensions"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "folio-kernel",
+ "reqwest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "folio-i18n"
 version = "0.1.0"
+
+[[package]]
+name = "folio-kernel"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "folio-runtime"
