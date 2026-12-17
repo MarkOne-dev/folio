@@ -8,7 +8,9 @@ use folio_agent::application::runtime::AgentEvent;
 use folio_agent::infrastructure::acp::AcpSessionHandle;
 use folio_authoring::runtime::{FolioRuntimeHandle, RuntimeEvent};
 use folio_authoring::workspace::{TemplateRegistry, Workspace, WorkspaceWatcher};
-use folio_extensions::infrastructure::engine_registry::EngineRegistryPackage;
+use folio_extensions::infrastructure::engine_registry::{
+    EngineRegistryPackage, EngineToolchainSource, list_installed_engine_versions,
+};
 use folio_extensions::infrastructure::icon_theme_registry::{
     InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
 };
@@ -42,8 +44,8 @@ use crate::agent::panel::AgentPanelState;
 use crate::authoring::PaneEditor;
 use crate::authoring::file_tree::FileTree;
 use crate::authoring::new_project_modal::{
-    NewProjectActions, NewProjectLabels, NewProjectViewState, RequiredEngineStatus,
-    render_new_project_modal,
+    NewProjectActions, NewProjectEngineCallbacks, NewProjectLabels, NewProjectViewState,
+    RequiredEngineStatus, render_new_project_modal,
 };
 use crate::authoring::pane_tree::{DropPlacement, PaneId, PaneTab, PaneTree};
 use crate::authoring::pdf_studio::PdfStudioState;
@@ -81,6 +83,7 @@ pub struct FolioShell {
     pub(crate) new_project_template_id: String,
     pub(crate) new_project_init_git: bool,
     pub(crate) new_project_error: Option<String>,
+    pub(crate) new_project_engine_dropdown: Option<String>,
     pub(crate) terminal_open: bool,
     pub(crate) terminal_zoomed: bool,
     pub(crate) bottom_terminals: Vec<BottomTerminalTab>,
@@ -534,10 +537,27 @@ impl Render for FolioShell {
                 .map_or(&[][..], |t| t.required_engines());
             let required_engines: Vec<RequiredEngineStatus<'_>> = required_engine_ids
                 .iter()
-                .map(|&engine_id| RequiredEngineStatus {
-                    engine_id,
-                    installed_version: self.resolved_engine(engine_id).map(|r| r.version),
-                    installing: self.engine_installing.contains(engine_id),
+                .map(|&engine_id| {
+                    let active_version = self.resolved_engine(engine_id).map(|res| {
+                        let origin = match res.source {
+                            EngineToolchainSource::Managed => "Folio",
+                            EngineToolchainSource::CustomPath => "Custom",
+                            EngineToolchainSource::SystemPath => "PATH",
+                        };
+                        format!("{} ({origin})", res.version)
+                    });
+                    let installed_versions = list_installed_engine_versions(engine_id)
+                        .into_iter()
+                        .map(|m| m.version)
+                        .collect();
+                    RequiredEngineStatus {
+                        engine_id,
+                        active_version,
+                        installed_versions,
+                        dropdown_open: self.new_project_engine_dropdown.as_deref()
+                            == Some(engine_id),
+                        installing: self.engine_installing.contains(engine_id),
+                    }
                 })
                 .collect();
 
@@ -551,12 +571,16 @@ impl Render for FolioShell {
                 required_engines: &required_engines,
             };
             let this_for_tpl = cx.entity();
+            let this_for_dd = cx.entity();
+            let this_for_ver = cx.entity();
             let this_for_eng = cx.entity();
+            let this_for_browse = cx.entity();
             let actions = NewProjectActions {
                 select_template: move |id: String, _: &mut Window, cx: &mut App| {
                     this_for_tpl.update(cx, |shell, cx| {
                         shell.new_project_template_id = id;
                         shell.new_project_error = None;
+                        shell.new_project_engine_dropdown = None;
                         cx.notify();
                     });
                 },
@@ -568,10 +592,52 @@ impl Render for FolioShell {
                     this.new_project_init_git = *checked;
                     cx.notify();
                 }),
-                install_engine: move |engine_id: String, _: &mut Window, cx: &mut App| {
-                    this_for_eng.update(cx, |shell, cx| {
-                        shell.install_engine_toolchain_action(engine_id, None, cx);
-                    });
+                engine: NewProjectEngineCallbacks {
+                    toggle_dropdown: Box::new(move |engine_id: String, _: &mut Window, cx: &mut App| {
+                        this_for_dd.update(cx, |shell, cx| {
+                            if shell.new_project_engine_dropdown.as_deref()
+                                == Some(engine_id.as_str())
+                            {
+                                shell.new_project_engine_dropdown = None;
+                            } else {
+                                shell.new_project_engine_dropdown = Some(engine_id);
+                            }
+                            cx.notify();
+                        });
+                    }),
+                    select_version: Box::new(
+                        move |engine_id: String, version: String, _: &mut Window, cx: &mut App| {
+                            this_for_ver.update(cx, |shell, cx| {
+                                let entry = shell
+                                    .config
+                                    .engines
+                                    .entry(engine_id)
+                                    .or_default();
+                                entry.active_version = Some(version);
+                                entry.custom_binary = None;
+                                shell.persist_config();
+                                shell.sync_active_engine_paths();
+                                shell.new_project_engine_dropdown = None;
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    install_latest: Box::new(
+                        move |engine_id: String, _: &mut Window, cx: &mut App| {
+                            this_for_eng.update(cx, |shell, cx| {
+                                shell.new_project_engine_dropdown = None;
+                                shell.install_engine_toolchain_action(engine_id, None, cx);
+                            });
+                        },
+                    ),
+                    browse_binary: Box::new(
+                        move |engine_id: String, _: &mut Window, cx: &mut App| {
+                            this_for_browse.update(cx, |shell, cx| {
+                                shell.new_project_engine_dropdown = None;
+                                shell.browse_custom_engine_binary(engine_id, cx);
+                            });
+                        },
+                    ),
                 },
             };
             render_new_project_modal(&self.template_registry, &view_state, &labels, actions, cx)
