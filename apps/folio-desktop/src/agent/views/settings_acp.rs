@@ -1,6 +1,6 @@
 //! Presentation views for the Agent bounded context.
 
-use crate::settings_view::render_toggle_row;
+use crate::shell::settings::views::render_toggle_row;
 use crate::shell::FolioShell;
 use folio_agent::infrastructure::threads::detect_external_agents;
 use folio_extensions::infrastructure::acp_registry::AcpRegistryAgent;

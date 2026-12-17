@@ -1,5 +1,5 @@
 use crate::extensions::syntax_theme::apply_folio_highlight_theme;
-use crate::settings_view::SettingsCategory;
+use crate::shell::settings::views::SettingsCategory;
 use crate::shell::FolioShell;
 use crate::shell::settings::{UiLocale, bind_dropdown_ctx, bind_number, bind_switch, custom_item};
 use folio_authoring::typst::available_font_families;

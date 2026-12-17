@@ -37,7 +37,7 @@ use crate::vcs::{CommitDiffStatus, GitSidebarTab};
 
 
 use crate::extensions::themes::{apply_named_or_mode_theme, init_theme_registry};
-use crate::settings_view::{AppearanceSubSection, SettingsCategory};
+use crate::shell::settings::views::{AppearanceSubSection, SettingsCategory};
 use super::{FolioShell, SidebarMode, settings::UiLocale};
 
 impl FolioShell {
