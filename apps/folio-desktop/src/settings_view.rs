@@ -47,6 +47,8 @@ pub enum AppearanceSubSection {
     All,
     /// Theme selection.
     Theme,
+    /// Zed Icon Themes selection & installer.
+    IconThemes,
     /// Editor buffer font settings.
     BufferFont,
     /// Interface UI font settings.
@@ -61,6 +63,7 @@ impl AppearanceSubSection {
     /// Ordered sub-items displayed under `Appearance` in the Settings sidebar.
     pub const ITEMS: &'static [(Self, &'static str, &'static str)] = &[
         (Self::Theme, "settings-app:theme", "Theme"),
+        (Self::IconThemes, "settings-app:icon-themes", "Icon Themes"),
         (Self::BufferFont, "settings-app:buffer", "Buffer Font"),
         (Self::UiFont, "settings-app:ui", "UI Font"),
         (Self::AgentFont, "settings-app:agent", "Agent Panel Font"),

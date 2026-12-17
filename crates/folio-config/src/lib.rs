@@ -58,6 +58,10 @@ pub struct GeneralConfig {
     pub theme: ThemePreference,
     /// Optional named theme loaded from `ThemeRegistry` (e.g. `Catppuccin Mocha`, `Tokyo Night`).
     pub theme_name: Option<String>,
+    /// Optional installed Zed Icon Theme extension ID (e.g. `catppuccin-icons`).
+    pub icon_theme: Option<String>,
+    /// Optional variant name inside the active Zed Icon Theme (e.g. `Catppuccin Mocha`).
+    pub icon_theme_variant: Option<String>,
     /// Optional interface font family (`None` = system/theme default).
     pub ui_font_family: Option<String>,
     /// Base UI font size in logical pixels (maps to GPUI `rem_size`).
@@ -74,6 +78,8 @@ impl Default for GeneralConfig {
             locale: LocalePreference::default(),
             theme: ThemePreference::default(),
             theme_name: None,
+            icon_theme: None,
+            icon_theme_variant: None,
             ui_font_family: None,
             ui_font_size_px: 16,
             ui_font_weight: 400,

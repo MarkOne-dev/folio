@@ -3,6 +3,7 @@
 
 pub mod acp;
 pub mod acp_registry;
+pub mod icon_theme_registry;
 pub mod lsp;
 pub mod lsp_registry;
 pub mod migration;

@@ -3,10 +3,12 @@
 use std::borrow::Cow;
 
 use folio_agent::acp_registry::acp_agent_icon_file;
+use folio_agent::icon_theme_registry::resolve_icon_theme_disk_path;
 use gpui_kit::assets::{AllAssets, IconName as LucideIcon, IconNamed};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, AssetSource, IntoElement as _, Result, SharedString, Styled as _, px,
+    AnyElement, App, AssetSource, IntoElement as _, ObjectFit, Result, SharedString, Styled as _,
+    StyledImage as _, img, px,
 };
 
 /// Custom SVG icon identifiers bundled into `folio-desktop`.
@@ -78,6 +80,12 @@ impl AssetSource for FolioAssets {
         {
             return Ok(Some(Cow::Owned(data)));
         }
+        if path.starts_with("icons/icon-theme/")
+            && let Some(file_path) = resolve_icon_theme_disk_path(path)
+            && let Ok(data) = std::fs::read(&file_path)
+        {
+            return Ok(Some(Cow::Owned(data)));
+        }
         AllAssets.load(path)
     }
 
@@ -141,4 +149,36 @@ pub fn acp_agent_icon_element(agent_id: &str, size_px: f32, cx: &App) -> AnyElem
             .text_color(cx.theme().muted_foreground)
             .into_any_element()
     }
+}
+
+/// Renders an SVG icon from an installed Zed Icon Theme.
+///
+/// Uses `gpui_kit::img` for full-color SVGs and falls back to tinted `gpui_kit::svg`
+/// when the SVG relies on `currentColor`.
+#[must_use]
+pub fn icon_theme_svg_element(asset_path: &str, size_px: f32, cx: &App) -> AnyElement {
+    if let Some(disk_path) = resolve_icon_theme_disk_path(asset_path) {
+        let uses_current_color =
+            std::fs::read_to_string(&disk_path).is_ok_and(|s| s.contains("currentColor"));
+        if uses_current_color {
+            return gpui_kit::svg()
+                .path(SharedString::from(asset_path.to_owned()))
+                .size(px(size_px))
+                .text_color(cx.theme().muted_foreground)
+                .flex_shrink_0()
+                .into_any_element();
+        }
+        return img(disk_path)
+            .w(px(size_px))
+            .h(px(size_px))
+            .object_fit(ObjectFit::Contain)
+            .flex_shrink_0()
+            .into_any_element();
+    }
+    gpui_kit::svg()
+        .path(SharedString::from(asset_path.to_owned()))
+        .size(px(size_px))
+        .text_color(cx.theme().muted_foreground)
+        .flex_shrink_0()
+        .into_any_element()
 }
