@@ -1,0 +1,405 @@
+//! Presentation/application state for the Authoring bounded context.
+
+use crate::authoring::file_tree::FileTree;
+use crate::authoring::preview::PreviewContent;
+use crate::authoring::project_search::search_workspace;
+use crate::shell::{FolioShell, SidebarMode};
+use folio_agent::application::migration::inspect_workspace_structure;
+use folio_agent::infrastructure::skills::discover_skills;
+use folio_agent::infrastructure::threads::detect_external_agents;
+use folio_authoring::typst::{
+    inspect_style_typ, parse_style_typ,
+};
+use folio_authoring::workspace::{Workspace, WorkspaceEvent, WorkspaceWatcher, scaffold_project};
+use folio_kernel::{
+    DocumentId,
+};
+use folio_settings::i18n::LocalizedMessage;
+use folio_settings::i18n::locales::keys;
+use folio_vcs::{GitCliProvider, VcsProvider, layout_graph};
+use gpui_kit::gpui::{
+    ClickEvent, Context, Focusable as _, KeyDownEvent, PathPromptOptions, Window,
+};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+
+impl FolioShell {
+    pub(crate) fn toggle_file_find(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_find_open = !self.file_find_open;
+        if self.file_find_open {
+            let placeholder = self.t(&LocalizedMessage::new(keys::EDITOR_FIND_PLACEHOLDER));
+            self.file_find_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+                state.focus_handle(cx).focus(window, cx);
+            });
+        } else {
+            self.file_find_query.clear();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_file_find(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.file_find_open = false;
+        self.file_find_query.clear();
+        cx.notify();
+    }
+
+    pub(crate) fn on_file_find_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key.eq_ignore_ascii_case("escape") {
+            self.file_find_open = false;
+            self.file_find_query.clear();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn count_file_find_matches(&self) -> usize {
+        let needle = self.file_find_query.trim().to_lowercase();
+        if needle.is_empty() {
+            return 0;
+        }
+        let active = self.active_doc();
+        self.workspace
+            .as_ref()
+            .zip(active.as_ref())
+            .and_then(|(ws, id)| ws.buffer(id))
+            .map_or(0, |buf| buf.text().to_lowercase().matches(&needle).count())
+    }
+
+    pub(crate) fn open_new_project_modal(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.app_menu_open = false;
+        self.new_project_open = true;
+        self.new_project_error = None;
+        let placeholder = self.t(&LocalizedMessage::new(keys::PROJECT_NEW_NAME_PLACEHOLDER));
+        self.new_project_name_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_new_project_modal(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_project_open = false;
+        self.new_project_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn on_new_project_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" {
+            self.new_project_open = false;
+            self.new_project_error = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn browse_new_project_dir(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.t(&LocalizedMessage::new(keys::PROJECT_NEW_LOCATION))),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.new_project_parent_dir = dir;
+                    shell.new_project_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn create_new_project(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_project_name_input.read(cx).value().to_string();
+        let Some(template) = self.template_registry.find(&self.new_project_template_id) else {
+            return;
+        };
+        match scaffold_project(
+            &self.new_project_parent_dir,
+            &name,
+            template,
+            self.new_project_init_git,
+        ) {
+            Ok(result) => {
+                self.new_project_open = false;
+                self.new_project_error = None;
+                self.new_project_name_input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                self.load_workspace(&result.root, window, cx);
+                self.open_document_path(&result.entry_file, window, cx);
+            }
+            Err(err) => {
+                self.new_project_error = Some(err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    #[expect(clippy::unused_self)]
+    pub(crate) fn prompt_open_folder(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(root) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.load_workspace(&root, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_workspace(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(workspace) = Workspace::open(root) else {
+            return;
+        };
+
+        let status = GitCliProvider::new().status(workspace.root()).ok();
+        self.git_branch = status
+            .as_ref()
+            .and_then(|s| s.branch().map(ToOwned::to_owned));
+        self.git_status = status;
+        self.commit_graph = layout_graph(
+            GitCliProvider::new()
+                .commit_log(workspace.root(), 100)
+                .unwrap_or_default(),
+        );
+        self.selected_commit = None;
+        self.active_diff = None;
+        self.pane_tree.clear();
+        self.pane_editors.clear();
+        self.pane_preview_scrolls.clear();
+        self.doc_previews.clear();
+        self.pending_editor_reloads.clear();
+        self.diagnostics.clear();
+        self.preview = PreviewContent::Empty;
+        self.status_error = None;
+        self.pty_sessions.retain(|k, _| {
+            !k.starts_with("__bottom_terminal_") && !k.starts_with("__center_terminal_")
+        });
+        self.bottom_terminals.clear();
+        self.active_bottom_terminal = 0;
+        self.terminal_zoomed = false;
+        self.workspace_watcher = WorkspaceWatcher::watch(workspace.root()).ok();
+        self.watcher_task = self.workspace_watcher.as_ref().map(|_| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(300))
+                        .await;
+                    if this
+                        .update(cx, |shell, cx| {
+                            shell.poll_workspace_watcher(cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
+        let report = inspect_workspace_structure(workspace.root());
+        self.migration_banner_visible = !report.is_folio_compliant;
+        self.agent_panel.skills = discover_skills(workspace.root());
+        self.agent_panel.external_agents =
+            detect_external_agents(&self.config.agent.external_agents);
+        self.agent_panel
+            .thread_store
+            .register_workspace(workspace.root());
+        self.agent_panel.thread_store.save_default();
+        self.agent_panel.attached_files.clear();
+        self.workspace = Some(workspace);
+        if let Some(ws) = &self.workspace {
+            let entries = ws
+                .entries()
+                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                .chain(
+                    ws.asset_paths()
+                        .map(|path| (DocumentId::from_path(path), path.clone())),
+                );
+            let tree = FileTree::from_entries(entries);
+            self.expanded_dirs = tree.all_dir_paths();
+            self.file_tree = tree;
+        }
+        self.sidebar_open = true;
+
+        let first_doc = self.workspace.as_ref().and_then(|ws| {
+            ws.entries()
+                .next()
+                .map(|entry| entry.relative_path().to_path_buf())
+        });
+        if let Some(rel_path) = first_doc {
+            self.open_document_path(&rel_path, window, cx);
+        }
+
+        cx.notify();
+    }
+
+    pub(crate) fn poll_workspace_watcher(&mut self, cx: &mut Context<Self>) {
+        let Some(watcher) = &self.workspace_watcher else {
+            return;
+        };
+        let events: Vec<WorkspaceEvent> = watcher.events().try_iter().collect();
+        if events.is_empty() {
+            return;
+        }
+
+        let mut needs_tree_refresh = false;
+        let mut changed_paths = BTreeSet::new();
+        for event in events {
+            match event {
+                WorkspaceEvent::Created(p) | WorkspaceEvent::Removed(p) => {
+                    needs_tree_refresh = true;
+                    changed_paths.insert(p);
+                }
+                WorkspaceEvent::Modified(p) => {
+                    changed_paths.insert(p);
+                }
+            }
+        }
+
+        let mut reloaded_docs = Vec::new();
+        let mut pdf_needs_recompile = false;
+        if let Some(ws) = &mut self.workspace {
+            if needs_tree_refresh {
+                let _ = ws.refresh_index();
+                let entries = ws
+                    .entries()
+                    .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                    .chain(
+                        ws.asset_paths()
+                            .map(|path| (DocumentId::from_path(path), path.clone())),
+                    );
+                self.file_tree = FileTree::from_entries(entries);
+            }
+
+            for rel in &changed_paths {
+                let doc_id = DocumentId::from_path(rel);
+                if ws.reload_clean_buffer(&doc_id) {
+                    reloaded_docs.push(doc_id.clone());
+                    self.pending_editor_reloads.insert(doc_id);
+                }
+                if self.pdf_studio.open && rel.extension().and_then(|e| e.to_str()) == Some("typ") {
+                    pdf_needs_recompile = true;
+                    if self.pdf_studio.style_template.as_deref() == Some(rel.as_path()) {
+                        let style_src = ws
+                            .buffer(&DocumentId::from_path(rel))
+                            .map(folio_authoring::workspace::DocumentBuffer::text)
+                            .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok());
+                        if let Some(src) = style_src {
+                            self.pdf_studio.style_caps = inspect_style_typ(&src);
+                            parse_style_typ(&src, &mut self.pdf_studio.config);
+                        }
+                    }
+                }
+            }
+        }
+
+        for doc_id in reloaded_docs {
+            if self.preview_open {
+                self.refresh_preview_for_doc(&doc_id, cx);
+            }
+        }
+        if pdf_needs_recompile {
+            self.recompile_pdf_studio(cx);
+        }
+        self.refresh_git_data(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn flush_pending_editor_reloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_editor_reloads.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_editor_reloads);
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        self.syncing_editor = true;
+        for doc_id in pending {
+            if let Some(text) = ws
+                .buffer(&doc_id)
+                .map(folio_authoring::workspace::DocumentBuffer::text)
+            {
+                for pe in self.pane_editors.values() {
+                    if pe.doc_id.as_ref() == Some(&doc_id) {
+                        pe.editor.update(cx, |state, cx| {
+                            state.set_value(&text, window, cx);
+                        });
+                    }
+                }
+            }
+        }
+        self.syncing_editor = false;
+    }
+
+    pub(crate) fn run_project_search(&mut self) {
+        let Some(workspace) = &self.workspace else {
+            self.search_results.clear();
+            return;
+        };
+        self.search_results = search_workspace(workspace, &self.search_query, 100);
+    }
+
+    pub(crate) fn show_search(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::Search {
+            self.sidebar_open = false;
+        } else {
+            let placeholder = self.t(&LocalizedMessage::new(keys::SEARCH_PLACEHOLDER));
+            self.sidebar_open = true;
+            self.sidebar_mode = SidebarMode::Search;
+            self.search_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+                state.focus_handle(cx).focus(window, cx);
+            });
+            self.run_project_search();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_dir(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.expanded_dirs.remove(path) {
+            self.expanded_dirs.insert(path.to_path_buf());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn show_explorer(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer {
+            self.sidebar_open = false;
+        } else {
+            self.sidebar_open = true;
+            self.sidebar_mode = SidebarMode::Explorer;
+        }
+        cx.notify();
+    }
+
+}
