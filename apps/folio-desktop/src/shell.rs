@@ -4,13 +4,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use folio_agent::acp::{AcpSessionHandle, AcpSessionOptions};
-use folio_agent::migration::inspect_workspace_structure;
-use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
-use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
-use folio_agent::skills::{discover_skills, scaffold_migration_skill};
-use folio_agent::threads::{PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs};
-use folio_agent::tools::{AgentMode, restore_checkpoint};
+use folio_agent::application::migration::inspect_workspace_structure;
+use folio_agent::application::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
+use folio_agent::infrastructure::acp::{AcpSessionHandle, AcpSessionOptions};
+use folio_agent::infrastructure::provider::{
+    AgentProviderKind, ProviderRequestConfig, discover_provider_models,
+};
+use folio_agent::infrastructure::skills::{discover_skills, scaffold_migration_skill};
+use folio_agent::infrastructure::threads::{
+    PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs,
+};
+use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
 use folio_analyzer::default_analyzer;
 use folio_config::{
     AutoSaveMode, DockSide, ExternalAgentConfig, FolioConfig, LocalePreference, McpServerConfig,

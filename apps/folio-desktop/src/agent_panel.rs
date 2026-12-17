@@ -7,12 +7,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::icons::{FolioIcon, acp_agent_icon_element};
-use folio_agent::provider::AgentProviderKind;
-use folio_agent::skills::AgentSkill;
-use folio_agent::threads::{
+use folio_agent::infrastructure::provider::AgentProviderKind;
+use folio_agent::infrastructure::skills::AgentSkill;
+use folio_agent::infrastructure::threads::{
     ExternalAgentSpec, ThreadKind, ThreadStore, format_relative_age, now_epoch_secs,
 };
-use folio_agent::tools::{AgentMode, CheckpointSnapshot};
+use folio_agent::infrastructure::tools::{AgentMode, CheckpointSnapshot};
 use folio_extensions::infrastructure::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpQuotaSnapshot,
     AcpRegistryAgent, AcpServerCapabilities, AcpSessionSummary, AcpSlashCommand, AcpTierInfo,

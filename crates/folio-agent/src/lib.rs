@@ -1,29 +1,14 @@
-//! Workspace-aware agentic runtime, open-standard skills (`AGENTS.md` / `SKILL.md`),
-//! safe file tools with checkpoints, and project migration detection for Folio.
+//! Bounded Context: **AI Agent & Orchestration** (`folio-agent`).
+//!
+//! Organized in strict 4-layer DDD:
+//! - [`domain`]: Core agent domain errors, states, and contracts (zero I/O).
+//! - [`application`]: Agent turn runtime and workspace migration inspection.
+//! - [`infrastructure`]: ACP stdio client, LLM HTTP providers, FS tools, skills, and thread persistence.
+//! - [`presentation`]: Prompt DTOs, syntactic validation, error mapping, and `AgentController`.
 
-pub mod acp;
-pub mod migration;
-pub mod provider;
-pub mod runtime;
-pub mod skills;
-pub mod threads;
-pub mod tools;
+pub mod application;
+pub mod domain;
+pub mod infrastructure;
+pub mod presentation;
 
-use thiserror::Error;
-
-/// Errors emitted by [`folio-agent`](crate).
-#[derive(Debug, Error)]
-pub enum AgentError {
-    /// Filesystem I/O failed.
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    /// HTTP or JSON error communicating with an LLM provider.
-    #[error("provider request failed: {0}")]
-    Provider(String),
-    /// Missing API key or invalid configuration.
-    #[error("configuration error: {0}")]
-    Config(String),
-    /// Error propagated from a shared domain/extension layer.
-    #[error(transparent)]
-    Domain(#[from] folio_kernel::DomainError),
-}
+pub use domain::AgentError;

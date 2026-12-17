@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value, json};
 
 use crate::AgentError;
-use crate::runtime::AgentEvent;
+use crate::application::runtime::AgentEvent;
 use folio_extensions::infrastructure::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpResolvedCommand,
     AcpServerCapabilities, AcpSessionSummary, AcpSlashCommand, AcpTierInfo,

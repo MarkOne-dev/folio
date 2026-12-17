@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
-use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
-use crate::skills::{AgentSkill, load_workspace_instructions};
-use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
+use crate::infrastructure::provider::{
+    AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming,
+};
+use crate::infrastructure::skills::{AgentSkill, load_workspace_instructions};
+use crate::infrastructure::tools::{AgentMode, CheckpointSnapshot, execute_tool};
 use folio_extensions::infrastructure::acp_registry::{
     AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpServerCapabilities,
     AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
@@ -222,7 +224,7 @@ pub fn run_agent_turn(
 
 fn execute_turn_tool(
     workspace_root: &Path,
-    call: crate::provider::ProviderToolCall,
+    call: crate::infrastructure::provider::ProviderToolCall,
     checkpoint: &mut CheckpointSnapshot,
     event_tx: &Sender<AgentEvent>,
     permission_rx: &Receiver<bool>,
