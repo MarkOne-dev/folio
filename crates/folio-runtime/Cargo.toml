@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-folio-analyzer.workspace = true
+folio-intelligence.workspace = true
 folio-core.workspace = true
 folio-workspace.workspace = true
 thiserror.workspace = true

@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use folio_analyzer::DiagnosticStore;
 use folio_core::{
     Analyzer, CompiledDocument, CoreError, Diagnostic, DocumentId, DocumentSnapshot,
     WorkspaceFileResolver,
 };
+use folio_intelligence::analyzer::DiagnosticStore;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;

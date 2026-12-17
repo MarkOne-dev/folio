@@ -3,8 +3,8 @@
 mod orchestrator;
 mod registry;
 
-pub use folio_analyzer;
 pub use folio_core;
+pub use folio_intelligence::analyzer;
 pub use folio_workspace;
 pub use orchestrator::{
     FolioRuntimeHandle, RuntimeCommand, RuntimeError, RuntimeEvent, SnapshotResolver, spawn_runtime,

@@ -18,7 +18,6 @@ folio-intelligence = { path = "crates/folio-intelligence" }
 folio-agent = { path = "crates/folio-agent" }
 folio-core = { path = "crates/folio-core" }
 folio-workspace = { path = "crates/folio-workspace" }
-folio-analyzer = { path = "crates/folio-analyzer" }
 folio-engine-typst = { path = "crates/folio-engine-typst" }
 folio-runtime = { path = "crates/folio-runtime" }
 folio-settings = { path = "crates/folio-settings" }

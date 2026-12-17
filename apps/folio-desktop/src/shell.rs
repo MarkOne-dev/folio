@@ -15,7 +15,6 @@ use folio_agent::infrastructure::threads::{
     PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs,
 };
 use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
-use folio_analyzer::default_analyzer;
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
     Severity, WorkspaceFileResolver,
@@ -41,6 +40,7 @@ use folio_extensions::infrastructure::lsp_registry::{
     install_lsp_package, load_cached_lsp_registry, preferred_lsp_names_for_extension,
     resolve_lsp_command, uninstall_lsp_package,
 };
+use folio_intelligence::analyzer::default_analyzer;
 use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
 use folio_runtime::{
     EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, spawn_runtime,

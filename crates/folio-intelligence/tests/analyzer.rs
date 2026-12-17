@@ -3,10 +3,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use folio_analyzer::{CODE_BROKEN_LINK, CODE_MISSING_ASSET, DiagnosticStore, default_analyzer};
 use folio_core::{
     Analyzer, CoreError, Diagnostic, DiagnosticCode, DiagnosticSource, DocumentFormat, DocumentId,
     DocumentSnapshot, Severity, SourceSpan, WorkspaceFileResolver,
+};
+use folio_intelligence::analyzer::{
+    CODE_BROKEN_LINK, CODE_MISSING_ASSET, DiagnosticStore, default_analyzer,
 };
 use folio_settings::i18n::{LocalizedMessage, Translator, locales};
 

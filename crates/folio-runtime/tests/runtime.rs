@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use folio_analyzer::default_analyzer;
 use folio_core::{DocumentFormat, DocumentId, DocumentSnapshot, RenderedContent, Severity};
 use folio_engine_typst::TypstEngine;
+use folio_intelligence::analyzer::default_analyzer;
 use folio_runtime::{
     EngineRegistry, RuntimeCommand, RuntimeEvent, SnapshotResolver, spawn_runtime,
 };
