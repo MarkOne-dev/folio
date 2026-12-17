@@ -6,8 +6,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use folio_authoring::typst::TypstEngine;
+use folio_authoring::typst::TypstCliEngine;
 use folio_authoring::workspace::Workspace;
+use folio_extensions::infrastructure::engine_registry::resolve_active_engine;
 use folio_kernel::{DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot, Severity};
 use serde_json::{Value, json};
 
@@ -406,7 +407,10 @@ fn tool_compile_typst(workspace_root: &Path, args: &Value) -> Result<String, Str
         0,
         src,
     );
-    let compiled = TypstEngine::new()
+    let resolved = resolve_active_engine("typst", None, None).ok_or_else(|| {
+        "Typst engine is not installed. Install it in Settings → Engines & LSP.".to_owned()
+    })?;
+    let compiled = TypstCliEngine::new(resolved.binary_path)
         .compile(&snapshot, &ws)
         .map_err(|err| format!("compilation error: {err}"))?;
     let errors: Vec<String> = compiled

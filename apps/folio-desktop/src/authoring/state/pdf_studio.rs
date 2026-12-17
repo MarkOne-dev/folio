@@ -523,6 +523,8 @@ impl FolioShell {
         }
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
+        let typst_bin = Arc::clone(&self.active_typst_binary);
+        let ws_root_shared = Arc::clone(&self.active_workspace_root);
         self.pdf_studio.compiling = true;
         self.pdf_studio.error = None;
 
@@ -533,7 +535,10 @@ impl FolioShell {
 
             let result = cx
                 .background_executor()
-                .spawn(async move { compile_bundle_items(&items, &config, &resolver) })
+                .spawn(async move {
+                    let engine = TypstCliEngine::from_shared(typst_bin, ws_root_shared);
+                    compile_bundle_items(&engine, &items, &config, &resolver)
+                })
                 .await;
 
             let _ = this.update(cx, |shell, cx| {
@@ -608,7 +613,6 @@ impl FolioShell {
         }
         let generation = self.pdf_studio.generation;
         let zoom_pct = self.pdf_studio.zoom_pct;
-        let pixel_per_pt = 1.5 * (f32::from(zoom_pct) / 100.0);
         let start = range.start.saturating_sub(1);
         let end = (range.end + 1).min(total);
 
@@ -622,17 +626,17 @@ impl FolioShell {
             self.pdf_studio.in_flight_pages.insert(key);
             let doc_ref = Arc::clone(&doc);
             cx.spawn(async move |this, cx| {
-                let png_opt = cx
+                let svg_opt = cx
                     .background_executor()
-                    .spawn(async move { doc_ref.render_page_png(idx, pixel_per_pt) })
+                    .spawn(async move { doc_ref.render_page_svg(idx) })
                     .await;
                 let _ = this.update(cx, |shell, cx| {
                     if shell.pdf_studio.generation != generation {
                         return;
                     }
                     shell.pdf_studio.in_flight_pages.remove(&key);
-                    if let Some(png) = png_opt {
-                        let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+                    if let Some(svg) = svg_opt {
+                        let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg));
                         shell.pdf_studio.cache_page(idx, zoom_pct, image);
                         cx.notify();
                     }
