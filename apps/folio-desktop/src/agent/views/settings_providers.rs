@@ -2,7 +2,7 @@
 
 use crate::agent::AgentSettingsTab;
 use crate::icons::FolioIcon;
-use crate::settings_view::render_action_row;
+use crate::shell::settings::views::render_action_row;
 use crate::shell::FolioShell;
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::threads::ThreadKind;

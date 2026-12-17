@@ -1,5 +1,5 @@
 use crate::extensions::syntax_theme::apply_folio_highlight_theme;
-use crate::settings_view::SettingsCategory;
+use crate::shell::settings::views::SettingsCategory;
 use crate::shell::FolioShell;
 use folio_settings::config::FolioConfig;
 use folio_settings::i18n::LocalizedMessage;

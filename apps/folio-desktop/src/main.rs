@@ -7,8 +7,6 @@ mod command_palette;
 mod extensions;
 mod icons;
 mod intelligence;
-#[path = "settings/view.rs"]
-mod settings_view;
 mod shell;
 mod terminal;
 mod vcs;

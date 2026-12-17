@@ -54,7 +54,7 @@ use crate::vcs::{ActiveDiff, CommitDiffStatus, GitSidebarTab};
 pub(crate) mod settings;
 use settings::{FontPickerTarget, UiLocale};
 use crate::authoring::project_search::SearchMatch;
-use crate::settings_view::{AppearanceSubSection, SettingsCategory};
+use crate::shell::settings::views::{AppearanceSubSection, SettingsCategory};
 use crate::terminal::BottomTerminalTab;
 use crate::terminal::pty::PtyTerminalSession;
 

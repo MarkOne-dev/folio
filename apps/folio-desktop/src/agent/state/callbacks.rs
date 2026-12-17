@@ -4,7 +4,7 @@ use crate::agent::AgentSettingsTab;
 use crate::agent::panel::{
     AgentChatEntry, AgentPanelCallbacks, AgentThread,
 };
-use crate::settings_view::SettingsCategory;
+use crate::shell::settings::views::SettingsCategory;
 use crate::shell::FolioShell;
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::threads::ThreadKind;
