@@ -221,6 +221,7 @@ impl FolioShell {
                     let ent_cat = cx.entity();
                     move |cat: Option<DesignPackageCategory>, _, app| {
                         ent_cat.update(app, |this, cx| {
+                            this.pdf_studio.design_only_active = false;
                             this.pdf_studio.design_category_filter = cat;
                             cx.notify();
                         });
@@ -232,6 +233,9 @@ impl FolioShell {
                         ent_act.update(app, |this, cx| {
                             this.pdf_studio.design_only_active =
                                 !this.pdf_studio.design_only_active;
+                            if this.pdf_studio.design_only_active {
+                                this.pdf_studio.design_category_filter = None;
+                            }
                             cx.notify();
                         });
                     }
