@@ -53,6 +53,8 @@ pub enum PaneTab {
     Preview(DocumentId),
     /// Direct image asset viewer tab (no text editor or separate preview pane).
     Image(DocumentId),
+    /// Interactive PTY terminal tab docked in the center workspace.
+    Terminal(DocumentId),
 }
 
 impl PaneTab {
@@ -60,7 +62,7 @@ impl PaneTab {
     #[must_use]
     pub const fn document_id(&self) -> &DocumentId {
         match self {
-            Self::Document(id) | Self::Preview(id) | Self::Image(id) => id,
+            Self::Document(id) | Self::Preview(id) | Self::Image(id) | Self::Terminal(id) => id,
         }
     }
 
@@ -80,6 +82,12 @@ impl PaneTab {
     #[must_use]
     pub const fn is_image(&self) -> bool {
         matches!(self, Self::Image(_))
+    }
+
+    /// Returns `true` when this tab is a center-pane PTY terminal.
+    #[must_use]
+    pub const fn is_terminal(&self) -> bool {
+        matches!(self, Self::Terminal(_))
     }
 }
 

@@ -302,8 +302,12 @@ pub struct TerminalConfig {
     pub max_entries: usize,
     /// Optional shell binary override (`None` = system default `$SHELL`).
     pub default_shell: Option<String>,
+    /// Optional terminal font family (`None` = buffer/theme mono font).
+    pub font_family: Option<String>,
     /// Terminal font size in logical pixels.
     pub font_size_px: u16,
+    /// Terminal font weight (100–900).
+    pub font_weight: u16,
 }
 
 impl Default for TerminalConfig {
@@ -312,7 +316,9 @@ impl Default for TerminalConfig {
             max_output_lines: 500,
             max_entries: 100,
             default_shell: None,
+            font_family: None,
             font_size_px: 13,
+            font_weight: 400,
         }
     }
 }

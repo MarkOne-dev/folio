@@ -30,10 +30,6 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 const DEFAULT_COLS: usize = 80;
 /// Default terminal rows before first layout pass.
 const DEFAULT_LINES: usize = 24;
-/// Terminal font size in logical pixels.
-const TERM_FONT_SIZE: f32 = 13.0;
-/// Terminal line height in logical pixels.
-const TERM_LINE_HEIGHT: f32 = 18.0;
 
 #[derive(Clone, Copy)]
 struct TermDimensions {
@@ -116,6 +112,18 @@ pub struct PtyTerminalSession {
     exit_status: Arc<Mutex<Option<String>>>,
     selecting: bool,
     _wakeup_task: Task<()>,
+}
+
+/// Typography settings applied when rendering a [`PtyTerminalSession`].
+#[derive(Debug, Clone)]
+#[expect(clippy::struct_field_names)]
+pub struct TerminalFontStyle {
+    /// Optional monospace font family override (`None` = theme mono font).
+    pub font_family: Option<SharedString>,
+    /// Font size in logical pixels.
+    pub font_size_px: f32,
+    /// Font weight (`100`..=`900`).
+    pub font_weight: u16,
 }
 
 impl PtyTerminalSession {
@@ -420,6 +428,8 @@ impl PtyTerminalSession {
     pub fn render<T: 'static>(
         &self,
         window: &Window,
+        show_header: bool,
+        font_style: TerminalFontStyle,
         on_restart: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
         on_ctrl_c: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
         on_key_down: impl Fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>) + 'static,
@@ -437,7 +447,11 @@ impl PtyTerminalSession {
         let term_bg = cx.theme().background;
         let cursor_color = cx.theme().primary;
         let selection_bg: Hsla = rgba(0x3b82_f644).into();
-        let mono_font_name = cx.theme().mono_font_family.clone();
+        let mono_font_name = font_style
+            .font_family
+            .unwrap_or_else(|| cx.theme().mono_font_family.clone());
+        let term_font_size = font_style.font_size_px.clamp(10.0, 24.0);
+        let term_font_weight = font_style.font_weight.clamp(100, 900);
 
         let status_dot_color = if exited {
             cx.theme().muted_foreground
@@ -471,6 +485,8 @@ impl PtyTerminalSession {
                     &master_arc,
                     &metrics_arc,
                     &mono_font_name,
+                    term_font_size,
+                    term_font_weight,
                     term_fg,
                     cursor_color,
                     selection_bg,
@@ -493,6 +509,76 @@ impl PtyTerminalSession {
         )
         .size_full();
 
+        let header = show_header.then(|| {
+            div()
+                .w_full()
+                .px_2p5()
+                .py_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().secondary)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(div().size(px(7.0)).rounded_full().bg(status_dot_color))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(cx.theme().foreground)
+                                .truncate()
+                                .child(self.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children((display_offset > 0).then(|| {
+                            div()
+                                .text_xs()
+                                .px_1()
+                                .rounded(px(4.0))
+                                .bg(cx.theme().muted)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("+{display_offset}"))
+                        }))
+                        .children((!exited).then(|| {
+                            Button::new(SharedString::from(format!("pty-ctrl-c-{}", self.id)))
+                                .ghost()
+                                .xsmall()
+                                .label("^C")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_ctrl_c(this, window, cx);
+                                }))
+                        }))
+                        .child(
+                            Button::new(SharedString::from(format!("pty-restart-{}", self.id)))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_restart(this, window, cx);
+                                })),
+                        ),
+                )
+        });
+
         div()
             .id(SharedString::from(format!("pty-terminal-{}", self.id)))
             .size_full()
@@ -500,75 +586,7 @@ impl PtyTerminalSession {
             .flex_col()
             .min_h_0()
             .bg(term_bg)
-            .child(
-                div()
-                    .w_full()
-                    .px_2p5()
-                    .py_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .child(div().size(px(7.0)).rounded_full().bg(status_dot_color))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(self.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .children((display_offset > 0).then(|| {
-                                div()
-                                    .text_xs()
-                                    .px_1()
-                                    .rounded(px(4.0))
-                                    .bg(cx.theme().muted)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("+{display_offset}"))
-                            }))
-                            .children((!exited).then(|| {
-                                Button::new(SharedString::from(format!("pty-ctrl-c-{}", self.id)))
-                                    .ghost()
-                                    .xsmall()
-                                    .label("^C")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        on_ctrl_c(this, window, cx);
-                                    }))
-                            }))
-                            .child(
-                                Button::new(SharedString::from(format!("pty-restart-{}", self.id)))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RefreshCw)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        on_restart(this, window, cx);
-                                    })),
-                            ),
-                    ),
-            )
+            .children(header)
             .child(
                 div()
                     .id(SharedString::from(format!("pty-surface-{}", self.id)))
@@ -622,15 +640,18 @@ fn prepare_terminal_paint(
     master_arc: &Arc<Mutex<Box<dyn MasterPty + Send>>>,
     metrics_arc: &Arc<Mutex<TerminalLayoutMetrics>>,
     mono_font_name: &SharedString,
+    font_size_px: f32,
+    font_weight: u16,
     default_fg: Hsla,
     cursor_color: Hsla,
     selection_bg: Hsla,
     is_focused: bool,
     window: &Window,
 ) -> PrepaintedTerminal {
-    let font_size = px(TERM_FONT_SIZE);
-    let line_height = px(TERM_LINE_HEIGHT);
-    let base_font = font(mono_font_name.clone());
+    let font_size = px(font_size_px);
+    let line_height = px((font_size_px * 1.4).round().max(font_size_px + 4.0));
+    let mut base_font = font(mono_font_name.clone());
+    base_font.weight = FontWeight(f32::from(font_weight));
 
     let sample_run = TextRun {
         len: 1,
