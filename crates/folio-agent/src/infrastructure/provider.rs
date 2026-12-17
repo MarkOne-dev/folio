@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AgentError;
-use crate::tools::{AgentMode, tool_definitions_for_mode};
+use crate::infrastructure::tools::{AgentMode, tool_definitions_for_mode};
 
 /// Supported LLM provider backends for native Folio agent threads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
