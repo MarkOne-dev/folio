@@ -86,6 +86,8 @@ pub struct FolioShell {
     pub(crate) next_terminal_seq: usize,
     pub(crate) pdf_studio: PdfStudioState,
     pub(crate) agent_panel: AgentPanelState,
+    pub(crate) agent_scroller: Entity<gpui_kit::component::message_scroller::MessageScrollerState>,
+    pub(crate) agent_scroller_sync: (String, usize, usize),
     pub(crate) pty_sessions: HashMap<String, PtyTerminalSession>,
     pub(crate) acp_sessions: HashMap<String, AcpSessionHandle>,
     pub(crate) agent_prompt_input: Entity<TextareaState>,

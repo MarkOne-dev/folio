@@ -5,14 +5,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use folio_agent::infrastructure::provider::AgentProviderKind;
+use folio_agent::infrastructure::skills::AgentSkill;
 use folio_agent::infrastructure::threads::{
     ThreadKind, now_epoch_secs,
 };
+use folio_extensions::infrastructure::acp_registry::AcpAuthMethod;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::TextareaState;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity,
@@ -24,6 +26,171 @@ use super::menus::{render_acp_plan_card, render_new_thread_menu, render_settings
 use super::messages::{render_chat_entry, render_running_indicator};
 use super::threads_sidebar::{render_empty_agent_state, render_work_group};
 use super::types::{AgentPanelState, AgentPanelLabels, AgentPanelCallbacks, AgentChatEntry};
+enum AgentFeedRow {
+    AcpConnecting(String),
+    AcpAuthPrompt {
+        agent_name: String,
+        methods: Vec<AcpAuthMethod>,
+    },
+    EmptyAcpConnected(String),
+    EmptySkills(Vec<AgentSkill>),
+    WorkGroup {
+        group_start: usize,
+        entries: Vec<AgentChatEntry>,
+        expanded: bool,
+        running: bool,
+        worked_secs: Option<u64>,
+    },
+    Entry {
+        idx: usize,
+        entry: AgentChatEntry,
+    },
+    RunningIndicator {
+        pulse_tick: u64,
+        started_epoch: Option<u64>,
+    },
+    PendingPermission {
+        command: String,
+    },
+}
+
+fn build_agent_feed_rows(state: &AgentPanelState) -> Vec<AgentFeedRow> {
+    let mut rows = Vec::new();
+    if let Some(thread) = state.current_thread() {
+        if thread.acp_connecting {
+            rows.push(AgentFeedRow::AcpConnecting(thread.title.clone()));
+        }
+        if let Some((agent_name, methods)) = &thread.acp_auth_prompt {
+            rows.push(AgentFeedRow::AcpAuthPrompt {
+                agent_name: agent_name.clone(),
+                methods: methods.clone(),
+            });
+        }
+        if thread.entries.is_empty() && !thread.acp_connecting && thread.acp_auth_prompt.is_none() {
+            if matches!(thread.kind, ThreadKind::AcpAgent { .. }) {
+                rows.push(AgentFeedRow::EmptyAcpConnected(thread.title.clone()));
+            } else {
+                rows.push(AgentFeedRow::EmptySkills(state.skills.clone()));
+            }
+        } else {
+            let mut idx = 0;
+            let total_entries = thread.entries.len();
+            while idx < total_entries {
+                if matches!(
+                    thread.entries[idx],
+                    AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
+                ) {
+                    let group_start = idx;
+                    while idx < total_entries
+                        && matches!(
+                            thread.entries[idx],
+                            AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
+                        )
+                    {
+                        idx += 1;
+                    }
+                    let is_tail_group = idx == total_entries;
+                    let group_running = is_tail_group && state.running;
+                    let expanded = thread.expanded_work_groups.contains(&group_start);
+                    let worked_secs = if group_running {
+                        state
+                            .turn_started_epoch
+                            .map(|s| now_epoch_secs().saturating_sub(s))
+                    } else if is_tail_group {
+                        thread.last_worked_secs
+                    } else {
+                        None
+                    };
+                    rows.push(AgentFeedRow::WorkGroup {
+                        group_start,
+                        entries: thread.entries[group_start..idx].to_vec(),
+                        expanded,
+                        running: group_running,
+                        worked_secs,
+                    });
+                } else {
+                    rows.push(AgentFeedRow::Entry {
+                        idx,
+                        entry: thread.entries[idx].clone(),
+                    });
+                    idx += 1;
+                }
+            }
+        }
+        let has_tail_work = thread.entries.last().is_some_and(|e| {
+            matches!(
+                e,
+                AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
+            )
+        });
+        if state.running && !has_tail_work {
+            rows.push(AgentFeedRow::RunningIndicator {
+                pulse_tick: state.pulse_tick,
+                started_epoch: state.turn_started_epoch,
+            });
+        }
+    }
+    if let Some((_, cmd)) = &state.pending_permission {
+        rows.push(AgentFeedRow::PendingPermission {
+            command: cmd.clone(),
+        });
+    }
+    rows
+}
+
+/// Returns `(active_thread_id, row_count, tail_signature)` for syncing `MessageScrollerState`.
+#[must_use]
+pub fn agent_feed_sync_signature(state: &AgentPanelState) -> (String, usize, usize) {
+    let rows = build_agent_feed_rows(state);
+    let thread_id = state
+        .current_thread()
+        .map(|t| t.id.clone())
+        .unwrap_or_default();
+    let tail_sig = rows.last().map_or(0, |row| match row {
+        AgentFeedRow::Entry { entry, .. } => match entry {
+            AgentChatEntry::Assistant(text) | AgentChatEntry::Error(text) => text.len(),
+            AgentChatEntry::User { text, files } => text.len().saturating_add(files.len()),
+            AgentChatEntry::Thought { text, collapsed } => {
+                text.len().saturating_add(usize::from(*collapsed))
+            }
+            AgentChatEntry::ToolCall {
+                output,
+                expanded,
+                ok,
+                ..
+            } => output
+                .len()
+                .saturating_add(usize::from(*expanded) << 1)
+                .saturating_add(ok.map_or(0, |v| if v { 4 } else { 8 })),
+        },
+        AgentFeedRow::WorkGroup {
+            entries, expanded, ..
+        } => entries
+            .iter()
+            .map(|e| match e {
+                AgentChatEntry::Thought { text, collapsed } => {
+                    text.len().saturating_add(usize::from(*collapsed))
+                }
+                AgentChatEntry::ToolCall {
+                    output,
+                    expanded: item_exp,
+                    ..
+                } => output.len().saturating_add(usize::from(*item_exp)),
+                _ => 1,
+            })
+            .sum::<usize>()
+            .saturating_add(usize::from(*expanded) << 16),
+        AgentFeedRow::RunningIndicator { pulse_tick, .. } => {
+            usize::try_from(*pulse_tick % 16).unwrap_or(0)
+        }
+        AgentFeedRow::AcpConnecting(t) | AgentFeedRow::EmptyAcpConnected(t) => t.len(),
+        AgentFeedRow::AcpAuthPrompt { methods, .. } => methods.len(),
+        AgentFeedRow::EmptySkills(skills) => skills.len(),
+        AgentFeedRow::PendingPermission { command } => command.len(),
+    });
+    (thread_id, rows.len(), tail_sig)
+}
+
 /// Renders the right-docked Agent Panel.
 #[expect(
     clippy::too_many_lines,
@@ -34,6 +201,7 @@ pub fn render_agent_panel<V: 'static>(
     state: &AgentPanelState,
     labels: &AgentPanelLabels,
     prompt_input: &Entity<TextareaState>,
+    scroller: &Entity<MessageScrollerState>,
     workspace_files: &[PathBuf],
     _active_workspace: Option<&std::path::Path>,
     active_provider: AgentProviderKind,
@@ -175,214 +343,211 @@ pub fn render_agent_panel<V: 'static>(
         )
     });
 
-    let mut feed = div().w_full().v_flex().gap_2p5().p_3();
-    if let Some(thread) = active_thread {
-        if thread.acp_connecting {
-            feed = feed.child(
-                div()
+    let feed_rows = Rc::new(build_agent_feed_rows(state));
+    let assistant_label = active_thread
+        .and_then(|t| match &t.kind {
+            ThreadKind::AcpAgent { name, .. } => Some(
+                t.acp_current_model
+                    .as_deref()
+                    .unwrap_or(name.as_str())
+                    .to_owned(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_else(|| active_model.to_owned());
+
+    let feed_scroller = {
+        let rows_rc = Rc::clone(&feed_rows);
+        let auth_acp = Rc::clone(&auth_acp_rc);
+        let login_term = Rc::clone(&login_term_rc);
+        let toggle_skill = Rc::clone(&toggle_skill_rc);
+        let toggle_work_group = Rc::clone(&toggle_work_group_rc);
+        let open_diff = Rc::clone(&open_diff_rc);
+        let toggle_expand = Rc::clone(&toggle_expand_rc);
+        let copy_text = Rc::clone(&copy_text_rc);
+        let respond_perm = Rc::clone(&respond_perm_rc);
+        let assistant_label_owned = assistant_label;
+        let pulse_tick = state.pulse_tick;
+
+        MessageScroller::new("agent-feed-scroller", scroller.clone(), move |row_idx, _win, app| {
+            let Some(row) = rows_rc.get(row_idx) else {
+                return div().into_any_element();
+            };
+            let content = match row {
+                AgentFeedRow::AcpConnecting(title) => div()
                     .w_full()
                     .p_3()
-                    .rounded(cx.theme().radius)
+                    .rounded(app.theme().radius)
                     .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
+                    .border_color(app.theme().border)
+                    .bg(app.theme().background)
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Connecting to {}…", thread.title)),
-            );
-        }
-        if let Some((agent_name, methods)) = &thread.acp_auth_prompt {
-            let mut buttons_row = div().w_full().h_flex().flex_wrap().gap_1p5();
-            let term_cb = Rc::clone(&login_term_rc);
-            buttons_row = buttons_row.child(
-                Button::new("acp-auth-terminal")
-                    .outline()
-                    .xsmall()
-                    .label("Log in from the terminal")
-                    .on_click(move |ev, win, app| term_cb(ev, win, app)),
-            );
-            for (idx, method) in methods.iter().enumerate() {
-                let cb = Rc::clone(&auth_acp_rc);
-                let method_id = method.id.clone();
-                let is_primary = idx == 0;
-                buttons_row = buttons_row.child(
-                    if is_primary {
-                        Button::new(ElementId::Name(format!("acp-auth-opt-{idx}").into())).primary()
-                    } else {
-                        Button::new(ElementId::Name(format!("acp-auth-opt-{idx}").into())).outline()
+                    .text_color(app.theme().muted_foreground)
+                    .child(format!("Connecting to {title}…"))
+                    .into_any_element(),
+                AgentFeedRow::AcpAuthPrompt {
+                    agent_name,
+                    methods,
+                } => {
+                    let mut buttons_row = div().w_full().h_flex().flex_wrap().gap_1p5();
+                    let term_cb = Rc::clone(&login_term);
+                    buttons_row = buttons_row.child(
+                        Button::new("acp-auth-terminal")
+                            .outline()
+                            .xsmall()
+                            .label("Log in from the terminal")
+                            .on_click(move |ev, win, app| term_cb(ev, win, app)),
+                    );
+                    for (idx, method) in methods.iter().enumerate() {
+                        let cb = Rc::clone(&auth_acp);
+                        let method_id = method.id.clone();
+                        let is_primary = idx == 0;
+                        buttons_row = buttons_row.child(
+                            if is_primary {
+                                Button::new(ElementId::Name(format!("acp-auth-opt-{idx}").into()))
+                                    .primary()
+                            } else {
+                                Button::new(ElementId::Name(format!("acp-auth-opt-{idx}").into()))
+                                    .outline()
+                            }
+                            .xsmall()
+                            .label(method.name.clone())
+                            .on_click(move |_, win, app| cb(method_id.clone(), win, app)),
+                        );
                     }
-                    .xsmall()
-                    .label(method.name.clone())
-                    .on_click(move |_, win, app| cb(method_id.clone(), win, app)),
-                );
-            }
-            feed = feed.child(
-                div()
-                    .w_full()
-                    .v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().foreground)
-                            .child(Icon::new(LucideIcon::Info).xsmall())
-                            .child(format!("Authenticate to {agent_name}")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Choose one of the following authentication options:"),
-                    )
-                    .child(buttons_row),
-            );
-        }
-        if thread.entries.is_empty() && !thread.acp_connecting && thread.acp_auth_prompt.is_none() {
-            if matches!(thread.kind, ThreadKind::AcpAgent { .. }) {
-                feed = feed.child(
                     div()
                         .w_full()
-                        .py_2()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "Connected to {} via ACP. Ready in workspace.",
-                            thread.title
-                        )),
-                );
-            } else {
-                feed = feed.child(render_empty_agent_state(
-                    &state.skills,
-                    &toggle_skill_rc,
-                    cx,
-                ));
-            }
-        } else {
-            let mut idx = 0;
-            let total_entries = thread.entries.len();
-            while idx < total_entries {
-                if matches!(
-                    thread.entries[idx],
-                    AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
-                ) {
-                    let group_start = idx;
-                    while idx < total_entries
-                        && matches!(
-                            thread.entries[idx],
-                            AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
+                        .v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(app.theme().radius_lg)
+                        .border_1()
+                        .border_color(app.theme().border)
+                        .bg(app.theme().background)
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(app.theme().foreground)
+                                .child(Icon::new(LucideIcon::Info).xsmall())
+                                .child(format!("Authenticate to {agent_name}")),
                         )
-                    {
-                        idx += 1;
-                    }
-                    let is_tail_group = idx == total_entries;
-                    let group_running = is_tail_group && state.running;
-                    let expanded = thread.expanded_work_groups.contains(&group_start);
-                    feed = feed.child(render_work_group(
-                        group_start,
-                        &thread.entries[group_start..idx],
-                        expanded,
-                        group_running,
-                        state.pulse_tick,
-                        if group_running {
-                            state
-                                .turn_started_epoch
-                                .map(|s| now_epoch_secs().saturating_sub(s))
-                        } else if is_tail_group {
-                            thread.last_worked_secs
-                        } else {
-                            None
-                        },
-                        &toggle_work_group_rc,
-                        &open_diff_rc,
-                        &toggle_expand_rc,
-                        cx,
-                    ));
-                } else {
-                    feed = feed.child(render_chat_entry(
-                        idx,
-                        &thread.entries[idx],
-                        &open_diff_rc,
-                        &toggle_expand_rc,
-                        &copy_text_rc,
-                        cx,
-                    ));
-                    idx += 1;
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(app.theme().muted_foreground)
+                                .child("Choose one of the following authentication options:"),
+                        )
+                        .child(buttons_row)
+                        .into_any_element()
                 }
-            }
-        }
-        let has_tail_work = thread.entries.last().is_some_and(|e| {
-            matches!(
-                e,
-                AgentChatEntry::Thought { .. } | AgentChatEntry::ToolCall { .. }
-            )
-        });
-        if state.running && !has_tail_work {
-            feed = feed.child(render_running_indicator(
-                state.pulse_tick,
-                state.turn_started_epoch,
-                None,
-                cx,
-            ));
-        }
-    }
+                AgentFeedRow::EmptyAcpConnected(title) => div()
+                    .w_full()
+                    .py_2()
+                    .text_xs()
+                    .text_color(app.theme().muted_foreground)
+                    .child(format!("Connected to {title} via ACP. Ready in workspace."))
+                    .into_any_element(),
+                AgentFeedRow::EmptySkills(skills) => {
+                    render_empty_agent_state(skills, &toggle_skill, app).into_any_element()
+                }
+                AgentFeedRow::WorkGroup {
+                    group_start,
+                    entries,
+                    expanded,
+                    running,
+                    worked_secs,
+                } => render_work_group(
+                    *group_start,
+                    entries,
+                    *expanded,
+                    *running,
+                    pulse_tick,
+                    *worked_secs,
+                    &toggle_work_group,
+                    &open_diff,
+                    &toggle_expand,
+                    app,
+                ),
+                AgentFeedRow::Entry { idx, entry } => render_chat_entry(
+                    *idx,
+                    entry,
+                    &assistant_label_owned,
+                    &open_diff,
+                    &toggle_expand,
+                    &copy_text,
+                    app,
+                ),
+                AgentFeedRow::RunningIndicator {
+                    pulse_tick,
+                    started_epoch,
+                } => render_running_indicator(*pulse_tick, *started_epoch, None, app)
+                    .into_any_element(),
+                AgentFeedRow::PendingPermission { command } => {
+                    let allow_cb = Rc::clone(&respond_perm);
+                    let deny_cb = Rc::clone(&respond_perm);
+                    div()
+                        .w_full()
+                        .v_flex()
+                        .gap_2()
+                        .p_2p5()
+                        .rounded(app.theme().radius)
+                        .border_1()
+                        .border_color(app.theme().warning)
+                        .bg(app.theme().background)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(app.theme().foreground)
+                                .child("Allow command execution?"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(app.theme().muted_foreground)
+                                .child(command.clone()),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .justify_end()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("agent-perm-deny")
+                                        .outline()
+                                        .xsmall()
+                                        .label("Deny")
+                                        .on_click(move |_, win, app| deny_cb(false, win, app)),
+                                )
+                                .child(
+                                    Button::new("agent-perm-allow")
+                                        .primary()
+                                        .xsmall()
+                                        .label("Allow")
+                                        .on_click(move |_, win, app| allow_cb(true, win, app)),
+                                ),
+                        )
+                        .into_any_element()
+                }
+            };
 
-    if let Some((_, cmd)) = &state.pending_permission {
-        let allow_cb = Rc::clone(&respond_perm_rc);
-        let deny_cb = Rc::clone(&respond_perm_rc);
-        feed = feed.child(
             div()
                 .w_full()
-                .v_flex()
-                .gap_2()
-                .p_2p5()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(cx.theme().warning)
-                .bg(cx.theme().background)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().foreground)
-                        .child("Allow command execution?"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(cmd.clone()),
-                )
-                .child(
-                    div()
-                        .h_flex()
-                        .justify_end()
-                        .gap_1p5()
-                        .child(
-                            Button::new("agent-perm-deny")
-                                .outline()
-                                .xsmall()
-                                .label("Deny")
-                                .on_click(move |_, win, app| deny_cb(false, win, app)),
-                        )
-                        .child(
-                            Button::new("agent-perm-allow")
-                                .primary()
-                                .xsmall()
-                                .label("Allow")
-                                .on_click(move |_, win, app| allow_cb(true, win, app)),
-                        ),
-                ),
-        );
-    }
+                .px_3()
+                .py_1()
+                .child(content)
+                .into_any_element()
+        })
+        .size_full()
+        .scrollbar(true)
+        .jump_button(true)
+        .with_jump_button_label("Jump to latest")
+        .with_bottom_fade(cx.theme().sidebar)
+    };
 
     let checkpoint_bar = active_thread
         .and_then(|t| t.checkpoint.as_ref())
@@ -474,7 +639,7 @@ pub fn render_agent_panel<V: 'static>(
         main_col = main_col.child(div().flex_1().min_h_0().child(terminal_view));
     } else {
         main_col = main_col
-            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(feed))
+            .child(div().flex_1().min_h_0().child(feed_scroller))
             .children(plan_card)
             .children(context_meter)
             .children(checkpoint_bar)

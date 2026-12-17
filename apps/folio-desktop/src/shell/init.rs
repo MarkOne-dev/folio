@@ -398,6 +398,10 @@ impl FolioShell {
             next_terminal_seq: 0,
             pdf_studio: PdfStudioState::new(),
             agent_panel: AgentPanelState::default(),
+            agent_scroller: cx.new(|cx| {
+                gpui_kit::component::message_scroller::MessageScrollerState::new(0, cx)
+            }),
+            agent_scroller_sync: (String::new(), 0, 0),
             pty_sessions: HashMap::new(),
             acp_sessions: HashMap::new(),
             agent_prompt_input,

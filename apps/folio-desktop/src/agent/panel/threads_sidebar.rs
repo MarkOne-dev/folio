@@ -17,7 +17,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, Context, ElementId,
+    AnyElement, App, Context, ElementId,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
@@ -251,10 +251,10 @@ pub fn render_threads_sidebar_panel<V: 'static>(
         .into_any_element()
 }
 
-pub(super) fn render_empty_agent_state<V: 'static>(
+pub(super) fn render_empty_agent_state(
     skills: &[AgentSkill],
     on_toggle_skill: &Rc<AgentArgCb<String>>,
-    cx: &Context<V>,
+    cx: &App,
 ) -> impl IntoElement {
     let mut skill_list = div().w_full().v_flex().gap_1p5();
     for (idx, skill) in skills.iter().take(4).enumerate() {
@@ -309,7 +309,7 @@ pub(super) fn render_empty_agent_state<V: 'static>(
 }
 
 #[expect(clippy::too_many_arguments)]
-pub(super) fn render_work_group<V: 'static>(
+pub(super) fn render_work_group(
     group_start: usize,
     entries: &[AgentChatEntry],
     expanded: bool,
@@ -319,7 +319,7 @@ pub(super) fn render_work_group<V: 'static>(
     on_toggle_group: &Rc<AgentArgCb<usize>>,
     on_open_diff: &Rc<AgentDiffCb>,
     on_toggle_expand: &Rc<AgentArgCb<usize>>,
-    cx: &Context<V>,
+    cx: &App,
 ) -> gpui_kit::AnyElement {
     let active_tool = entries.iter().rev().find_map(|e| match e {
         AgentChatEntry::ToolCall { name, ok: None, .. } => Some(name.as_str()),
@@ -398,6 +398,7 @@ pub(super) fn render_work_group<V: 'static>(
             inner = inner.child(render_chat_entry(
                 entry_idx,
                 entry,
+                "",
                 on_open_diff,
                 on_toggle_expand,
                 &Rc::new(Box::new(|_, _, _| {})),
