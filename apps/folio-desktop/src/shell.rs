@@ -82,30 +82,30 @@ use gpui_kit::{
     Transformation, Window, div, ease_in_out, img, percentage, point, px, relative,
 };
 
-use crate::agent_panel::{
+use crate::agent::panel::{
     AgentChatEntry, AgentPanelCallbacks, AgentPanelLabels, AgentPanelState, AgentThread,
     MentionItemKind, filtered_mention_items, filtered_slash_commands, render_agent_panel,
     render_threads_sidebar_panel,
 };
+use crate::authoring::file_tree::{FileTree, VisibleTreeRow};
+use crate::authoring::new_project_modal::{
+    NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
+};
+use crate::authoring::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
+use crate::authoring::pdf_studio::{
+    DraggedPdfEntry, PDF_TOC_SENTINEL, PdfBundleEntry, PdfColorTarget, PdfLayoutCallbacks,
+    PdfLayoutSection, PdfStudioLabels, PdfStudioState, PdfStudioTab, render_pdf_studio,
+};
+use crate::authoring::preview::{
+    MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
+    extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
+};
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
-use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::icons::{FolioIcon, icon_theme_svg_element};
 use crate::intelligence::diagnostics::{UnifiedDiagnostic, unify_diagnostics};
 use crate::intelligence::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::intelligence::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
-use crate::new_project_modal::{
-    NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
-};
-use crate::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, PaneTree, SplitAxis};
-use crate::pdf_studio::{
-    DraggedPdfEntry, PDF_TOC_SENTINEL, PdfBundleEntry, PdfColorTarget, PdfLayoutCallbacks,
-    PdfLayoutSection, PdfStudioLabels, PdfStudioState, PdfStudioTab, render_pdf_studio,
-};
-use crate::preview::{
-    MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
-    extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
-};
 use crate::vcs::{
     ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
     lane_color, render_commit_detail, render_graph_lanes, status_letter,
@@ -113,12 +113,12 @@ use crate::vcs::{
 
 #[path = "settings/mod.rs"]
 mod settings;
+use crate::authoring::project_search::{SearchMatch, search_workspace};
 use crate::extensions::syntax_theme::apply_folio_highlight_theme;
 use crate::extensions::themes::{
     apply_named_or_mode_theme, init_theme_registry, parse_swatch_color, theme_preview_colors,
     user_themes_dir,
 };
-use crate::project_search::{SearchMatch, search_workspace};
 use crate::settings_view::{
     AppearanceSubSection, SettingsCategory, render_action_row, render_stepper_control,
     render_toggle_row, render_zed_section_header, render_zed_setting_row,
@@ -311,8 +311,8 @@ pub struct FolioShell {
     acp_mcp_target_input: Entity<InputState>,
     custom_cli_name_input: Entity<InputState>,
     custom_cli_cmd_input: Entity<InputState>,
-    voice_recorder: Option<crate::audio::VoiceRecorderHandle>,
-    voice_player: Option<crate::audio::VoicePlayerHandle>,
+    voice_recorder: Option<crate::agent::audio::VoiceRecorderHandle>,
+    voice_player: Option<crate::agent::audio::VoicePlayerHandle>,
     acp_registry_filter: String,
     acp_registry_only_installed: Option<bool>,
     acp_registry_status: Option<String>,
@@ -6953,7 +6953,7 @@ impl FolioShell {
             return;
         }
 
-        let devices = crate::audio::list_input_devices();
+        let devices = crate::agent::audio::list_input_devices();
         if self.agent_panel.selected_voice_device.is_none()
             && let Some(usb_mic) = devices.iter().find(|d| {
                 let l = d.to_ascii_lowercase();
@@ -6968,7 +6968,7 @@ impl FolioShell {
         self.agent_panel.voice_input_devices = devices;
 
         let wav_path = std::env::temp_dir().join(format!("folio-voice-{}.wav", now_epoch_secs()));
-        match crate::audio::VoiceRecorderHandle::start(
+        match crate::agent::audio::VoiceRecorderHandle::start(
             wav_path,
             self.agent_panel.selected_voice_device.as_deref(),
         ) {
@@ -7021,7 +7021,7 @@ impl FolioShell {
     }
 
     fn cycle_agent_voice_device(&mut self, cx: &mut Context<Self>) {
-        let devices = crate::audio::list_input_devices();
+        let devices = crate::agent::audio::list_input_devices();
         if devices.is_empty() {
             return;
         }
@@ -7064,7 +7064,7 @@ impl FolioShell {
             return;
         }
 
-        if let Ok(player) = crate::audio::VoicePlayerHandle::play(&path) {
+        if let Ok(player) = crate::agent::audio::VoicePlayerHandle::play(&path) {
             self.voice_player = Some(player);
             self.agent_panel.playing_audio_path = Some(path);
             cx.spawn(async move |this, cx| {

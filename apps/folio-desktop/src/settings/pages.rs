@@ -72,11 +72,9 @@ impl FolioShell {
                 SharedString::from(""),
                 SharedString::from("System ($SHELL)"),
             )];
-            for candidate in ["/bin/bash", "/bin/zsh", "/usr/bin/fish", "/bin/sh"] {
-                if std::path::Path::new(candidate).exists() {
-                    let s = SharedString::from(candidate);
-                    opts.push((s.clone(), s));
-                }
+            for candidate in folio_terminal::infrastructure::available_shells() {
+                let s = SharedString::from(candidate);
+                opts.push((s.clone(), s));
             }
             opts
         };
