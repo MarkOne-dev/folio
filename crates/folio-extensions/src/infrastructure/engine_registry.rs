@@ -5,7 +5,7 @@
 //! with a `toolchain.json` manifest, and probes system `PATH` installations.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -109,6 +109,28 @@ pub enum EngineToolchainSource {
     SystemPath,
 }
 
+/// Active phase of an engine toolchain installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineInstallStage {
+    /// Streaming archive bytes from GitHub Releases.
+    Downloading,
+    /// Extracting downloaded archive into `~/.folio/toolchains/`.
+    Extracting,
+    /// Verifying binary permissions and writing `toolchain.json`.
+    Verifying,
+}
+
+/// Live progress snapshot reported while installing an engine toolchain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineInstallProgress {
+    /// Current installation stage.
+    pub stage: EngineInstallStage,
+    /// Bytes downloaded so far.
+    pub downloaded_bytes: u64,
+    /// Total expected bytes (`Content-Length`), when known.
+    pub total_bytes: Option<u64>,
+}
+
 /// Active resolved engine binary ready for execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedEngineToolchain {
@@ -204,6 +226,54 @@ const BUILTIN_ENGINES: &[BuiltinEngineSpec] = &[
         output_kind: EngineOutputKind::Html,
         preview_args: &["-t", "html5", "-o", "{out_file}"],
         export_pdf_args: &["-o", "{out_file}"],
+    },
+    BuiltinEngineSpec {
+        id: "quarto",
+        name: "Quarto",
+        description: "Scientific and technical publishing system (quarto-dev/quarto-cli)",
+        binary_name: "quarto",
+        repo: "quarto-dev/quarto-cli",
+        extensions: &["qmd"],
+        input_mode: EngineInputMode::TempFile,
+        output_kind: EngineOutputKind::Html,
+        preview_args: &["render", "{input}", "--to", "html", "--output-dir", "{out_dir}"],
+        export_pdf_args: &["render", "{input}", "--to", "pdf", "--output-dir", "{out_dir}"],
+    },
+    BuiltinEngineSpec {
+        id: "mdbook",
+        name: "mdBook",
+        description: "Create modern online books from Markdown files (rust-lang/mdBook)",
+        binary_name: "mdbook",
+        repo: "rust-lang/mdBook",
+        extensions: &[],
+        input_mode: EngineInputMode::TempFile,
+        output_kind: EngineOutputKind::Html,
+        preview_args: &["build", "{root}", "--dest-dir", "{out_dir}"],
+        export_pdf_args: &[],
+    },
+    BuiltinEngineSpec {
+        id: "zola",
+        name: "Zola",
+        description: "Fast static site and documentation generator in Rust (getzola/zola)",
+        binary_name: "zola",
+        repo: "getzola/zola",
+        extensions: &[],
+        input_mode: EngineInputMode::TempFile,
+        output_kind: EngineOutputKind::Html,
+        preview_args: &["--root", "{root}", "build", "--output-dir", "{out_dir}"],
+        export_pdf_args: &[],
+    },
+    BuiltinEngineSpec {
+        id: "hugo",
+        name: "Hugo",
+        description: "Fast and flexible static site & docs engine (gohugoio/hugo)",
+        binary_name: "hugo",
+        repo: "gohugoio/hugo",
+        extensions: &[],
+        input_mode: EngineInputMode::TempFile,
+        output_kind: EngineOutputKind::Html,
+        preview_args: &["--source", "{root}", "--destination", "{out_dir}"],
+        export_pdf_args: &[],
     },
 ];
 
@@ -355,17 +425,17 @@ fn fetch_repo_releases(
 /// Returns candidate target substrings for the current host OS and CPU architecture.
 #[must_use]
 pub const fn host_asset_patterns(engine_id: &str) -> &'static [&'static str] {
-    if matches!(engine_id.as_bytes(), b"pandoc") {
+    if matches!(engine_id.as_bytes(), b"pandoc" | b"quarto" | b"hugo") {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        return &["linux-amd64"];
+        return &["linux-amd64", "linux-64bit"];
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         return &["linux-arm64"];
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        return &["arm64-macOS", "macOS-universal", "macOS"];
+        return &["arm64-macOS", "macos-arm64", "macOS-universal", "darwin-universal", "macOS"];
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        return &["x86_64-macOS", "macOS-universal", "macOS"];
+        return &["x86_64-macOS", "macos-amd64", "macOS-universal", "darwin-universal", "macOS"];
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        return &["windows-x86_64"];
+        return &["windows-x86_64", "win-amd64", "windows-amd64", "windows-64bit"];
         #[cfg(not(any(
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "aarch64"),
@@ -431,6 +501,77 @@ pub fn install_engine_toolchain(
     download_url: &str,
     asset_name: &str,
 ) -> Result<EngineToolchainManifest, DomainError> {
+    install_engine_toolchain_with_progress(engine_id, version, download_url, asset_name, |_| {})
+}
+
+/// Installs an engine release while reporting streaming download and extraction progress.
+///
+/// # Errors
+fn download_engine_archive_with_progress(
+    engine_id: &str,
+    version: &str,
+    download_url: &str,
+    archive_path: &Path,
+    on_progress: &mut impl FnMut(EngineInstallProgress),
+) -> Result<Option<u64>, DomainError> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("Folio-IDE/1.0")
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|err| DomainError::Infrastructure(format!("HTTP client error: {err}")))?;
+
+    let mut resp = client.get(download_url).send().map_err(|err| {
+        DomainError::Infrastructure(format!("Failed to download {engine_id} {version}: {err}"))
+    })?;
+    if !resp.status().is_success() {
+        return Err(DomainError::Infrastructure(format!(
+            "Download failed with HTTP {}",
+            resp.status()
+        )));
+    }
+    let total_bytes = resp.content_length();
+    on_progress(EngineInstallProgress {
+        stage: EngineInstallStage::Downloading,
+        downloaded_bytes: 0,
+        total_bytes,
+    });
+
+    let mut f = fs::File::create(archive_path)
+        .map_err(|err| DomainError::Infrastructure(format!("Failed to write archive: {err}")))?;
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut downloaded_bytes = 0u64;
+    loop {
+        let n = resp.read(&mut buf).map_err(|err| {
+            DomainError::Infrastructure(format!("Failed to read archive bytes: {err}"))
+        })?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n]).map_err(|err| {
+            DomainError::Infrastructure(format!("Failed to write archive bytes: {err}"))
+        })?;
+        downloaded_bytes = downloaded_bytes.saturating_add(n as u64);
+        on_progress(EngineInstallProgress {
+            stage: EngineInstallStage::Downloading,
+            downloaded_bytes,
+            total_bytes,
+        });
+    }
+    Ok(total_bytes)
+}
+
+/// Downloads and extracts an engine toolchain while streaming [`EngineInstallProgress`] updates.
+///
+/// # Errors
+///
+/// Returns [`DomainError`] if downloading, extracting, or locating the binary fails.
+pub fn install_engine_toolchain_with_progress(
+    engine_id: &str,
+    version: &str,
+    download_url: &str,
+    asset_name: &str,
+    mut on_progress: impl FnMut(EngineInstallProgress),
+) -> Result<EngineToolchainManifest, DomainError> {
     let spec = BUILTIN_ENGINES
         .iter()
         .find(|s| s.id == engine_id)
@@ -451,37 +592,28 @@ pub fn install_engine_toolchain(
         DomainError::Infrastructure(format!("Failed to create toolchain directory: {err}"))
     })?;
 
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("Folio-IDE/1.0")
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-        .map_err(|err| DomainError::Infrastructure(format!("HTTP client error: {err}")))?;
-
-    let resp = client.get(download_url).send().map_err(|err| {
-        DomainError::Infrastructure(format!("Failed to download {engine_id} {clean_ver}: {err}"))
-    })?;
-    if !resp.status().is_success() {
-        return Err(DomainError::Infrastructure(format!(
-            "Download failed with HTTP {}",
-            resp.status()
-        )));
-    }
-    let bytes = resp.bytes().map_err(|err| {
-        DomainError::Infrastructure(format!("Failed to read archive bytes: {err}"))
-    })?;
-
     let archive_path = install_dir.join(asset_name);
-    {
-        let mut f = fs::File::create(&archive_path).map_err(|err| {
-            DomainError::Infrastructure(format!("Failed to write archive: {err}"))
-        })?;
-        f.write_all(&bytes).map_err(|err| {
-            DomainError::Infrastructure(format!("Failed to write archive bytes: {err}"))
-        })?;
-    }
+    let total_bytes = download_engine_archive_with_progress(
+        engine_id,
+        clean_ver,
+        download_url,
+        &archive_path,
+        &mut on_progress,
+    )?;
 
+    on_progress(EngineInstallProgress {
+        stage: EngineInstallStage::Extracting,
+        downloaded_bytes: total_bytes.unwrap_or(0),
+        total_bytes,
+    });
     extract_archive(&archive_path, &install_dir)?;
     let _ = fs::remove_file(&archive_path);
+
+    on_progress(EngineInstallProgress {
+        stage: EngineInstallStage::Verifying,
+        downloaded_bytes: total_bytes.unwrap_or(0),
+        total_bytes,
+    });
 
     let bin_file_name = if cfg!(windows) {
         format!("{}.exe", spec.binary_name)
@@ -736,7 +868,10 @@ mod tests {
     fn default_engine_packages_include_typst_tectonic_pandoc() {
         let pkgs = default_engine_packages();
         let ids: Vec<&str> = pkgs.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, vec!["typst", "tectonic", "pandoc"]);
+        assert_eq!(
+            ids,
+            vec!["typst", "tectonic", "pandoc", "quarto", "mdbook", "zola", "hugo"]
+        );
     }
 
     #[test]

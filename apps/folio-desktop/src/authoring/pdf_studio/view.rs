@@ -10,9 +10,9 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
@@ -692,7 +692,12 @@ pub fn render_pdf_studio<V: 'static>(
                         .gap_2()
                         .text_xs()
                         .text_color(cx.theme().primary)
-                        .child(Spinner::new().xsmall().color(cx.theme().primary))
+                        .child(
+                            ProgressCircle::new("pdf-compiling-progress")
+                                .xsmall()
+                                .loading(true)
+                                .color(cx.theme().primary),
+                        )
                         .child(labels.compiling_label.clone()),
                 )
                 .child(render_pdf_sheet_skeleton(sheet_width, sheet_height, cx))
@@ -842,7 +847,12 @@ pub fn render_pdf_studio<V: 'static>(
                                 .bg(cx.theme().primary.opacity(0.1))
                                 .text_xs()
                                 .text_color(cx.theme().primary)
-                                .child(Spinner::new().xsmall().color(cx.theme().primary))
+                                .child(
+                                    ProgressCircle::new("pdf-toolbar-compiling-progress")
+                                        .xsmall()
+                                        .loading(true)
+                                        .color(cx.theme().primary),
+                                )
                                 .child(labels.compiling_label.clone())
                         })),
                 )

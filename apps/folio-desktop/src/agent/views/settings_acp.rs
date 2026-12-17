@@ -9,8 +9,8 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::gpui::{
     Context, ElementId, FontWeight, IntoElement,
@@ -142,7 +142,12 @@ impl FolioShell {
                     .bg(cx.theme().primary.opacity(0.08))
                     .text_xs()
                     .text_color(cx.theme().primary)
-                    .children(is_busy.then(|| Spinner::new().xsmall().color(cx.theme().primary)))
+                    .children(is_busy.then(|| {
+                        ProgressCircle::new("acp-status-progress")
+                            .xsmall()
+                            .loading(true)
+                            .color(cx.theme().primary)
+                    }))
                     .child(status.clone())
             }))
             .child(

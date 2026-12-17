@@ -1,17 +1,21 @@
 //! Presentation & application actions for Document Engine toolchains (`typst`, `tectonic`, `pandoc`).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use crate::shell::FolioShell;
 use folio_extensions::infrastructure::engine_registry::{
-    EngineToolchainSource, ResolvedEngineToolchain, fetch_engine_catalog,
-    install_engine_toolchain, list_installed_engine_versions, resolve_active_engine,
-    uninstall_engine_toolchain,
+    EngineInstallProgress, EngineInstallStage, EngineToolchainSource, ResolvedEngineToolchain,
+    fetch_engine_catalog, install_engine_toolchain_with_progress,
+    list_installed_engine_versions, resolve_active_engine, uninstall_engine_toolchain,
 };
 use folio_settings::config::EngineToolchainConfig;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::progress::{Progress, ProgressCircle};
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::gpui::{
     Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -109,6 +113,11 @@ impl FolioShell {
 
         let id_bg = engine_id.clone();
         let pref_bg = preferred_version;
+        let progress_slot: Arc<Mutex<Option<EngineInstallProgress>>> = Arc::new(Mutex::new(None));
+        let progress_bg = Arc::clone(&progress_slot);
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let done_bg = Arc::clone(&done_flag);
+
         let task = cx.background_executor().spawn(async move {
             let release = if let Some(r) = cached_release {
                 r
@@ -130,47 +139,77 @@ impl FolioShell {
                 }
             };
 
-            install_engine_toolchain(
+            let res = install_engine_toolchain_with_progress(
                 &id_bg,
                 &release.version,
                 &release.download_url,
                 &release.asset_name,
+                move |prog| {
+                    if let Ok(mut g) = progress_bg.lock() {
+                        *g = Some(prog);
+                    }
+                },
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+            done_bg.store(true, Ordering::Release);
+            res
         });
 
         cx.spawn(async move |this, cx| {
+            while !done_flag.load(Ordering::Acquire) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let latest = progress_slot.lock().ok().and_then(|g| *g);
+                if let Some(prog) = latest {
+                    let id_up = engine_id.clone();
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.engine_install_progress.insert(id_up, prog);
+                        cx.notify();
+                    });
+                }
+            }
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
-                shell.engine_installing.remove(&engine_id);
-                match result {
-                    Ok(manifest) => {
-                        let entry = shell
-                            .config
-                            .engines
-                            .entry(engine_id.clone())
-                            .or_insert_with(EngineToolchainConfig::default);
-                        entry.active_version = Some(manifest.version.clone());
-                        entry.custom_binary = None;
-                        shell.persist_config();
-                        shell.sync_active_engine_paths();
-                        shell.engine_status = Some(format!(
-                            "Installed {} {}",
-                            manifest.engine_id, manifest.version
-                        ));
-                        shell.refresh_preview_for_active(cx);
-                        if shell.pdf_studio.open {
-                            shell.recompile_pdf_studio(cx);
-                        }
-                    }
-                    Err(err) => {
-                        shell.engine_status = Some(format!("Install failed: {err}"));
-                    }
-                }
-                cx.notify();
+                shell.finish_engine_install(&engine_id, result, cx);
             });
         })
         .detach();
+    }
+
+    fn finish_engine_install(
+        &mut self,
+        engine_id: &str,
+        result: Result<folio_extensions::infrastructure::engine_registry::EngineToolchainManifest, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.engine_installing.remove(engine_id);
+        self.engine_install_progress.remove(engine_id);
+        match result {
+            Ok(manifest) => {
+                let entry = self
+                    .config
+                    .engines
+                    .entry(engine_id.to_owned())
+                    .or_default();
+                entry.active_version = Some(manifest.version.clone());
+                entry.custom_binary = None;
+                self.persist_config();
+                self.sync_active_engine_paths();
+                self.engine_status = Some(format!(
+                    "Installed {} {}",
+                    manifest.engine_id, manifest.version
+                ));
+                self.refresh_preview_for_active(cx);
+                if self.pdf_studio.open {
+                    self.recompile_pdf_studio(cx);
+                }
+            }
+            Err(err) => {
+                self.engine_status = Some(format!("Install failed: {err}"));
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn uninstall_engine_version_action(
@@ -387,7 +426,15 @@ impl FolioShell {
                                     .items_center()
                                     .gap_1p5()
                                     .children(is_installing.then(|| {
-                                        Spinner::new().xsmall().color(cx.theme().primary)
+                                        let prog = self.engine_install_progress.get(&pkg.id);
+                                        let (pct, indeterminate) = progress_metrics(prog);
+                                        ProgressCircle::new(ElementId::Name(
+                                            format!("engine-circle-{}", pkg.id).into(),
+                                        ))
+                                        .xsmall()
+                                        .loading(indeterminate)
+                                        .value(pct)
+                                        .color(cx.theme().primary)
                                     }))
                                     .child(
                                         Button::new(ElementId::Name(
@@ -427,6 +474,33 @@ impl FolioShell {
                                     ),
                             ),
                     );
+
+                if is_installing {
+                    let prog = self.engine_install_progress.get(&pkg.id);
+                    let (pct, indeterminate) = progress_metrics(prog);
+                    let stage_label = format_install_progress(prog);
+                    card = card.child(
+                        div()
+                            .w_full()
+                            .v_flex()
+                            .gap_1()
+                            .child(
+                                Progress::new(ElementId::Name(
+                                    format!("engine-progress-{}", pkg.id).into(),
+                                ))
+                                .xsmall()
+                                .loading(indeterminate)
+                                .value(pct)
+                                .color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(stage_label),
+                            ),
+                    );
+                }
 
                 if let Some(res) = &resolved {
                     card = card.child(
@@ -490,5 +564,40 @@ impl FolioShell {
         }
 
         div().w_full().v_flex().gap_3().child(header).child(list)
+    }
+}
+
+fn progress_metrics(prog: Option<&EngineInstallProgress>) -> (f32, bool) {
+    let Some(p) = prog else {
+        return (0.0, true);
+    };
+    match (p.stage, p.total_bytes) {
+        (EngineInstallStage::Downloading, Some(total)) if total > 0 => {
+            #[expect(clippy::cast_precision_loss)]
+            let pct = ((p.downloaded_bytes as f32 / total as f32) * 100.0).clamp(0.0, 100.0);
+            (pct, false)
+        }
+        _ => (0.0, true),
+    }
+}
+
+#[expect(clippy::cast_precision_loss)]
+fn format_install_progress(prog: Option<&EngineInstallProgress>) -> String {
+    let Some(p) = prog else {
+        return "Connecting to GitHub Releases…".to_owned();
+    };
+    match p.stage {
+        EngineInstallStage::Downloading => {
+            let dl_mb = p.downloaded_bytes as f64 / (1024.0 * 1024.0);
+            if let Some(total) = p.total_bytes.filter(|t| *t > 0) {
+                let total_mb = total as f64 / (1024.0 * 1024.0);
+                let pct = (p.downloaded_bytes as f64 / total as f64) * 100.0;
+                format!("Downloading {pct:.0}% ({dl_mb:.1} / {total_mb:.1} MB)")
+            } else {
+                format!("Downloading ({dl_mb:.1} MB)…")
+            }
+        }
+        EngineInstallStage::Extracting => "Extracting archive…".to_owned(),
+        EngineInstallStage::Verifying => "Verifying binary…".to_owned(),
     }
 }

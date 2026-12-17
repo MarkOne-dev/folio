@@ -5,11 +5,14 @@ use std::path::Path;
 use std::rc::Rc;
 
 use folio_authoring::workspace::{TemplateFile, TemplateRegistry};
+use folio_extensions::infrastructure::engine_registry::{
+    EngineInstallProgress, EngineInstallStage,
+};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::progress::{Progress, ProgressCircle};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
@@ -87,6 +90,8 @@ pub struct RequiredEngineStatus<'a> {
     pub dropdown_open: bool,
     /// Whether this engine is currently installing.
     pub installing: bool,
+    /// Streaming download/extraction progress when installing.
+    pub install_progress: Option<EngineInstallProgress>,
 }
 
 /// Snapshot of modal state needed for rendering.
@@ -202,6 +207,20 @@ fn render_template_tree(files: &[TemplateFile], cx: &App) -> impl IntoElement {
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
         .child(list)
+}
+
+fn modal_progress_metrics(prog: Option<EngineInstallProgress>) -> (f32, bool) {
+    let Some(p) = prog else {
+        return (0.0, true);
+    };
+    match (p.stage, p.total_bytes) {
+        (EngineInstallStage::Downloading, Some(total)) if total > 0 => {
+            #[expect(clippy::cast_precision_loss)]
+            let pct = ((p.downloaded_bytes as f32 / total as f32) * 100.0).clamp(0.0, 100.0);
+            (pct, false)
+        }
+        _ => (0.0, true),
+    }
 }
 
 fn template_icon(id: &str) -> LucideIcon {
@@ -463,12 +482,19 @@ where
                             ),
                     )
                     .children((!is_ready || eng.installing).then(|| {
+                        let (pct, indeterminate) = modal_progress_metrics(eng.install_progress);
                         div()
                             .h_flex()
                             .items_center()
                             .gap_1p5()
                             .children(eng.installing.then(|| {
-                                Spinner::new().xsmall().color(cx.theme().primary)
+                                ProgressCircle::new(ElementId::Name(
+                                    format!("new-proj-eng-circle-{}", eng.engine_id).into(),
+                                ))
+                                .xsmall()
+                                .loading(indeterminate)
+                                .value(pct)
+                                .color(cx.theme().primary)
                             }))
                             .child(
                                 Button::new(ElementId::Name(
@@ -596,6 +622,17 @@ where
                                 .child(format!("Engine / SDK ({})", eng.engine_id)),
                         )
                         .child(selector_row)
+                        .children(eng.installing.then(|| {
+                            let (pct, indeterminate) =
+                                modal_progress_metrics(eng.install_progress);
+                            Progress::new(ElementId::Name(
+                                format!("new-proj-eng-bar-{}", eng.engine_id).into(),
+                            ))
+                            .xsmall()
+                            .loading(indeterminate)
+                            .value(pct)
+                            .color(cx.theme().primary)
+                        }))
                         .children(dropdown_menu),
                 );
             }
