@@ -1,12 +1,19 @@
-//! Version control system abstraction and Git CLI provider for Folio.
+//! Bounded Context: **Version Control** (`folio-vcs`).
+//!
+//! Organized in strict 4-layer DDD:
+//! - [`domain`]: Repository entities, diff/status models, and [`VcsProvider`] port (zero I/O).
+//! - [`application`]: Commit orchestration and commit-graph layout use cases.
+//! - [`infrastructure`]: Concrete [`GitCliProvider`] adapter.
+//! - [`presentation`]: Request DTOs, syntactic validation, error mapping, and [`VcsController`].
 
-mod git;
-mod graph;
-mod model;
+pub mod application;
+pub mod domain;
+pub mod infrastructure;
+pub mod presentation;
 
-pub use git::GitCliProvider;
-pub use graph::{GraphRow, layout_graph};
-pub use model::{
+pub use application::{GraphRow, layout_graph};
+pub use domain::{
     BranchInfo, CommitDetail, CommitFileStat, CommitSummary, FileDiff, FileStatus, FileStatusEntry,
     RepoStatus, VcsError, VcsProvider,
 };
+pub use infrastructure::GitCliProvider;
