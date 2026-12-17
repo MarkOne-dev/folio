@@ -1,8 +1,7 @@
-//! Presentation layer for the Version Control (`folio-vcs`) Bounded Context.
+//! Version control bounded context UI components, state, and views.
 
-pub mod panel;
+pub(crate) mod panel;
+pub(crate) mod state;
+pub(crate) mod views;
 
-pub use panel::{
-    ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
-    lane_color, render_commit_detail, render_graph_lanes, status_letter,
-};
+pub(crate) use panel::{ActiveDiff, CommitDiffStatus, GitSidebarTab};

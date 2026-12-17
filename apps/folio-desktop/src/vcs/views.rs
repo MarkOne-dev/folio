@@ -1,0 +1,702 @@
+//! Presentation views for the VCS bounded context.
+
+use crate::avatars::{AvatarEntry, normalize_email};
+use crate::shell::FolioShell;
+use crate::vcs::panel::{ActiveDiff, GitSidebarTab, lane_color, render_graph_lanes, status_letter};
+use folio_settings::i18n::LocalizedMessage;
+use folio_settings::i18n::locales::keys;
+use folio_vcs::{BranchInfo, FileStatus};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::{Selectable as _, StyledExt as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::Diff;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::gpui::{
+    Context, ElementId, FontWeight, ImageSource, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
+};
+use std::sync::Arc;
+
+impl FolioShell {
+    pub(crate) fn render_git_file_row(
+        &self,
+        path: std::path::PathBuf,
+        status: FileStatus,
+        staged: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label: SharedString = path.to_string_lossy().into_owned().into();
+        let row_id = ElementId::Name(format!("git-row:{staged}:{label}").into());
+        let action_id = ElementId::Name(format!("git-act:{staged}:{label}").into());
+        let diff_path = path.clone();
+        let act_path = path;
+        let badge_color = match status {
+            FileStatus::Added | FileStatus::Untracked => cx.theme().success,
+            FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
+            FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
+        };
+        let (action_icon, action_tooltip) = if staged {
+            (
+                IconName::Minus,
+                self.t(&LocalizedMessage::new(keys::GIT_ACTION_UNSTAGE)),
+            )
+        } else {
+            (
+                IconName::Plus,
+                self.t(&LocalizedMessage::new(keys::GIT_ACTION_STAGE)),
+            )
+        };
+
+        div()
+            .id(row_id)
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().secondary))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_git_diff(&diff_path, staged, cx);
+            }))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(badge_color)
+                            .child(status_letter(status)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(label),
+                    ),
+            )
+            .child(
+                Button::new(action_id)
+                    .ghost()
+                    .xsmall()
+                    .icon(action_icon)
+                    .tooltip(action_tooltip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if staged {
+                            this.unstage_git_file(&act_path, window, cx);
+                        } else {
+                            this.stage_git_file(&act_path, window, cx);
+                        }
+                    })),
+            )
+    }
+
+    pub(crate) fn render_git_section(
+        &self,
+        heading: SharedString,
+        items: Vec<(std::path::PathBuf, FileStatus)>,
+        staged: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut group = div().v_flex().gap_1().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().muted_foreground)
+                .child(heading),
+        );
+        for (path, st) in items {
+            group = group.child(self.render_git_file_row(path, st, staged, cx));
+        }
+        group
+    }
+
+    /// Renders the commits-only history list without branch tree lanes or ref badges.
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn render_git_history_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.commit_graph.is_empty() {
+            return div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::GIT_HISTORY_EMPTY)))
+                .into_any_element();
+        }
+
+        let mut list = div().v_flex().gap_1().w_full();
+        for row in &self.commit_graph {
+            let hash = row.commit.hash.clone();
+            let short_hash: SharedString = row.commit.short_hash.clone().into();
+            let is_selected = self
+                .selected_commit
+                .as_ref()
+                .is_some_and(|d| d.summary.hash == hash);
+            let bg = if is_selected {
+                cx.theme().secondary
+            } else {
+                cx.theme().sidebar
+            };
+            let subject: SharedString = row.commit.subject.clone().into();
+            let meta: SharedString = format!(
+                "{} · {} · {}",
+                short_hash, row.commit.author_name, row.commit.relative_date
+            )
+            .into();
+            let row_id = ElementId::Name(format!("git-history-commit:{hash}").into());
+            let author_avatar = self
+                .avatar_cache
+                .get(&normalize_email(&row.commit.author_email))
+                .and_then(|entry| match entry {
+                    AvatarEntry::Loaded(avatar) => Some(Arc::clone(avatar)),
+                    AvatarEntry::Loading | AvatarEntry::Missing => None,
+                });
+            let avatar_bg = lane_color(row.commit.author_email.len(), cx);
+            let initials = row.commit.author_initials();
+            let avatar_el = if let Some(avatar) = author_avatar {
+                img(ImageSource::Image(avatar))
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .into_any_element()
+            } else {
+                div()
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(avatar_bg.opacity(0.2))
+                    .border_1()
+                    .border_color(avatar_bg)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(initials)
+                    .into_any_element()
+            };
+
+            list = list.child(
+                div()
+                    .id(row_id)
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(bg)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_commit(&hash, cx);
+                    }))
+                    .child(avatar_el)
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(subject),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(meta),
+                            ),
+                    ),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    /// Renders the visual branch graph tree with lanes and ref badges.
+    pub(crate) fn render_git_graph_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.commit_graph.is_empty() {
+            return div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::GIT_HISTORY_EMPTY)))
+                .into_any_element();
+        }
+
+        let mut list = div().v_flex().w_full();
+        for row in &self.commit_graph {
+            let hash = row.commit.hash.clone();
+            let is_selected = self
+                .selected_commit
+                .as_ref()
+                .is_some_and(|d| d.summary.hash == hash);
+            let bg = if is_selected {
+                cx.theme().secondary
+            } else {
+                cx.theme().sidebar
+            };
+            let lanes = render_graph_lanes(row, cx);
+            let subject: SharedString = row.commit.subject.clone().into();
+            let meta: SharedString =
+                format!("{} · {}", row.commit.author_name, row.commit.relative_date).into();
+            let row_id = ElementId::Name(format!("git-commit:{hash}").into());
+
+            let mut refs_strip = div().h_flex().items_center().gap_1().flex_wrap();
+            for r in row.commit.refs.iter().take(2) {
+                refs_strip = refs_strip.child(
+                    div()
+                        .px_1()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().secondary)
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .child(SharedString::from(r.clone())),
+                );
+            }
+
+            list = list.child(
+                div()
+                    .id(row_id)
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .rounded(cx.theme().radius)
+                    .bg(bg)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_commit(&hash, cx);
+                    }))
+                    .child(lanes)
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(subject),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(meta),
+                            )
+                            .children((!row.commit.refs.is_empty()).then_some(refs_strip)),
+                    ),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    pub(crate) fn render_git_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let changes_active = self.git_tab == GitSidebarTab::Changes;
+        let history_active = self.git_tab == GitSidebarTab::History;
+        let graph_active = self.git_tab == GitSidebarTab::Graph;
+        let changes_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_CHANGES));
+        let history_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_HISTORY));
+        let graph_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_GRAPH));
+
+        div()
+            .w_full()
+            .h_flex()
+            .gap_1()
+            .child(
+                Button::new("git-tab-changes")
+                    .ghost()
+                    .xsmall()
+                    .selected(changes_active)
+                    .label(changes_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.git_tab = GitSidebarTab::Changes;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("git-tab-history")
+                    .ghost()
+                    .xsmall()
+                    .selected(history_active)
+                    .label(history_label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.git_tab = GitSidebarTab::History;
+                        this.refresh_git_status(window, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("git-tab-graph")
+                    .ghost()
+                    .xsmall()
+                    .selected(graph_active)
+                    .label(graph_label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.git_tab = GitSidebarTab::Graph;
+                        this.refresh_git_status(window, cx);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    pub(crate) fn render_source_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.t(&LocalizedMessage::new(keys::GIT_TITLE));
+        let commit_label = self.t(&LocalizedMessage::new(keys::GIT_ACTION_COMMIT));
+        let refresh_tooltip = self.t(&LocalizedMessage::new(keys::GIT_ACTION_REFRESH));
+        let tabs = self.render_git_tabs(cx);
+
+        let body = match self.git_tab {
+            GitSidebarTab::History => self.render_git_history_list(cx).into_any_element(),
+            GitSidebarTab::Graph => self.render_git_graph_list(cx).into_any_element(),
+            GitSidebarTab::Changes => match &self.git_status {
+                None => div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)))
+                    .into_any_element(),
+                Some(status) if status.is_clean() => div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t(&LocalizedMessage::new(keys::GIT_CLEAN)))
+                    .into_any_element(),
+                Some(status) => {
+                    let mut list = div().v_flex().gap_2().w_full();
+                    let staged: Vec<_> = status
+                        .entries()
+                        .iter()
+                        .filter_map(|e| e.staged().map(|s| (e.path().to_path_buf(), s)))
+                        .collect();
+                    let unstaged: Vec<_> = status
+                        .entries()
+                        .iter()
+                        .filter_map(|e| e.unstaged().map(|s| (e.path().to_path_buf(), s)))
+                        .collect();
+
+                    if !staged.is_empty() {
+                        let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_STAGED));
+                        list = list.child(self.render_git_section(heading, staged, true, cx));
+                    }
+                    if !unstaged.is_empty() {
+                        let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_CHANGES));
+                        list = list.child(self.render_git_section(heading, unstaged, false, cx));
+                    }
+                    list.into_any_element()
+                }
+            },
+        };
+
+        let commit_box = (self.git_tab == GitSidebarTab::Changes).then(|| {
+            div()
+                .v_flex()
+                .gap_2()
+                .child(Input::new(&self.commit_input))
+                .child(
+                    Button::new("git-commit-button")
+                        .primary()
+                        .small()
+                        .label(commit_label)
+                        .on_click(cx.listener(Self::commit_git_changes)),
+                )
+        });
+
+        div()
+            .size_full()
+            .v_flex()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .px_3()
+            .py_3()
+            .gap_3()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(title),
+                    )
+                    .child(
+                        Button::new("git-refresh-status")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::RefreshCw)
+                            .tooltip(refresh_tooltip)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.refresh_git_status(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(tabs)
+            .children(commit_box)
+            .child(
+                div()
+                    .id("git-status-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn render_diff_pane(&self, active: &ActiveDiff, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = active.label.clone();
+        let diff_kind = if active.staged {
+            self.t(&LocalizedMessage::new(keys::GIT_DIFF_STAGED))
+        } else {
+            self.t(&LocalizedMessage::new(keys::GIT_DIFF_WORKING_TREE))
+        };
+        let last_commit_meta: Option<SharedString> = self.commit_graph.first().map(|row| {
+            SharedString::from(format!(
+                "{} · {} · {}",
+                row.commit.author_name, row.commit.relative_date, row.commit.short_hash
+            ))
+        });
+        let has_files = !self.diff_state.read(cx).files().is_empty();
+        let body = if has_files {
+            div()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .child(
+                    Diff::new(&self.diff_state)
+                        .size_full()
+                        .soft_wrap(true)
+                        .sticky_header(false),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::GIT_DIFF_EMPTY)))
+                .into_any_element()
+        };
+
+        div()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .v_flex()
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(36.0))
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(LucideIcon::GitBranch).xsmall())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().foreground)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(diff_kind),
+                            )
+                            .children(last_commit_meta.map(|meta| {
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(meta)
+                            })),
+                    )
+                    .child(
+                        Button::new("git-diff-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(Self::close_git_diff)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(body),
+            )
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn render_branch_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.branch_query.trim().to_owned();
+        let query_lower = query.to_lowercase();
+        let empty_label = self.t(&LocalizedMessage::new(keys::GIT_BRANCH_EMPTY));
+
+        let matches: Vec<BranchInfo> = self
+            .branches
+            .iter()
+            .filter(|b| query_lower.is_empty() || b.name.to_lowercase().contains(&query_lower))
+            .cloned()
+            .collect();
+        let exact_exists = self.branches.iter().any(|b| b.name == query);
+
+        let mut list = div().v_flex().gap_1().w_full().py_1();
+        if !query.is_empty() && !exact_exists {
+            let create_name = query.clone();
+            let create_label = self
+                .t(&LocalizedMessage::new(keys::GIT_BRANCH_CREATE).with_arg("name", query.clone()));
+            list = list.child(
+                div()
+                    .id("branch-create-new")
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .text_sm()
+                    .text_color(cx.theme().primary)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary))
+                    .child(Icon::new(IconName::Plus).xsmall())
+                    .child(create_label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.create_new_branch(&create_name, window, cx);
+                    })),
+            );
+        }
+
+        if matches.is_empty() && query.is_empty() {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(empty_label),
+            );
+        } else {
+            for branch in matches {
+                let name = branch.name.clone();
+                let row_id = ElementId::Name(format!("branch-item:{name}").into());
+                list = list.child(
+                    div()
+                        .id(row_id)
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_2()
+                        .rounded(cx.theme().radius)
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(cx.theme().secondary))
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(LucideIcon::GitBranch).xsmall())
+                                .child(SharedString::from(branch.name)),
+                        )
+                        .children(
+                            branch
+                                .is_current
+                                .then(|| Icon::new(IconName::Check).xsmall()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_to_branch(&name, window, cx);
+                        })),
+                );
+            }
+        }
+
+        div()
+            .id("branch-switcher-backdrop")
+            .size_full()
+            .absolute()
+            .top_0()
+            .left_0()
+            .on_key_down(cx.listener(Self::on_branch_key_down))
+            .on_click(cx.listener(Self::close_branch_switcher))
+            .child(
+                div()
+                    .id("branch-switcher-surface")
+                    .absolute()
+                    .top(px(36.0))
+                    .left(px(140.0))
+                    .w(px(320.0))
+                    .v_flex()
+                    .bg(cx.theme().popover)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius_lg)
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .p_2()
+                    .gap_1()
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(Input::new(&self.branch_input))
+                    .child(list),
+            )
+    }
+}
