@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Hsla, Rgba, Window};
 
-use crate::syntax_theme::apply_folio_highlight_theme;
+use super::syntax_theme::apply_folio_highlight_theme;
 
 const BUILTIN_THEMES_JSON: &str = r##"{
   "name": "Folio Curated",

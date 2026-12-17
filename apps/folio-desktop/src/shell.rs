@@ -89,11 +89,11 @@ use crate::agent_panel::{
 };
 use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
-use crate::diagnostics::{UnifiedDiagnostic, unify_diagnostics};
-use crate::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::file_tree::{FileTree, VisibleTreeRow};
 use crate::icons::{FolioIcon, icon_theme_svg_element};
-use crate::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
+use crate::intelligence::diagnostics::{UnifiedDiagnostic, unify_diagnostics};
+use crate::intelligence::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
+use crate::intelligence::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
 use crate::new_project_modal::{
     NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
 };
@@ -113,17 +113,17 @@ use crate::vcs::{
 
 #[path = "settings/mod.rs"]
 mod settings;
+use crate::extensions::syntax_theme::apply_folio_highlight_theme;
+use crate::extensions::themes::{
+    apply_named_or_mode_theme, init_theme_registry, parse_swatch_color, theme_preview_colors,
+    user_themes_dir,
+};
 use crate::project_search::{SearchMatch, search_workspace};
 use crate::settings_view::{
     AppearanceSubSection, SettingsCategory, render_action_row, render_stepper_control,
     render_toggle_row, render_zed_section_header, render_zed_setting_row,
 };
-use crate::syntax_theme::apply_folio_highlight_theme;
 use crate::terminal::{PtyTerminalSession, TerminalFontStyle};
-use crate::themes::{
-    apply_named_or_mode_theme, init_theme_registry, parse_swatch_color, theme_preview_colors,
-    user_themes_dir,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgentSettingsTab {
