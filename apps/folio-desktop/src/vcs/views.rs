@@ -10,13 +10,15 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::Diff;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::gpui::{
-    Context, ElementId, FontWeight, ImageSource, InteractiveElement as _, IntoElement,
+    Anchor, Context, ElementId, FontWeight, ImageSource, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
 };
 use std::sync::Arc;
+use std::time::Duration;
 
 impl FolioShell {
     pub(crate) fn render_git_file_row(
@@ -190,43 +192,79 @@ impl FolioShell {
                     .into_any_element()
             };
 
+            let full_hash = hash.clone();
+            let full_subject = row.commit.subject.clone();
+            let author_name = row.commit.author_name.clone();
+            let rel_date = row.commit.relative_date.clone();
+            let commit_row = div()
+                .id(row_id)
+                .w_full()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .bg(bg)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_commit(&hash, cx);
+                }))
+                .child(avatar_el)
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().foreground)
+                                .truncate()
+                                .child(subject),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(meta),
+                        ),
+                );
             list = list.child(
-                div()
-                    .id(row_id)
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .bg(bg)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().secondary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_commit(&hash, cx);
-                    }))
-                    .child(avatar_el)
-                    .child(
-                        div()
-                            .v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(subject),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(meta),
-                            ),
-                    ),
+                HoverCard::new(ElementId::Name(
+                    format!("git-history-hover:{full_hash}").into(),
+                ))
+                .anchor(Anchor::TopRight)
+                .open_delay(Duration::from_millis(400))
+                .close_delay(Duration::from_millis(150))
+                .trigger(commit_row)
+                .content(move |_, _, cx| {
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .max_w(px(280.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().popover_foreground)
+                                .child(full_subject.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{author_name} · {rel_date}")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(full_hash.clone()),
+                        )
+                }),
             );
         }
 

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::skills::AgentSkill;
@@ -10,10 +11,11 @@ use folio_extensions::infrastructure::acp_registry::AcpSlashCommand;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
-    Context, ElementId,
+    Anchor, Context, ElementId,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
@@ -449,6 +451,71 @@ pub(super) fn render_context_meter<V: 'static>(
     #[expect(clippy::cast_precision_loss)]
     let pct = ((total as f32 / limit as f32) * 100.0).clamp(1.0, 100.0);
 
+    let input_tokens = thread.input_tokens;
+    let output_tokens = thread.output_tokens;
+    let meter_trigger = div()
+        .h_flex()
+        .items_center()
+        .gap_2()
+        .cursor_default()
+        .child(
+            div()
+                .w(px(64.0))
+                .h(px(4.0))
+                .rounded_full()
+                .bg(cx.theme().muted)
+                .child(
+                    div()
+                        .h_full()
+                        .w(px((pct / 100.0) * 64.0))
+                        .rounded_full()
+                        .bg(if pct > 80.0 {
+                            cx.theme().warning
+                        } else {
+                            cx.theme().primary
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "↑{input_tokens} ↓{output_tokens} ({pct:.0}%)"
+                )),
+        );
+
+    let meter_hover = HoverCard::new("agent-context-meter-hover")
+        .anchor(Anchor::TopLeft)
+        .open_delay(Duration::from_millis(300))
+        .close_delay(Duration::from_millis(150))
+        .trigger(meter_trigger)
+        .content(move |_, _, cx| {
+            div()
+                .v_flex()
+                .gap_1()
+                .min_w(px(190.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().popover_foreground)
+                        .child("Context Window Usage"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Input: {input_tokens} · Output: {output_tokens}")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Total: {total} / {limit} tokens ({pct:.1}%)")),
+                )
+        });
+
     div()
         .w_full()
         .px_3()
@@ -460,40 +527,7 @@ pub(super) fn render_context_meter<V: 'static>(
         .border_t_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .flex_1()
-                .child(
-                    div()
-                        .w(px(64.0))
-                        .h(px(4.0))
-                        .rounded_full()
-                        .bg(cx.theme().muted)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px((pct / 100.0) * 64.0))
-                                .rounded_full()
-                                .bg(if pct > 80.0 {
-                                    cx.theme().warning
-                                } else {
-                                    cx.theme().primary
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "↑{} ↓{} ({:.0}%)",
-                            thread.input_tokens, thread.output_tokens, pct
-                        )),
-                ),
-        )
+        .child(div().flex_1().h_flex().items_center().child(meter_hover))
         .child(
             Button::new("agent-compact-thread")
                 .ghost()
