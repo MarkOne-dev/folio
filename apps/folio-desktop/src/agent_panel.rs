@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::icons::{FolioIcon, acp_agent_icon_element};
 use folio_agent::acp_registry::{
@@ -23,11 +24,12 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, ElementId, Entity,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, ease_in_out, px,
 };
 
 /// A single item inside an agent conversation thread.
@@ -2205,9 +2207,6 @@ fn render_work_group<V: 'static>(
         }
     };
 
-    let mut dot_color = cx.theme().primary;
-    dot_color.a = if (pulse_tick / 2) % 2 == 0 { 1.0 } else { 0.35 };
-
     let cb = Rc::clone(on_toggle_group);
     let mut container = div()
         .id(ElementId::Name(
@@ -2230,7 +2229,7 @@ fn render_work_group<V: 'static>(
                 .cursor_pointer()
                 .hover(|s| s.text_color(cx.theme().foreground))
                 .on_click(move |_, win, app| cb(group_start, win, app))
-                .children(running.then(|| div().size(px(6.0)).rounded_full().bg(dot_color)))
+                .children(running.then(|| Spinner::new().xsmall().color(cx.theme().primary)))
                 .child(summary_label)
                 .child(
                     Icon::new(if expanded {
@@ -2601,8 +2600,6 @@ fn render_running_indicator<V: 'static>(
         2 => "..",
         _ => "...",
     };
-    let mut dot_color = cx.theme().primary;
-    dot_color.a = if (pulse_tick / 2) % 2 == 0 { 1.0 } else { 0.35 };
     let elapsed = started_epoch.map_or(0, |s| now_epoch_secs().saturating_sub(s));
     let label = match active_tool {
         Some(tool) => format!("Running {tool}{dots}"),
@@ -2621,7 +2618,22 @@ fn render_running_indicator<V: 'static>(
                 .h_flex()
                 .items_center()
                 .gap_2()
-                .child(div().size(px(7.0)).rounded_full().bg(dot_color))
+                .child(Spinner::new().xsmall().color(cx.theme().primary))
+                .child(
+                    Icon::new(LucideIcon::Sparkles)
+                        .xsmall()
+                        .text_color(cx.theme().primary)
+                        .with_animation(
+                            "agent-thinking-sparkles",
+                            Animation::new(Duration::from_secs_f32(1.4))
+                                .repeat()
+                                .with_easing(ease_in_out),
+                            |this, delta| {
+                                let pulse = 1.0 - (delta - 0.5).abs() * 1.1;
+                                this.opacity(pulse.clamp(0.4, 1.0))
+                            },
+                        ),
+                )
                 .child(
                     div()
                         .text_xs()

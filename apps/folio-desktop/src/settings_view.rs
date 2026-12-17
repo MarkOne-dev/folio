@@ -61,6 +61,7 @@ pub enum AppearanceSubSection {
 
 impl AppearanceSubSection {
     /// Ordered sub-items displayed under `Appearance` in the Settings sidebar.
+    #[expect(dead_code)]
     pub const ITEMS: &'static [(Self, &'static str, &'static str)] = &[
         (Self::Theme, "settings-app:theme", "Theme"),
         (Self::IconThemes, "settings-app:icon-themes", "Icon Themes"),
@@ -77,6 +78,7 @@ impl AppearanceSubSection {
 
 impl SettingsCategory {
     /// All categories in display order.
+    #[expect(dead_code)]
     pub const ALL: &'static [Self] = &[
         Self::General,
         Self::Appearance,
@@ -91,6 +93,7 @@ impl SettingsCategory {
     ];
 
     /// Stable identifier used for `ElementId`s.
+    #[expect(dead_code)]
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
@@ -108,6 +111,7 @@ impl SettingsCategory {
     }
 
     /// Semantic localization key for this category's label.
+    #[expect(dead_code)]
     #[must_use]
     pub const fn label_key(self) -> MessageKey {
         match self {
@@ -211,6 +215,7 @@ pub fn render_zed_setting_row(
 }
 
 /// Renders a rounded settings section card matching the Agent settings style.
+#[expect(dead_code)]
 pub fn render_settings_card(title: &str, subtitle: &str, cx: &App) -> Div {
     div()
         .w_full()
