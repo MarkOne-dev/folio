@@ -124,7 +124,7 @@ pub struct FolioShell {
     pub(crate) engine_refreshing: bool,
     pub(crate) engine_installing: BTreeSet<String>,
     pub(crate) engine_status: Option<String>,
-    pub(crate) active_typst_binary: Arc<RwLock<Option<PathBuf>>>,
+    pub(crate) active_engine_binaries: HashMap<String, Arc<RwLock<Option<PathBuf>>>>,
     pub(crate) active_workspace_root: Arc<RwLock<Option<PathBuf>>>,
     pub(crate) icon_theme_registry: Vec<ZedIconThemeExtension>,
     pub(crate) installed_icon_theme_ids: BTreeSet<String>,

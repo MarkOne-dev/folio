@@ -88,7 +88,7 @@ fn is_ignored(relative: &Path) -> bool {
     relative.components().any(|component| match component {
         Component::Normal(name) => name
             .to_str()
-            .is_some_and(|s| IGNORED_COMPONENTS.contains(&s)),
+            .is_some_and(|s| IGNORED_COMPONENTS.contains(&s) || s.starts_with(".folio-tmp-")),
         _ => false,
     })
 }
