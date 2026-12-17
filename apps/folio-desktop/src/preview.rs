@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use folio_core::{PreviewPage, RenderedContent};
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
     App, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _, IntoElement,
     ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -464,7 +465,20 @@ pub fn render_preview_pane(
 ) -> impl IntoElement {
     let body = match content {
         PreviewContent::Empty => centered_message(empty_label, cx).into_any_element(),
-        PreviewContent::Compiling => centered_message(compiling_label, cx).into_any_element(),
+        PreviewContent::Compiling => div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(Spinner::new().small().color(cx.theme().primary))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(compiling_label),
+            )
+            .into_any_element(),
         PreviewContent::Unsupported => centered_message(unsupported_label, cx).into_any_element(),
         PreviewContent::Markdown(segments) => {
             let mut stack = div()

@@ -6,10 +6,29 @@ use folio_agent::acp_registry::acp_agent_icon_file;
 use folio_agent::icon_theme_registry::resolve_icon_theme_disk_path;
 use gpui_kit::assets::{AllAssets, IconName as LucideIcon, IconNamed};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
 use gpui_kit::{
     AnyElement, App, AssetSource, IntoElement as _, ObjectFit, Result, SharedString, Styled as _,
     StyledImage as _, img, px,
 };
+
+fn svg_uses_current_color(disk_path: &PathBuf) -> bool {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(&cached) = guard.get(disk_path)
+    {
+        return cached;
+    }
+    let uses = std::fs::read_to_string(disk_path).is_ok_and(|s| s.contains("currentColor"));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(disk_path.clone(), uses);
+    }
+    uses
+}
 
 /// Custom SVG icon identifiers bundled into `folio-desktop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,9 +177,7 @@ pub fn acp_agent_icon_element(agent_id: &str, size_px: f32, cx: &App) -> AnyElem
 #[must_use]
 pub fn icon_theme_svg_element(asset_path: &str, size_px: f32, cx: &App) -> AnyElement {
     if let Some(disk_path) = resolve_icon_theme_disk_path(asset_path) {
-        let uses_current_color =
-            std::fs::read_to_string(&disk_path).is_ok_and(|s| s.contains("currentColor"));
-        if uses_current_color {
+        if svg_uses_current_color(&disk_path) {
             return gpui_kit::svg()
                 .path(SharedString::from(asset_path.to_owned()))
                 .size(px(size_px))

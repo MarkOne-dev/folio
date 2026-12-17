@@ -10,9 +10,10 @@ use folio_agent::acp_registry::{
     fetch_antigravity_usage, install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
 };
 use folio_agent::icon_theme_registry::{
-    LoadedIconTheme, ZedIconThemeExtension, discover_installed_icon_theme_ids,
-    fetch_icon_theme_registry, install_icon_theme_package, list_installed_icon_theme_variants,
-    load_cached_icon_theme_registry, load_installed_icon_theme, uninstall_icon_theme_package,
+    InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
+    discover_installed_icon_theme_ids, fetch_icon_theme_registry, install_icon_theme_package,
+    list_installed_icon_theme_variants, load_cached_icon_theme_registry, load_installed_icon_theme,
+    uninstall_icon_theme_package,
 };
 use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
 use folio_agent::lsp_registry::{
@@ -63,17 +64,21 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::setting::{
+    NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, ThemeRegistry, TitleBar,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId,
-    Entity, Focusable as _, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _,
-    IntoElement, KeyDownEvent, Keystroke, KeystrokeEvent, ObjectFit, ParentElement as _,
-    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
-    div, img, point, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context,
+    DragMoveEvent, ElementId, Entity, Focusable as _, FontWeight, Image, ImageFormat, ImageSource,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, KeystrokeEvent, ObjectFit,
+    ParentElement as _, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    Transformation, Window, div, ease_in_out, img, percentage, point, px, relative,
 };
 
 use crate::agent_panel::{
@@ -168,8 +173,16 @@ enum FontPickerTarget {
     AgentUiSettings,
     PreviewSettings,
     PreviewCodeSettings,
+    #[expect(dead_code)]
     TerminalSettings,
     PdfStudio,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[expect(dead_code)]
+enum SettingsDropdown {
+    Language(Point<Pixels>),
+    Shell(Point<Pixels>),
 }
 
 struct PaneEditor {
@@ -279,10 +292,10 @@ pub struct FolioShell {
     lsp_refreshing: bool,
     installing_lsp_names: BTreeSet<String>,
     lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
-    lsp_anim_tick: u64,
     lsp_anim_task: Option<Task<()>>,
     icon_theme_registry: Vec<ZedIconThemeExtension>,
     installed_icon_theme_ids: BTreeSet<String>,
+    installed_icon_variants: Vec<InstalledIconThemeVariant>,
     active_icon_theme: Option<LoadedIconTheme>,
     icon_theme_filter_input: Entity<InputState>,
     icon_theme_filter: String,
@@ -322,6 +335,8 @@ pub struct FolioShell {
     _pdf_color_hex_sub: Subscription,
     syncing_color_hex: bool,
     font_picker_target: Option<FontPickerTarget>,
+    font_picker_anchor: Option<Point<Pixels>>,
+    settings_dropdown: Option<SettingsDropdown>,
     preview_image_path: Option<PathBuf>,
     font_filter_input: Entity<InputState>,
     font_filter_query: String,
@@ -337,11 +352,13 @@ pub struct FolioShell {
     branch_query: String,
     branches: Vec<BranchInfo>,
     settings_category: SettingsCategory,
+    #[expect(dead_code)]
     appearance_expanded: bool,
     appearance_sub: AppearanceSubSection,
     theme_mode_filter: Option<ThemeMode>,
     pending_theme_preview: Option<String>,
     pending_theme_locked: bool,
+    #[expect(dead_code)]
     settings_filter_input: Entity<InputState>,
     settings_filter: String,
     _settings_filter_sub: Subscription,
@@ -656,6 +673,7 @@ impl FolioShell {
             });
         let icon_theme_registry = load_cached_icon_theme_registry();
         let installed_icon_theme_ids = discover_installed_icon_theme_ids();
+        let installed_icon_variants = list_installed_icon_theme_variants();
         let active_icon_theme = config.general.icon_theme.as_deref().and_then(|id| {
             load_installed_icon_theme(
                 id,
@@ -797,10 +815,10 @@ impl FolioShell {
             lsp_refreshing: false,
             installing_lsp_names: BTreeSet::new(),
             lsp_recent_reactions: HashMap::new(),
-            lsp_anim_tick: 0,
             lsp_anim_task: None,
             icon_theme_registry,
             installed_icon_theme_ids,
+            installed_icon_variants,
             active_icon_theme,
             icon_theme_filter_input,
             icon_theme_filter: String::new(),
@@ -818,7 +836,7 @@ impl FolioShell {
             lsp_diagnostics: HashMap::new(),
             lsp_doc_versions: HashMap::new(),
             appearance_expanded: true,
-            appearance_sub: AppearanceSubSection::All,
+            appearance_sub: AppearanceSubSection::Theme,
             theme_mode_filter: None,
             pending_theme_preview: None,
             pending_theme_locked: false,
@@ -847,6 +865,8 @@ impl FolioShell {
             _pdf_color_hex_sub: pdf_color_hex_sub,
             syncing_color_hex: false,
             font_picker_target: None,
+            font_picker_anchor: None,
+            settings_dropdown: None,
             preview_image_path: None,
             font_filter_input,
             font_filter_query: String::new(),
@@ -1433,6 +1453,7 @@ impl FolioShell {
     fn toggle_terminal(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = !self.terminal_open;
         if self.terminal_open {
+            self.diagnostics_open = false;
             if self.bottom_terminals.is_empty() {
                 self.spawn_bottom_terminal_tab(Some(window), cx);
             } else if let Some(tab) = self.bottom_terminals.get(self.active_bottom_terminal)
@@ -1462,6 +1483,7 @@ impl FolioShell {
         });
         self.active_bottom_terminal = self.bottom_terminals.len().saturating_sub(1);
         self.terminal_open = true;
+        self.diagnostics_open = false;
         cx.notify();
     }
 
@@ -1760,6 +1782,9 @@ impl FolioShell {
 
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.diagnostics_open = !self.diagnostics_open;
+        if self.diagnostics_open {
+            self.terminal_open = false;
+        }
         cx.notify();
     }
 
@@ -2335,10 +2360,13 @@ impl FolioShell {
     fn open_font_picker(
         &mut self,
         target: FontPickerTarget,
+        anchor: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settings_dropdown = None;
         self.font_picker_target = Some(target);
+        self.font_picker_anchor = Some(anchor);
         self.font_filter_query.clear();
         let placeholder = self.t(&LocalizedMessage::new(keys::SEARCH_PLACEHOLDER));
         self.font_filter_input.update(cx, |state, cx| {
@@ -2350,7 +2378,177 @@ impl FolioShell {
 
     fn close_font_picker(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.font_picker_target = None;
+        self.font_picker_anchor = None;
         cx.notify();
+    }
+
+    fn render_zed_select_trigger(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        is_open: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .min_w(px(140.0))
+            .max_w(px(210.0))
+            .px_2p5()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(if is_open {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
+            .bg(cx.theme().secondary)
+            .text_xs()
+            .text_color(cx.theme().foreground)
+            .cursor_pointer()
+            .hover(|s| {
+                s.border_color(cx.theme().primary.opacity(0.65))
+                    .bg(cx.theme().accent.opacity(0.4))
+            })
+            .on_click(on_click)
+            .child(div().truncate().child(label.into()))
+            .child(
+                Icon::new(LucideIcon::ChevronsUpDown)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            )
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_settings_dropdown(
+        &self,
+        dropdown: SettingsDropdown,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let raw_anchor = match dropdown {
+            SettingsDropdown::Language(p) | SettingsDropdown::Shell(p) => p,
+        };
+        let menu_w = 190.0;
+        let menu_h = 150.0;
+        let left = (f32::from(raw_anchor.x) - menu_w + 24.0)
+            .clamp(12.0, (f32::from(viewport.width) - menu_w - 12.0).max(12.0));
+        let top = (f32::from(raw_anchor.y) + 14.0)
+            .clamp(12.0, (f32::from(viewport.height) - menu_h - 12.0).max(12.0));
+
+        let mut list = div().w_full().v_flex().gap_0p5();
+        match dropdown {
+            SettingsDropdown::Language(_) => {
+                let options = [
+                    (UiLocale::Spanish, "Español"),
+                    (UiLocale::English, "English"),
+                ];
+                for (idx, (loc, label)) in options.into_iter().enumerate() {
+                    let selected = self.locale == loc;
+                    list = list.child(
+                        div()
+                            .id(ElementId::Name(format!("settings-lang-opt-{idx}").into()))
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(cx.theme().radius)
+                            .bg(if selected {
+                                cx.theme().secondary
+                            } else {
+                                cx.theme().popover
+                            })
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(cx.theme().secondary))
+                            .on_click(cx.listener(move |this, ev, win, cx| {
+                                if this.locale != loc {
+                                    this.toggle_locale(ev, win, cx);
+                                }
+                                this.settings_dropdown = None;
+                                cx.notify();
+                            }))
+                            .child(label)
+                            .children(selected.then(|| Icon::new(IconName::Check).xsmall())),
+                    );
+                }
+            }
+            SettingsDropdown::Shell(_) => {
+                let options: &[(Option<&str>, &str)] = &[
+                    (None, "System ($SHELL)"),
+                    (Some("/bin/bash"), "/bin/bash"),
+                    (Some("/bin/zsh"), "/bin/zsh"),
+                    (Some("fish"), "fish"),
+                ];
+                for (idx, &(val, label)) in options.iter().enumerate() {
+                    let selected = self.config.terminal.default_shell.as_deref() == val;
+                    let owned = val.map(str::to_owned);
+                    list = list.child(
+                        div()
+                            .id(ElementId::Name(format!("settings-shell-opt-{idx}").into()))
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(cx.theme().radius)
+                            .bg(if selected {
+                                cx.theme().secondary
+                            } else {
+                                cx.theme().popover
+                            })
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(cx.theme().secondary))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.config.terminal.default_shell.clone_from(&owned);
+                                this.settings_dropdown = None;
+                                this.persist_config();
+                                cx.notify();
+                            }))
+                            .child(label)
+                            .children(selected.then(|| Icon::new(IconName::Check).xsmall())),
+                    );
+                }
+            }
+        }
+
+        div()
+            .id("settings-dropdown-backdrop")
+            .size_full()
+            .absolute()
+            .top_0()
+            .left_0()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_dropdown = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("settings-dropdown-menu")
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(menu_w))
+                    .p_1p5()
+                    .bg(cx.theme().popover)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius_lg)
+                    .shadow_lg()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(list),
+            )
     }
 
     fn apply_ui_typography_to_theme(&self, cx: &mut Context<Self>) {
@@ -2412,6 +2610,7 @@ impl FolioShell {
     fn render_font_picker_modal(
         &self,
         target: FontPickerTarget,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let query = self.font_filter_query.trim().to_lowercase();
@@ -2427,7 +2626,6 @@ impl FolioShell {
             FontPickerTarget::PdfStudio => self.pdf_studio.config.font_family.as_deref(),
         };
         let default_label = self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION));
-        let title_label = self.t(&LocalizedMessage::new(keys::PDF_OPTION_FONT_FAMILY));
 
         let mut list = div().v_flex().gap_0p5().w_full();
         if query.is_empty() || default_label.to_lowercase().contains(&query) {
@@ -2493,23 +2691,34 @@ impl FolioShell {
             );
         }
 
+        let viewport = window.viewport_size();
+        let drop_w = 270.0;
+        let drop_h = 310.0;
+        let anchor = self
+            .font_picker_anchor
+            .unwrap_or_else(|| point(px(f32::from(viewport.width) * 0.5), px(120.0)));
+        let left = (f32::from(anchor.x) - drop_w + 28.0)
+            .clamp(12.0, (f32::from(viewport.width) - drop_w - 12.0).max(12.0));
+        let top = (f32::from(anchor.y) + 14.0)
+            .clamp(12.0, (f32::from(viewport.height) - drop_h - 12.0).max(12.0));
+
         div()
             .id("font-picker-backdrop")
             .size_full()
             .absolute()
             .top_0()
             .left_0()
-            .v_flex()
-            .items_center()
-            .pt(px(72.0))
             .on_click(cx.listener(Self::close_font_picker))
             .child(
                 div()
                     .id("font-picker-dialog")
-                    .w(px(360.0))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(drop_w))
                     .v_flex()
-                    .gap_2()
-                    .p_3()
+                    .gap_1p5()
+                    .p_2()
                     .bg(cx.theme().popover)
                     .border_1()
                     .border_color(cx.theme().border)
@@ -2518,31 +2727,11 @@ impl FolioShell {
                     .on_click(|_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().foreground)
-                                    .child(title_label),
-                            )
-                            .child(
-                                Button::new("font-picker-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .on_click(cx.listener(Self::close_font_picker)),
-                            ),
-                    )
-                    .child(Input::new(&self.font_filter_input))
+                    .child(Input::new(&self.font_filter_input).small())
                     .child(
                         div()
                             .w_full()
-                            .h(px(280.0))
+                            .h(px(240.0))
                             .overflow_y_scrollbar()
                             .child(list),
                     ),
@@ -3756,6 +3945,7 @@ impl FolioShell {
         }
     }
 
+    #[expect(dead_code)]
     fn auto_save_mode_label(&self) -> SharedString {
         match self.config.editor.effective_auto_save_mode() {
             AutoSaveMode::Off => {
@@ -3782,6 +3972,7 @@ impl FolioShell {
         self.set_auto_save_mode(next, cx);
     }
 
+    #[expect(dead_code)]
     fn cycle_auto_save_mode(&mut self, cx: &mut Context<Self>) {
         let next = match self.config.editor.effective_auto_save_mode() {
             AutoSaveMode::Off => AutoSaveMode::AfterDelay,
@@ -6021,25 +6212,15 @@ impl FolioShell {
         agent: &AcpRegistryAgent,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
         let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
         let is_installing = self.installing_acp_ids.contains(&agent.id);
         let compat = agent.check_compatibility();
         let reaction = self.acp_recent_reactions.get(&agent.id);
-        let frame_idx =
-            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
-        let spinner = SPINNER_FRAMES[frame_idx];
 
         let (border_color, card_bg) = if is_installing {
-            let pulse = if self.lsp_anim_tick % 2 == 0 {
-                0.75
-            } else {
-                0.45
-            };
             (
-                cx.theme().primary.opacity(pulse),
-                cx.theme().primary.opacity(0.06),
+                cx.theme().primary.opacity(0.60),
+                cx.theme().primary.opacity(0.05),
             )
         } else if let Some((ok, _, ts)) = reaction {
             let elapsed = ts.elapsed().as_secs_f32();
@@ -6248,7 +6429,7 @@ impl FolioShell {
                 .bg(cx.theme().primary.opacity(0.14))
                 .text_xs()
                 .text_color(cx.theme().primary)
-                .child(spinner)
+                .child(Spinner::new().xsmall().color(cx.theme().primary))
                 .child("Installing…")
                 .into_any_element()
         } else if installed {
@@ -6358,14 +6539,9 @@ impl FolioShell {
 
     #[expect(clippy::too_many_lines)]
     fn render_acp_registry_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
         let total_count = self.agent_panel.acp_registry.len();
         let installed_count = self.agent_panel.installed_acp_ids.len();
         let needle = self.acp_registry_filter.trim().to_ascii_lowercase();
-        let frame_idx =
-            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
-        let spinner = SPINNER_FRAMES[frame_idx];
         let filtered: Vec<&AcpRegistryAgent> = self
             .agent_panel
             .acp_registry
@@ -6409,8 +6585,8 @@ impl FolioShell {
             Button::new("acp-registry-refresh")
                 .outline()
                 .xsmall()
-                .disabled(true)
-                .label(format!("{spinner} Refreshing…"))
+                .loading(true)
+                .label("Refreshing…")
         } else {
             Button::new("acp-registry-refresh")
                 .outline()
@@ -6458,7 +6634,7 @@ impl FolioShell {
                     .bg(cx.theme().primary.opacity(0.08))
                     .text_xs()
                     .text_color(cx.theme().primary)
-                    .children(is_busy.then_some(spinner))
+                    .children(is_busy.then(|| Spinner::new().xsmall().color(cx.theme().primary)))
                     .child(status.clone())
             }))
             .child(
@@ -8140,25 +8316,35 @@ impl FolioShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let indent = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0);
-        let chevron = if expanded {
-            LucideIcon::ChevronDown
-        } else {
-            LucideIcon::ChevronRight
-        };
         let folder_icon = if expanded {
             LucideIcon::FolderOpen
         } else {
             LucideIcon::Folder
         };
+        let chevron_id =
+            ElementId::Name(format!("tree-chev-{}-{expanded}", path.to_string_lossy()).into());
         let chevron_el = self
             .active_icon_theme
             .as_ref()
             .and_then(|theme| theme.chevron_icon_asset(expanded))
             .map_or_else(
                 || {
-                    Icon::new(chevron)
+                    Icon::new(LucideIcon::ChevronRight)
                         .xsmall()
                         .text_color(cx.theme().muted_foreground)
+                        .with_animation(
+                            chevron_id,
+                            Animation::new(std::time::Duration::from_millis(150))
+                                .with_easing(ease_in_out),
+                            move |this, delta| {
+                                let turn = if expanded {
+                                    0.25 * delta
+                                } else {
+                                    0.25 * (1.0 - delta)
+                                };
+                                this.transform(Transformation::rotate(percentage(turn)))
+                            },
+                        )
                         .into_any_element()
                 },
                 |asset| icon_theme_svg_element(&asset, 16.0, cx),
@@ -9190,6 +9376,7 @@ impl FolioShell {
 
     // Flat declarative dispatch over the five settings categories.
     #[expect(clippy::too_many_lines)]
+    #[expect(dead_code)]
     fn render_settings_body(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         match self.settings_category {
             SettingsCategory::General => {
@@ -9213,14 +9400,20 @@ impl FolioShell {
                 )
                 .child(render_action_row(
                     "Interface font".into(),
-                    Button::new("settings-ui-font-family")
-                        .outline()
-                        .xsmall()
-                        .max_w(px(180.0))
-                        .label(ui_font_label)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_font_picker(FontPickerTarget::UiSettings, window, cx);
-                        })),
+                    Self::render_zed_select_trigger(
+                        "settings-ui-font-family",
+                        ui_font_label,
+                        self.font_picker_target == Some(FontPickerTarget::UiSettings),
+                        cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            this.open_font_picker(
+                                FontPickerTarget::UiSettings,
+                                ev.position(),
+                                window,
+                                cx,
+                            );
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_action_row(
@@ -9286,34 +9479,20 @@ impl FolioShell {
                 ))
                 .child(render_action_row(
                     self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)),
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Button::new("settings-locale-es")
-                                .outline()
-                                .xsmall()
-                                .selected(is_es)
-                                .label("ES")
-                                .on_click(cx.listener(|this, ev, win, cx| {
-                                    if this.locale != UiLocale::Spanish {
-                                        this.toggle_locale(ev, win, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("settings-locale-en")
-                                .outline()
-                                .xsmall()
-                                .selected(!is_es)
-                                .label("EN")
-                                .on_click(cx.listener(|this, ev, win, cx| {
-                                    if this.locale != UiLocale::English {
-                                        this.toggle_locale(ev, win, cx);
-                                    }
-                                })),
-                        ),
+                    Self::render_zed_select_trigger(
+                        "settings-locale-select",
+                        if is_es { "Español" } else { "English" },
+                        matches!(self.settings_dropdown, Some(SettingsDropdown::Language(_))),
+                        cx.listener(|this, ev: &ClickEvent, _, cx| {
+                            this.font_picker_target = None;
+                            this.settings_dropdown = match this.settings_dropdown {
+                                Some(SettingsDropdown::Language(_)) => None,
+                                _ => Some(SettingsDropdown::Language(ev.position())),
+                            };
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_toggle_row(
@@ -9357,18 +9536,20 @@ impl FolioShell {
                         )
                         .child(render_action_row(
                             "Font family".into(),
-                            Button::new("settings-editor-font-family")
-                                .outline()
-                                .xsmall()
-                                .max_w(px(180.0))
-                                .label(editor_font_family_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            Self::render_zed_select_trigger(
+                                "settings-editor-font-family",
+                                editor_font_family_label,
+                                self.font_picker_target == Some(FontPickerTarget::EditorSettings),
+                                cx.listener(|this, ev: &ClickEvent, window, cx| {
                                     this.open_font_picker(
                                         FontPickerTarget::EditorSettings,
+                                        ev.position(),
                                         window,
                                         cx,
                                     );
-                                })),
+                                }),
+                                cx,
+                            ),
                             cx,
                         ))
                         .child(render_toggle_row(
@@ -9626,18 +9807,20 @@ impl FolioShell {
                         )
                         .child(render_action_row(
                             self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_FONT_FAMILY)),
-                            Button::new("settings-preview-font-family")
-                                .outline()
-                                .xsmall()
-                                .max_w(px(180.0))
-                                .label(font_family_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            Self::render_zed_select_trigger(
+                                "settings-preview-font-family",
+                                font_family_label,
+                                self.font_picker_target == Some(FontPickerTarget::PreviewSettings),
+                                cx.listener(|this, ev: &ClickEvent, window, cx| {
                                     this.open_font_picker(
                                         FontPickerTarget::PreviewSettings,
+                                        ev.position(),
                                         window,
                                         cx,
                                     );
-                                })),
+                                }),
+                                cx,
+                            ),
                             cx,
                         ))
                         .child(render_action_row(
@@ -9917,21 +10100,20 @@ impl FolioShell {
                 )
                 .child(render_action_row(
                     "Default shell".into(),
-                    Button::new("settings-terminal-shell")
-                        .outline()
-                        .xsmall()
-                        .label(shell_label)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.config.terminal.default_shell =
-                                match this.config.terminal.default_shell.as_deref() {
-                                    None => Some("/bin/bash".to_owned()),
-                                    Some("/bin/bash") => Some("/bin/zsh".to_owned()),
-                                    Some("/bin/zsh") => Some("fish".to_owned()),
-                                    _ => None,
-                                };
-                            this.persist_config();
+                    Self::render_zed_select_trigger(
+                        "settings-terminal-shell",
+                        shell_label,
+                        matches!(self.settings_dropdown, Some(SettingsDropdown::Shell(_))),
+                        cx.listener(|this, ev: &ClickEvent, _, cx| {
+                            this.font_picker_target = None;
+                            this.settings_dropdown = match this.settings_dropdown {
+                                Some(SettingsDropdown::Shell(_)) => None,
+                                _ => Some(SettingsDropdown::Shell(ev.position())),
+                            };
                             cx.notify();
-                        })),
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_action_row(
@@ -9940,19 +10122,20 @@ impl FolioShell {
                         .h_flex()
                         .items_center()
                         .gap_1()
-                        .child(
-                            Button::new("settings-terminal-font-family")
-                                .outline()
-                                .xsmall()
-                                .label(term_font_family_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_font_picker(
-                                        FontPickerTarget::TerminalSettings,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
+                        .child(Self::render_zed_select_trigger(
+                            "settings-terminal-font-family",
+                            term_font_family_label,
+                            self.font_picker_target == Some(FontPickerTarget::TerminalSettings),
+                            cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.open_font_picker(
+                                    FontPickerTarget::TerminalSettings,
+                                    ev.position(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                            cx,
+                        ))
                         .children(self.config.terminal.font_family.is_some().then(|| {
                             Button::new("settings-terminal-font-family-reset")
                                 .ghost()
@@ -10164,15 +10347,7 @@ impl FolioShell {
                 .w_full()
                 .h_flex()
                 .flex_wrap()
-                .gap_2()
-                .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                    if !*hovered
-                        && !this.pending_theme_locked
-                        && this.pending_theme_preview.is_some()
-                    {
-                        this.revert_theme_preview(window, cx);
-                    }
-                }));
+                .gap_2();
             for (idx, cfg) in all_themes.into_iter().enumerate() {
                 let saved_mode = match self.config.general.theme {
                     ThemePreference::Light => ThemeMode::Light,
@@ -10190,7 +10365,6 @@ impl FolioShell {
                 let sw_surf = parse_swatch_color(&surf_hex).unwrap_or_else(|| cx.theme().secondary);
                 let sw_pri = parse_swatch_color(&pri_hex).unwrap_or_else(|| cx.theme().primary);
                 let sw_text = parse_swatch_color(&fg_hex).unwrap_or_else(|| cx.theme().foreground);
-                let hover_name = cfg.name.to_string();
                 let click_name = cfg.name.to_string();
                 let mode_label = if cfg.mode == ThemeMode::Dark {
                     "Dark"
@@ -10220,15 +10394,6 @@ impl FolioShell {
                             s.border_color(cx.theme().primary.opacity(0.65))
                                 .bg(cx.theme().accent.opacity(0.35))
                         })
-                        .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                            if *hovered
-                                && !this.pending_theme_locked
-                                && this.pending_theme_preview.as_deref()
-                                    != Some(hover_name.as_str())
-                            {
-                                this.preview_theme_live(Some(&hover_name), window, cx);
-                            }
-                        }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.pending_theme_locked = true;
                             this.preview_theme_live(Some(&click_name), window, cx);
@@ -10497,14 +10662,20 @@ impl FolioShell {
                         this.persist_config();
                         cx.notify();
                     }))),
-                    Button::new("app-buf-family-btn")
-                        .outline()
-                        .xsmall()
-                        .max_w(px(180.0))
-                        .label(buf_family)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_font_picker(FontPickerTarget::EditorSettings, window, cx);
-                        })),
+                    Self::render_zed_select_trigger(
+                        "app-buf-family-btn",
+                        buf_family,
+                        self.font_picker_target == Some(FontPickerTarget::EditorSettings),
+                        cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            this.open_font_picker(
+                                FontPickerTarget::EditorSettings,
+                                ev.position(),
+                                window,
+                                cx,
+                            );
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_zed_setting_row(
@@ -10614,14 +10785,20 @@ impl FolioShell {
                         this.persist_config();
                         cx.notify();
                     }))),
-                    Button::new("app-ui-family-btn")
-                        .outline()
-                        .xsmall()
-                        .max_w(px(180.0))
-                        .label(ui_family)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_font_picker(FontPickerTarget::UiSettings, window, cx);
-                        })),
+                    Self::render_zed_select_trigger(
+                        "app-ui-family-btn",
+                        ui_family,
+                        self.font_picker_target == Some(FontPickerTarget::UiSettings),
+                        cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            this.open_font_picker(
+                                FontPickerTarget::UiSettings,
+                                ev.position(),
+                                window,
+                                cx,
+                            );
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_zed_setting_row(
@@ -10711,14 +10888,20 @@ impl FolioShell {
                         this.persist_config();
                         cx.notify();
                     }))),
-                    Button::new("app-agent-family-btn")
-                        .outline()
-                        .xsmall()
-                        .max_w(px(180.0))
-                        .label(agent_family)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_font_picker(FontPickerTarget::AgentUiSettings, window, cx);
-                        })),
+                    Self::render_zed_select_trigger(
+                        "app-agent-family-btn",
+                        agent_family,
+                        self.font_picker_target == Some(FontPickerTarget::AgentUiSettings),
+                        cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            this.open_font_picker(
+                                FontPickerTarget::AgentUiSettings,
+                                ev.position(),
+                                window,
+                                cx,
+                            );
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_zed_setting_row(
@@ -10775,14 +10958,20 @@ impl FolioShell {
                         this.refresh_preview_for_active(cx);
                         cx.notify();
                     }))),
-                    Button::new("app-prev-family-btn")
-                        .outline()
-                        .xsmall()
-                        .max_w(px(180.0))
-                        .label(preview_family)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_font_picker(FontPickerTarget::PreviewSettings, window, cx);
-                        })),
+                    Self::render_zed_select_trigger(
+                        "app-prev-family-btn",
+                        preview_family,
+                        self.font_picker_target == Some(FontPickerTarget::PreviewSettings),
+                        cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            this.open_font_picker(
+                                FontPickerTarget::PreviewSettings,
+                                ev.position(),
+                                window,
+                                cx,
+                            );
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_zed_setting_row(
@@ -10796,18 +10985,20 @@ impl FolioShell {
                         this.refresh_preview_for_active(cx);
                         cx.notify();
                     }))),
-                    Button::new("app-prev-code-family-btn")
-                        .outline()
-                        .xsmall()
-                        .max_w(px(180.0))
-                        .label(preview_code_family)
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    Self::render_zed_select_trigger(
+                        "app-prev-code-family-btn",
+                        preview_code_family,
+                        self.font_picker_target == Some(FontPickerTarget::PreviewCodeSettings),
+                        cx.listener(|this, ev: &ClickEvent, window, cx| {
                             this.open_font_picker(
                                 FontPickerTarget::PreviewCodeSettings,
+                                ev.position(),
                                 window,
                                 cx,
                             );
-                        })),
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_zed_setting_row(
@@ -10948,6 +11139,7 @@ impl FolioShell {
                 match res {
                     Ok(_) => {
                         shell.installed_icon_theme_ids = discover_installed_icon_theme_ids();
+                        shell.installed_icon_variants = list_installed_icon_theme_variants();
                         shell.icon_theme_status = Some(format!("Installed {name}"));
                         shell
                             .icon_theme_recent_reactions
@@ -10979,6 +11171,7 @@ impl FolioShell {
                 .insert(id.to_owned(), (false, Some(msg), std::time::Instant::now()));
         } else {
             self.installed_icon_theme_ids.remove(id);
+            self.installed_icon_variants = list_installed_icon_theme_variants();
             if self.config.general.icon_theme.as_deref() == Some(id) {
                 self.config.general.icon_theme = None;
                 self.config.general.icon_theme_variant = None;
@@ -11047,25 +11240,15 @@ impl FolioShell {
         ext: &ZedIconThemeExtension,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
         let is_installed = self.installed_icon_theme_ids.contains(&ext.id);
         let is_installing = self.installing_icon_theme_ids.contains(&ext.id);
         let is_active = self.config.general.icon_theme.as_deref() == Some(ext.id.as_str());
         let reaction = self.icon_theme_recent_reactions.get(&ext.id);
-        let frame_idx =
-            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
-        let spinner = SPINNER_FRAMES[frame_idx];
 
         let (border_color, card_bg) = if is_installing {
-            let pulse = if self.lsp_anim_tick % 2 == 0 {
-                0.75
-            } else {
-                0.45
-            };
             (
-                cx.theme().primary.opacity(pulse),
-                cx.theme().primary.opacity(0.06),
+                cx.theme().primary.opacity(0.60),
+                cx.theme().primary.opacity(0.05),
             )
         } else if let Some((ok, _, ts)) = reaction {
             let elapsed = ts.elapsed().as_secs_f32();
@@ -11190,7 +11373,7 @@ impl FolioShell {
                 .bg(cx.theme().primary.opacity(0.14))
                 .text_xs()
                 .text_color(cx.theme().primary)
-                .child(spinner)
+                .child(Spinner::new().xsmall().color(cx.theme().primary))
                 .child("Installing…")
                 .into_any_element()
         } else if is_installed {
@@ -11277,14 +11460,9 @@ impl FolioShell {
 
     #[expect(clippy::too_many_lines)]
     fn render_icon_themes_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
         let needle = self.icon_theme_filter.trim().to_ascii_lowercase();
         let total = self.icon_theme_registry.len();
         let installed_count = self.installed_icon_theme_ids.len();
-        let frame_idx =
-            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
-        let spinner = SPINNER_FRAMES[frame_idx];
 
         let mut list = div().w_full().v_flex().gap_2();
         if total == 0 {
@@ -11326,8 +11504,8 @@ impl FolioShell {
             Button::new("icon-theme-refresh")
                 .outline()
                 .xsmall()
-                .disabled(true)
-                .label(format!("{spinner} Refreshing…"))
+                .loading(true)
+                .label("Refreshing…")
         } else {
             Button::new("icon-theme-refresh")
                 .outline()
@@ -11339,7 +11517,7 @@ impl FolioShell {
                 }))
         };
 
-        let variants = list_installed_icon_theme_variants();
+        let variants = &self.installed_icon_variants;
         let saved_ext = self.config.general.icon_theme.as_deref();
         let saved_variant = self.config.general.icon_theme_variant.as_deref();
         let active_resolved_name = self
@@ -11351,15 +11529,7 @@ impl FolioShell {
             .id("icon-theme-variants-grid")
             .w_full()
             .v_flex()
-            .gap_1()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered
-                    && !this.pending_icon_theme_locked
-                    && this.pending_icon_theme_preview.is_some()
-                {
-                    this.revert_icon_theme_preview(cx);
-                }
-            }));
+            .gap_1();
 
         let is_default_saved = saved_ext.is_none();
         let is_default_preview = self
@@ -11389,11 +11559,6 @@ impl FolioShell {
                     s.border_color(cx.theme().primary.opacity(0.65))
                         .bg(cx.theme().accent.opacity(0.35))
                 })
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    if *hovered && !this.pending_icon_theme_locked {
-                        this.preview_icon_theme_live(None, None, cx);
-                    }
-                }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pending_icon_theme_locked = true;
                     this.preview_icon_theme_live(None, None, cx);
@@ -11453,24 +11618,16 @@ impl FolioShell {
                     e.as_deref() == Some(var.extension_id.as_str())
                         && v.as_deref() == Some(var.name.as_str())
                 });
-            let hover_ext = var.extension_id.clone();
-            let hover_var = var.name.clone();
             let click_ext = var.extension_id.clone();
             let click_var = var.name.clone();
-            let sample_icon = load_installed_icon_theme(
-                &var.extension_id,
-                Some(&var.name),
-                var.appearance.eq_ignore_ascii_case("dark"),
-            )
-            .and_then(|t| t.directory_icon_asset("src", false))
-            .map_or_else(
+            let sample_icon = var.sample_folder_asset.as_deref().map_or_else(
                 || {
                     Icon::new(LucideIcon::Folder)
                         .xsmall()
                         .text_color(cx.theme().muted_foreground)
                         .into_any_element()
                 },
-                |asset| icon_theme_svg_element(&asset, 16.0, cx),
+                |asset| icon_theme_svg_element(asset, 16.0, cx),
             );
 
             variant_cards = variant_cards.child(
@@ -11496,11 +11653,6 @@ impl FolioShell {
                         s.border_color(cx.theme().primary.opacity(0.65))
                             .bg(cx.theme().accent.opacity(0.35))
                     })
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered && !this.pending_icon_theme_locked {
-                            this.preview_icon_theme_live(Some(&hover_ext), Some(&hover_var), cx);
-                        }
-                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pending_icon_theme_locked = true;
                         this.preview_icon_theme_live(Some(&click_ext), Some(&click_var), cx);
@@ -11673,7 +11825,7 @@ impl FolioShell {
                     .bg(cx.theme().primary.opacity(0.08))
                     .text_xs()
                     .text_color(cx.theme().primary)
-                    .children(is_busy.then_some(spinner))
+                    .children(is_busy.then(|| Spinner::new().xsmall().color(cx.theme().primary)))
                     .child(msg.clone())
             }))
             .child(
@@ -11745,17 +11897,10 @@ impl FolioShell {
                         shell
                             .icon_theme_recent_reactions
                             .retain(|_, (_, _, ts)| now.duration_since(*ts).as_millis() < 2400);
-                        let active = shell.lsp_refreshing
-                            || shell.acp_refreshing
-                            || shell.icon_theme_refreshing
-                            || !shell.installing_lsp_names.is_empty()
-                            || !shell.installing_acp_ids.is_empty()
-                            || !shell.installing_icon_theme_ids.is_empty()
-                            || !shell.lsp_recent_reactions.is_empty()
+                        let active = !shell.lsp_recent_reactions.is_empty()
                             || !shell.acp_recent_reactions.is_empty()
                             || !shell.icon_theme_recent_reactions.is_empty();
                         if active {
-                            shell.lsp_anim_tick = shell.lsp_anim_tick.wrapping_add(1);
                             cx.notify();
                         } else {
                             shell.lsp_anim_task = None;
@@ -12049,25 +12194,15 @@ impl FolioShell {
         pkg: &LspRegistryPackage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
         let is_installed = self.installed_lsp_names.contains(&pkg.name);
         let is_installing = self.installing_lsp_names.contains(&pkg.name);
         let compat = pkg.check_compatibility();
         let reaction = self.lsp_recent_reactions.get(&pkg.name);
-        let frame_idx =
-            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
-        let spinner = SPINNER_FRAMES[frame_idx];
 
         let (border_color, card_bg) = if is_installing {
-            let pulse = if self.lsp_anim_tick % 2 == 0 {
-                0.75
-            } else {
-                0.45
-            };
             (
-                cx.theme().primary.opacity(pulse),
-                cx.theme().primary.opacity(0.06),
+                cx.theme().primary.opacity(0.60),
+                cx.theme().primary.opacity(0.05),
             )
         } else if let Some((ok, _, ts)) = reaction {
             let elapsed = ts.elapsed().as_secs_f32();
@@ -12275,7 +12410,7 @@ impl FolioShell {
                 .bg(cx.theme().primary.opacity(0.14))
                 .text_xs()
                 .text_color(cx.theme().primary)
-                .child(spinner)
+                .child(Spinner::new().xsmall().color(cx.theme().primary))
                 .child("Installing…")
                 .into_any_element()
         } else if is_installed {
@@ -12374,14 +12509,9 @@ impl FolioShell {
 
     #[expect(clippy::too_many_lines)]
     fn render_languages_lsp_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
         let needle = self.lsp_filter.trim().to_ascii_lowercase();
         let total = self.lsp_registry.len();
         let installed_count = self.installed_lsp_names.len();
-        let frame_idx =
-            usize::try_from(self.lsp_anim_tick % (SPINNER_FRAMES.len() as u64)).unwrap_or(0);
-        let spinner = SPINNER_FRAMES[frame_idx];
 
         let mut list = div().w_full().v_flex().gap_2();
         if total == 0 {
@@ -12428,8 +12558,8 @@ impl FolioShell {
             Button::new("lsp-registry-refresh")
                 .outline()
                 .xsmall()
-                .disabled(true)
-                .label(format!("{spinner} Refreshing…"))
+                .loading(true)
+                .label("Refreshing…")
         } else {
             Button::new("lsp-registry-refresh")
                 .outline()
@@ -12473,7 +12603,7 @@ impl FolioShell {
                     .bg(cx.theme().primary.opacity(0.08))
                     .text_xs()
                     .text_color(cx.theme().primary)
-                    .children(is_busy.then_some(spinner))
+                    .children(is_busy.then(|| Spinner::new().xsmall().color(cx.theme().primary)))
                     .child(msg.clone())
             }))
             .child(
@@ -12520,166 +12650,1461 @@ impl FolioShell {
             .child(list)
     }
 
-    #[expect(clippy::too_many_lines)]
-    fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
-        let filter = self.settings_filter.trim().to_ascii_lowercase();
-        let mut categories = div()
-            .v_flex()
-            .w(px(220.0))
-            .flex_shrink_0()
-            .gap_0p5()
-            .pr_4()
-            .child(div().pb_2().child(Input::new(&self.settings_filter_input)));
-        for cat in SettingsCategory::ALL {
-            let active = self.settings_category == *cat
-                && (*cat != SettingsCategory::Appearance
-                    || self.appearance_sub == AppearanceSubSection::All);
-            let label: SharedString = match *cat {
-                SettingsCategory::Appearance => "Appearance".into(),
-                SettingsCategory::Languages => "Languages & LSP".into(),
-                SettingsCategory::Keybindings => "Keybindings".into(),
-                _ => self.t(&LocalizedMessage::new(cat.label_key())),
-            };
-            let matches_filter = filter.is_empty()
-                || label.to_ascii_lowercase().contains(&filter)
-                || (*cat == SettingsCategory::Appearance
-                    && AppearanceSubSection::ITEMS
-                        .iter()
-                        .any(|(_, _, n)| n.to_ascii_lowercase().contains(&filter)));
-            if !matches_filter {
-                continue;
-            }
-            let selected = *cat;
-            categories = categories.child(
-                div()
-                    .id(ElementId::Name(cat.id().into()))
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded(cx.theme().radius)
-                    .bg(if active {
-                        cx.theme().secondary
-                    } else {
-                        cx.theme().background
-                    })
-                    .text_xs()
-                    .font_weight(if active {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if active {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().secondary))
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Icon::new(cat.icon()).xsmall())
-                            .child(label),
-                    )
-                    .children((*cat == SettingsCategory::Appearance).then(|| {
-                        Icon::new(if self.appearance_expanded {
-                            LucideIcon::ChevronDown
-                        } else {
-                            LucideIcon::ChevronRight
-                        })
-                        .xsmall()
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if selected == SettingsCategory::Appearance {
-                            if this.settings_category == SettingsCategory::Appearance
-                                && this.appearance_sub == AppearanceSubSection::All
-                            {
-                                this.appearance_expanded = !this.appearance_expanded;
-                            } else {
-                                this.appearance_expanded = true;
-                            }
-                            this.appearance_sub = AppearanceSubSection::All;
-                        }
-                        this.settings_category = selected;
-                        cx.notify();
-                    })),
-            );
+    fn settings_category_index(&self) -> usize {
+        match self.settings_category {
+            SettingsCategory::General => 0,
+            SettingsCategory::Appearance => 1,
+            SettingsCategory::Editor => 2,
+            SettingsCategory::Preview => 3,
+            SettingsCategory::Analyzer => 4,
+            SettingsCategory::Languages => 5,
+            SettingsCategory::Git => 6,
+            SettingsCategory::Terminal => 7,
+            SettingsCategory::Agent => 8,
+            SettingsCategory::Keybindings => 9,
+        }
+    }
 
-            if *cat == SettingsCategory::Appearance
-                && (self.appearance_expanded || !filter.is_empty())
-            {
-                for (sub, id, sub_label) in AppearanceSubSection::ITEMS {
-                    if !filter.is_empty() && !sub_label.to_ascii_lowercase().contains(&filter) {
-                        continue;
-                    }
-                    let sub_active = self.settings_category == SettingsCategory::Appearance
-                        && self.appearance_sub == *sub;
-                    let sub_val = *sub;
-                    categories = categories.child(
-                        div()
-                            .id(ElementId::Name((*id).into()))
-                            .w_full()
-                            .pl_7()
-                            .pr_2p5()
-                            .py_1()
-                            .rounded(cx.theme().radius)
-                            .bg(if sub_active {
-                                cx.theme().secondary
-                            } else {
-                                cx.theme().background
-                            })
-                            .text_xs()
-                            .text_color(if sub_active {
-                                cx.theme().foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .cursor_pointer()
-                            .hover(|style| style.bg(cx.theme().secondary))
-                            .child(*sub_label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings_category = SettingsCategory::Appearance;
-                                this.appearance_sub = sub_val;
-                                cx.notify();
-                            })),
-                    );
-                }
+    #[expect(clippy::too_many_lines, clippy::similar_names)]
+    fn build_settings_pages(&self, cx: &mut Context<Self>) -> Vec<SettingPage> {
+        fn font_options(
+            default_label: &str,
+            families: &[String],
+        ) -> Vec<(SharedString, SharedString)> {
+            let mut opts = vec![(
+                SharedString::from(""),
+                SharedString::from(default_label.to_owned()),
+            )];
+            for fam in families {
+                let s = SharedString::from(fam.clone());
+                opts.push((s.clone(), s));
             }
+            opts
         }
 
-        categories = categories
-            .child(div().my_2().w_full().h(px(1.0)).bg(cx.theme().border))
-            .child(
-                Button::new("settings-reset-defaults")
-                    .ghost()
-                    .xsmall()
-                    .icon(LucideIcon::RefreshCw)
-                    .label("Reset defaults")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.config = FolioConfig::default();
-                        let mode = cx.theme().mode;
-                        Theme::change(mode, Some(window), cx);
-                        apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
-                        this.apply_ui_typography_to_theme(cx);
-                        window.set_rem_size(px(f32::from(this.config.general.ui_font_size_px)));
-                        this.persist_config();
-                        cx.notify();
+        let shell = cx.entity();
+        let fonts = available_font_families();
+        let default_font_label = self
+            .t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION))
+            .to_string();
+        let std_font_opts = font_options(&default_font_label, fonts);
+        let agent_font_opts = font_options("Inherits UI Font", fonts);
+        let preview_code_font_opts = font_options("Inherits Buffer Font", fonts);
+        let term_font_opts = font_options("System Mono", fonts);
+
+        let weight_opts_300_700: Vec<(SharedString, SharedString)> =
+            ["300", "400", "500", "600", "700"]
+                .into_iter()
+                .map(|w| (SharedString::from(w), SharedString::from(w)))
+                .collect();
+        let weight_opts_100_900: Vec<(SharedString, SharedString)> = (1..=9)
+            .map(|i| {
+                let s: SharedString = format!("{}", i * 100).into();
+                (s.clone(), s)
+            })
+            .collect();
+
+        let shell_opts = {
+            let mut opts = vec![(
+                SharedString::from(""),
+                SharedString::from("System ($SHELL)"),
+            )];
+            for candidate in ["/bin/bash", "/bin/zsh", "/usr/bin/fish", "/bin/sh"] {
+                if std::path::Path::new(candidate).exists() {
+                    let s = SharedString::from(candidate);
+                    opts.push((s.clone(), s));
+                }
+            }
+            opts
+        };
+
+        let s_gen_lang_r = shell.clone();
+        let s_gen_lang_w = shell.clone();
+        let s_gen_theme_r = shell.clone();
+        let s_gen_theme_w = shell.clone();
+        let s_gen_ws_r = shell.clone();
+        let s_gen_ws_w = shell.clone();
+
+        let general_page =
+            SettingPage::new(self.t(&LocalizedMessage::new(keys::SETTINGS_CAT_GENERAL)))
+                .icon(Icon::new(SettingsCategory::General.icon()))
+                .group(
+                    SettingGroup::new()
+                        .title("Startup & Language")
+                        .description(
+                            "Interface language, theme mode, and workspace restore behavior",
+                        )
+                        .items([
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SHELL_ACTION_SWITCH_LOCALE)),
+                                SettingField::dropdown(
+                                    vec![
+                                        (SharedString::from("en"), SharedString::from("English")),
+                                        (SharedString::from("es"), SharedString::from("Español")),
+                                    ],
+                                    move |cx| {
+                                        if s_gen_lang_r.read(cx).locale == UiLocale::Spanish {
+                                            "es".into()
+                                        } else {
+                                            "en".into()
+                                        }
+                                    },
+                                    move |val, cx| {
+                                        s_gen_lang_w.update(cx, |this, cx| {
+                                            this.locale = if val.as_ref() == "es" {
+                                                UiLocale::Spanish
+                                            } else {
+                                                UiLocale::English
+                                            };
+                                            this.active_catalog = this.locale.catalog();
+                                            this.config.general.locale = match this.locale {
+                                                UiLocale::English => LocalePreference::En,
+                                                UiLocale::Spanish => LocalePreference::Es,
+                                            };
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value("en"),
+                            )
+                            .keywords(["language", "locale", "idioma", "english", "spanish"]),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_THEME)),
+                                SettingField::dropdown(
+                                    vec![
+                                        (SharedString::from("dark"), SharedString::from("Dark")),
+                                        (SharedString::from("light"), SharedString::from("Light")),
+                                    ],
+                                    move |cx| {
+                                        if s_gen_theme_r.read(cx).config.general.theme
+                                            == ThemePreference::Light
+                                        {
+                                            "light".into()
+                                        } else {
+                                            "dark".into()
+                                        }
+                                    },
+                                    move |val, cx| {
+                                        let want_dark = val.as_ref() != "light";
+                                        let mode = if want_dark {
+                                            ThemeMode::Dark
+                                        } else {
+                                            ThemeMode::Light
+                                        };
+                                        Theme::change(mode, None, cx);
+                                        apply_folio_highlight_theme(cx, want_dark);
+                                        s_gen_theme_w.update(cx, |this, cx| {
+                                            this.config.general.theme = if want_dark {
+                                                ThemePreference::Dark
+                                            } else {
+                                                ThemePreference::Light
+                                            };
+                                            this.config.general.theme_name = None;
+                                            this.reload_active_icon_theme_for_appearance(cx);
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value("dark"),
+                            )
+                            .keywords(["theme", "dark", "light", "mode"]),
+                            SettingItem::new(
+                                "Restore last workspace on launch",
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_gen_ws_r.read(cx).config.general.restore_last_workspace
+                                    },
+                                    move |checked, cx| {
+                                        s_gen_ws_w.update(cx, |this, cx| {
+                                            this.config.general.restore_last_workspace = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            )
+                            .description("Automatically reopen the last folder when Folio starts.")
+                            .keywords([
+                                "workspace",
+                                "startup",
+                                "restore",
+                            ]),
+                        ]),
+                );
+
+        let s_app_theme = shell.clone();
+        let s_app_icons = shell.clone();
+        let s_buf_fam_r = shell.clone();
+        let s_buf_fam_w = shell.clone();
+        let s_buf_sz_r = shell.clone();
+        let s_buf_sz_w = shell.clone();
+        let s_buf_wt_r = shell.clone();
+        let s_buf_wt_w = shell.clone();
+        let s_ui_fam_r = shell.clone();
+        let s_ui_fam_w = shell.clone();
+        let s_ui_sz_r = shell.clone();
+        let s_ui_sz_w = shell.clone();
+        let s_ag_fam_r = shell.clone();
+        let s_ag_fam_w = shell.clone();
+        let s_ag_sz_r = shell.clone();
+        let s_ag_sz_w = shell.clone();
+        let s_pv_fam_r = shell.clone();
+        let s_pv_fam_w = shell.clone();
+        let s_pv_cfam_r = shell.clone();
+        let s_pv_cfam_w = shell.clone();
+        let s_pv_sz_r = shell.clone();
+        let s_pv_sz_w = shell.clone();
+
+        let appearance_page = SettingPage::new("Appearance")
+            .icon(Icon::new(SettingsCategory::Appearance.icon()))
+            .default_open(true)
+            .groups([
+                SettingGroup::new().title("Theme").item(
+                    SettingItem::render(move |_, _, cx| {
+                        s_app_theme.update(cx, |this, cx| {
+                            this.render_appearance_settings(cx).into_any_element()
+                        })
+                    })
+                    .keywords(["theme", "dark", "light", "color", "palette"]),
+                ),
+                SettingGroup::new().title("Icon Themes").item(
+                    SettingItem::render(move |_, _, cx| {
+                        s_app_icons.update(cx, |this, cx| {
+                            this.render_icon_themes_settings(cx).into_any_element()
+                        })
+                    })
+                    .keywords([
+                        "icon",
+                        "icons",
+                        "catppuccin",
+                        "vscode",
+                        "material",
+                    ]),
+                ),
+                SettingGroup::new()
+                    .title("Buffer Font")
+                    .description("Typography for the code and document editor.")
+                    .items([
+                        SettingItem::new(
+                            "Font Family",
+                            SettingField::scrollable_dropdown(
+                                std_font_opts.clone(),
+                                move |cx| {
+                                    s_buf_fam_r
+                                        .read(cx)
+                                        .config
+                                        .editor
+                                        .font_family
+                                        .clone()
+                                        .unwrap_or_default()
+                                        .into()
+                                },
+                                move |val, cx| {
+                                    s_buf_fam_w.update(cx, |this, cx| {
+                                        this.config.editor.font_family =
+                                            (!val.is_empty()).then(|| val.to_string());
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(""),
+                        )
+                        .keywords(["buffer", "editor", "font", "family"]),
+                        SettingItem::new(
+                            "Font Size",
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 11.0,
+                                    max: 24.0,
+                                    step: 1.0,
+                                },
+                                move |cx| f64::from(s_buf_sz_r.read(cx).config.editor.font_size_px),
+                                move |val, cx| {
+                                    s_buf_sz_w.update(cx, |this, cx| {
+                                        #[expect(
+                                            clippy::cast_possible_truncation,
+                                            clippy::cast_sign_loss
+                                        )]
+                                        {
+                                            this.config.editor.font_size_px =
+                                                (val.round() as u16).clamp(11, 24);
+                                        }
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(14.0),
+                        )
+                        .keywords(["buffer", "editor", "font", "size"]),
+                        SettingItem::new(
+                            "Font Weight",
+                            SettingField::dropdown(
+                                weight_opts_300_700,
+                                move |cx| {
+                                    format!("{}", s_buf_wt_r.read(cx).config.editor.font_weight)
+                                        .into()
+                                },
+                                move |val, cx| {
+                                    if let Ok(w) = val.parse::<u16>() {
+                                        s_buf_wt_w.update(cx, |this, cx| {
+                                            this.config.editor.font_weight = w.clamp(300, 700);
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    }
+                                },
+                            )
+                            .default_value("400"),
+                        )
+                        .keywords(["buffer", "editor", "font", "weight"]),
+                    ]),
+                SettingGroup::new()
+                    .title("UI Font")
+                    .description("Typography and scaling for menus, sidebars, and panels.")
+                    .items([
+                        SettingItem::new(
+                            "Font Family",
+                            SettingField::scrollable_dropdown(
+                                std_font_opts.clone(),
+                                move |cx| {
+                                    s_ui_fam_r
+                                        .read(cx)
+                                        .config
+                                        .general
+                                        .ui_font_family
+                                        .clone()
+                                        .unwrap_or_default()
+                                        .into()
+                                },
+                                move |val, cx| {
+                                    s_ui_fam_w.update(cx, |this, cx| {
+                                        this.config.general.ui_font_family =
+                                            (!val.is_empty()).then(|| val.to_string());
+                                        this.apply_ui_typography_to_theme(cx);
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(""),
+                        )
+                        .keywords(["ui", "interface", "font", "family"]),
+                        SettingItem::new(
+                            "Font Size",
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 11.0,
+                                    max: 24.0,
+                                    step: 1.0,
+                                },
+                                move |cx| {
+                                    f64::from(s_ui_sz_r.read(cx).config.general.ui_font_size_px)
+                                },
+                                move |val, cx| {
+                                    s_ui_sz_w.update(cx, |this, cx| {
+                                        #[expect(
+                                            clippy::cast_possible_truncation,
+                                            clippy::cast_sign_loss
+                                        )]
+                                        {
+                                            this.config.general.ui_font_size_px =
+                                                (val.round() as u16).clamp(11, 24);
+                                        }
+                                        this.apply_ui_typography_to_theme(cx);
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(14.0),
+                        )
+                        .description("Scales UI rem units across the window.")
+                        .keywords([
+                            "ui",
+                            "interface",
+                            "font",
+                            "size",
+                            "rem",
+                        ]),
+                    ]),
+                SettingGroup::new()
+                    .title("Agent Panel Font")
+                    .description("Typography for the AI Agent panel.")
+                    .items([
+                        SettingItem::new(
+                            "Font Family",
+                            SettingField::scrollable_dropdown(
+                                agent_font_opts,
+                                move |cx| {
+                                    s_ag_fam_r
+                                        .read(cx)
+                                        .config
+                                        .agent
+                                        .ui_font_family
+                                        .clone()
+                                        .unwrap_or_default()
+                                        .into()
+                                },
+                                move |val, cx| {
+                                    s_ag_fam_w.update(cx, |this, cx| {
+                                        this.config.agent.ui_font_family =
+                                            (!val.is_empty()).then(|| val.to_string());
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(""),
+                        )
+                        .keywords(["agent", "font", "family"]),
+                        SettingItem::new(
+                            "Font Size",
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 10.0,
+                                    max: 24.0,
+                                    step: 1.0,
+                                },
+                                move |cx| {
+                                    let r = s_ag_sz_r.read(cx);
+                                    f64::from(
+                                        r.config
+                                            .agent
+                                            .ui_font_size_px
+                                            .unwrap_or(r.config.general.ui_font_size_px),
+                                    )
+                                },
+                                move |val, cx| {
+                                    s_ag_sz_w.update(cx, |this, cx| {
+                                        #[expect(
+                                            clippy::cast_possible_truncation,
+                                            clippy::cast_sign_loss
+                                        )]
+                                        {
+                                            this.config.agent.ui_font_size_px =
+                                                Some((val.round() as u16).clamp(10, 24));
+                                        }
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(14.0),
+                        )
+                        .keywords(["agent", "font", "size"]),
+                    ]),
+                SettingGroup::new()
+                    .title("Markdown Preview Font")
+                    .description("Typography for rendered Markdown preview prose and code blocks.")
+                    .items([
+                        SettingItem::new(
+                            "Font Family",
+                            SettingField::scrollable_dropdown(
+                                std_font_opts,
+                                move |cx| {
+                                    s_pv_fam_r
+                                        .read(cx)
+                                        .config
+                                        .preview
+                                        .font_family
+                                        .clone()
+                                        .unwrap_or_default()
+                                        .into()
+                                },
+                                move |val, cx| {
+                                    s_pv_fam_w.update(cx, |this, cx| {
+                                        this.config.preview.font_family =
+                                            (!val.is_empty()).then(|| val.to_string());
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(""),
+                        )
+                        .keywords(["preview", "markdown", "font", "family"]),
+                        SettingItem::new(
+                            "Code Font Family",
+                            SettingField::scrollable_dropdown(
+                                preview_code_font_opts,
+                                move |cx| {
+                                    s_pv_cfam_r
+                                        .read(cx)
+                                        .config
+                                        .preview
+                                        .code_font_family
+                                        .clone()
+                                        .unwrap_or_default()
+                                        .into()
+                                },
+                                move |val, cx| {
+                                    s_pv_cfam_w.update(cx, |this, cx| {
+                                        this.config.preview.code_font_family =
+                                            (!val.is_empty()).then(|| val.to_string());
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(""),
+                        )
+                        .keywords(["preview", "code", "font", "family"]),
+                        SettingItem::new(
+                            "Font Size",
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 11.0,
+                                    max: 24.0,
+                                    step: 1.0,
+                                },
+                                move |cx| f64::from(s_pv_sz_r.read(cx).config.preview.font_size_px),
+                                move |val, cx| {
+                                    s_pv_sz_w.update(cx, |this, cx| {
+                                        #[expect(
+                                            clippy::cast_possible_truncation,
+                                            clippy::cast_sign_loss
+                                        )]
+                                        {
+                                            this.config.preview.font_size_px =
+                                                (val.round() as u16).clamp(11, 24);
+                                        }
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(14.0),
+                        )
+                        .keywords(["preview", "markdown", "font", "size"]),
+                    ]),
+            ]);
+
+        let s_ed_wrap_r = shell.clone();
+        let s_ed_wrap_w = shell.clone();
+        let s_ed_ln_r = shell.clone();
+        let s_ed_ln_w = shell.clone();
+        let s_ed_tab_r = shell.clone();
+        let s_ed_tab_w = shell.clone();
+        let s_ed_as_r = shell.clone();
+        let s_ed_as_w = shell.clone();
+        let s_ed_asd_r = shell.clone();
+        let s_ed_asd_w = shell.clone();
+
+        let editor_page =
+            SettingPage::new(self.t(&LocalizedMessage::new(keys::SETTINGS_CAT_EDITOR)))
+                .icon(Icon::new(SettingsCategory::Editor.icon()))
+                .groups([
+                    SettingGroup::new()
+                        .title("Typography & Display")
+                        .description("Editor wrapping, line numbers, and indentation")
+                        .items([
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_SOFT_WRAP)),
+                                SettingField::switch(
+                                    move |cx| s_ed_wrap_r.read(cx).config.editor.soft_wrap,
+                                    move |checked, cx| {
+                                        s_ed_wrap_w.update(cx, |this, cx| {
+                                            this.config.editor.soft_wrap = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            )
+                            .keywords(["wrap", "soft wrap"]),
+                            SettingItem::new(
+                                "Show line numbers",
+                                SettingField::switch(
+                                    move |cx| s_ed_ln_r.read(cx).config.editor.show_line_numbers,
+                                    move |checked, cx| {
+                                        s_ed_ln_w.update(cx, |this, cx| {
+                                            this.config.editor.show_line_numbers = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            )
+                            .keywords(["line numbers", "gutter"]),
+                            SettingItem::new(
+                                "Tab size",
+                                SettingField::dropdown(
+                                    vec![
+                                        (SharedString::from("2"), SharedString::from("2 spaces")),
+                                        (SharedString::from("4"), SharedString::from("4 spaces")),
+                                        (SharedString::from("8"), SharedString::from("8 spaces")),
+                                    ],
+                                    move |cx| {
+                                        format!("{}", s_ed_tab_r.read(cx).config.editor.tab_size)
+                                            .into()
+                                    },
+                                    move |val, cx| {
+                                        if let Ok(t) = val.parse::<u8>() {
+                                            s_ed_tab_w.update(cx, |this, cx| {
+                                                this.config.editor.tab_size = t;
+                                                this.persist_config();
+                                                cx.notify();
+                                            });
+                                        }
+                                    },
+                                )
+                                .default_value("4"),
+                            )
+                            .keywords(["tab", "indent", "spaces"]),
+                        ]),
+                    SettingGroup::new()
+                        .title("Auto Save")
+                        .description("Automatically persist modified buffers")
+                        .items([
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_EDITOR_AUTO_SAVE)),
+                                SettingField::dropdown(
+                                    vec![
+                                        (SharedString::from("off"), SharedString::from("Off")),
+                                        (
+                                            SharedString::from("delay"),
+                                            SharedString::from("After Delay"),
+                                        ),
+                                        (
+                                            SharedString::from("focus"),
+                                            SharedString::from("On Focus Change"),
+                                        ),
+                                        (
+                                            SharedString::from("window"),
+                                            SharedString::from("On Window Change"),
+                                        ),
+                                    ],
+                                    move |cx| match s_ed_as_r
+                                        .read(cx)
+                                        .config
+                                        .editor
+                                        .effective_auto_save_mode()
+                                    {
+                                        AutoSaveMode::Off => "off".into(),
+                                        AutoSaveMode::AfterDelay => "delay".into(),
+                                        AutoSaveMode::OnFocusChange => "focus".into(),
+                                        AutoSaveMode::OnWindowChange => "window".into(),
+                                    },
+                                    move |val, cx| {
+                                        s_ed_as_w.update(cx, |this, cx| {
+                                            this.config.editor.auto_save_mode = match val.as_ref() {
+                                                "delay" => AutoSaveMode::AfterDelay,
+                                                "focus" => AutoSaveMode::OnFocusChange,
+                                                "window" => AutoSaveMode::OnWindowChange,
+                                                _ => AutoSaveMode::Off,
+                                            };
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value("off"),
+                            )
+                            .keywords(["auto save", "save"]),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_EDITOR_AUTO_SAVE_DELAY,
+                                )),
+                                SettingField::number_input(
+                                    NumberFieldOptions {
+                                        min: 250.0,
+                                        max: 10_000.0,
+                                        step: 250.0,
+                                    },
+                                    move |cx| {
+                                        f64::from(
+                                            s_ed_asd_r.read(cx).config.editor.auto_save_delay_ms,
+                                        )
+                                    },
+                                    move |val, cx| {
+                                        s_ed_asd_w.update(cx, |this, cx| {
+                                            #[expect(
+                                                clippy::cast_possible_truncation,
+                                                clippy::cast_sign_loss
+                                            )]
+                                            {
+                                                this.config.editor.auto_save_delay_ms =
+                                                    (val.round() as u32).clamp(250, 10_000);
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(1000.0),
+                            )
+                            .keywords(["auto save", "delay", "ms"]),
+                        ]),
+                ]);
+
+        let s_pv_mode_r = shell.clone();
+        let s_pv_mode_w = shell.clone();
+        let s_pv_def_r = shell.clone();
+        let s_pv_def_w = shell.clone();
+        let s_pv_ac_r = shell.clone();
+        let s_pv_ac_w = shell.clone();
+        let s_pv_deb_r = shell.clone();
+        let s_pv_deb_w = shell.clone();
+        let s_pv_sync_r = shell.clone();
+        let s_pv_sync_w = shell.clone();
+        let s_pv_typ_r = shell.clone();
+        let s_pv_typ_w = shell.clone();
+        let s_pv_html_r = shell.clone();
+        let s_pv_html_w = shell.clone();
+        let s_pv_img_r = shell.clone();
+        let s_pv_img_w = shell.clone();
+        let s_pv_pan_r = shell.clone();
+        let s_pv_pan_w = shell.clone();
+
+        let preview_page =
+            SettingPage::new(self.t(&LocalizedMessage::new(keys::SETTINGS_CAT_PREVIEW)))
+                .icon(Icon::new(SettingsCategory::Preview.icon()))
+                .groups([
+                    SettingGroup::new()
+                        .title("Behavior & Compilation")
+                        .description("Preview pane placement, live compilation, and scroll sync")
+                        .items([
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_MODE)),
+                                SettingField::dropdown(
+                                    vec![
+                                        (
+                                            SharedString::from("follow"),
+                                            self.t(&LocalizedMessage::new(
+                                                keys::SETTINGS_PREVIEW_MODE_FOLLOW_FOCUS,
+                                            )),
+                                        ),
+                                        (
+                                            SharedString::from("tabs"),
+                                            self.t(&LocalizedMessage::new(
+                                                keys::SETTINGS_PREVIEW_MODE_INDEPENDENT_TABS,
+                                            )),
+                                        ),
+                                    ],
+                                    move |cx| {
+                                        if s_pv_mode_r.read(cx).config.preview.mode
+                                            == PreviewModePreference::FollowFocus
+                                        {
+                                            "follow".into()
+                                        } else {
+                                            "tabs".into()
+                                        }
+                                    },
+                                    move |val, cx| {
+                                        s_pv_mode_w.update(cx, |this, cx| {
+                                            this.config.preview.mode = if val.as_ref() == "tabs" {
+                                                PreviewModePreference::IndependentTabs
+                                            } else {
+                                                PreviewModePreference::FollowFocus
+                                            };
+                                            if this.config.preview.mode
+                                                == PreviewModePreference::FollowFocus
+                                            {
+                                                this.pane_tree.remove_preview_tabs();
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value("follow"),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_OPEN_DEFAULT)),
+                                SettingField::switch(
+                                    move |cx| s_pv_def_r.read(cx).config.preview.open_by_default,
+                                    move |checked, cx| {
+                                        s_pv_def_w.update(cx, |this, cx| {
+                                            this.config.preview.open_by_default = checked;
+                                            this.preview_open = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_AUTO_COMPILE)),
+                                SettingField::switch(
+                                    move |cx| s_pv_ac_r.read(cx).config.preview.auto_compile,
+                                    move |checked, cx| {
+                                        s_pv_ac_w.update(cx, |this, cx| {
+                                            this.config.preview.auto_compile = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_DEBOUNCE)),
+                                SettingField::number_input(
+                                    NumberFieldOptions {
+                                        min: 25.0,
+                                        max: 1000.0,
+                                        step: 25.0,
+                                    },
+                                    move |cx| {
+                                        f64::from(s_pv_deb_r.read(cx).config.preview.debounce_ms)
+                                    },
+                                    move |val, cx| {
+                                        s_pv_deb_w.update(cx, |this, cx| {
+                                            #[expect(
+                                                clippy::cast_possible_truncation,
+                                                clippy::cast_sign_loss
+                                            )]
+                                            {
+                                                this.config.preview.debounce_ms =
+                                                    (val.round() as u32).clamp(25, 1000);
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(200.0),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_SYNC_SCROLL)),
+                                SettingField::switch(
+                                    move |cx| s_pv_sync_r.read(cx).config.preview.sync_scroll,
+                                    move |checked, cx| {
+                                        s_pv_sync_w.update(cx, |this, cx| {
+                                            this.config.preview.sync_scroll = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                        ]),
+                    SettingGroup::new()
+                        .title("Content & Typography")
+                        .description("Markdown & Typst rendering options")
+                        .items([
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_TYPST_BLOCKS)),
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_pv_typ_r.read(cx).config.preview.render_typst_blocks
+                                    },
+                                    move |checked, cx| {
+                                        s_pv_typ_w.update(cx, |this, cx| {
+                                            this.config.preview.render_typst_blocks = checked;
+                                            this.persist_config();
+                                            this.refresh_preview_for_active(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_PREVIEW_HTML_BLOCKS)),
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_pv_html_r.read(cx).config.preview.render_html_blocks
+                                    },
+                                    move |checked, cx| {
+                                        s_pv_html_w.update(cx, |this, cx| {
+                                            this.config.preview.render_html_blocks = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_PREVIEW_REMOTE_IMAGES,
+                                )),
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_pv_img_r.read(cx).config.preview.fetch_remote_images
+                                    },
+                                    move |checked, cx| {
+                                        s_pv_img_w.update(cx, |this, cx| {
+                                            this.config.preview.fetch_remote_images = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_PREVIEW_STRIP_PANDOC_ATTRS,
+                                )),
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_pv_pan_r.read(cx).config.preview.strip_pandoc_image_attrs
+                                    },
+                                    move |checked, cx| {
+                                        s_pv_pan_w.update(cx, |this, cx| {
+                                            this.config.preview.strip_pandoc_image_attrs = checked;
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                        ]),
+                ]);
+
+        let s_an_bl_r = shell.clone();
+        let s_an_bl_w = shell.clone();
+        let s_an_ma_r = shell.clone();
+        let s_an_ma_w = shell.clone();
+        let s_an_fm_r = shell.clone();
+        let s_an_fm_w = shell.clone();
+        let s_an_ub_r = shell.clone();
+        let s_an_ub_w = shell.clone();
+        let s_an_np_r = shell.clone();
+        let s_an_np_w = shell.clone();
+
+        let analyzer_page =
+            SettingPage::new(self.t(&LocalizedMessage::new(keys::SETTINGS_CAT_ANALYZER)))
+                .icon(Icon::new(SettingsCategory::Analyzer.icon()))
+                .group(
+                    SettingGroup::new()
+                        .title("Cross-Document Analyzer")
+                        .description("Toggle real-time diagnostic rules across your workspace")
+                        .items([
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_ANALYZER_BROKEN_LINK)),
+                                SettingField::switch(
+                                    move |cx| s_an_bl_r.read(cx).config.analyzer.broken_link_rule,
+                                    move |checked, cx| {
+                                        s_an_bl_w.update(cx, |this, cx| {
+                                            this.config.analyzer.broken_link_rule = checked;
+                                            this.persist_config();
+                                            this.refresh_preview_for_active(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_ANALYZER_MISSING_ASSET,
+                                )),
+                                SettingField::switch(
+                                    move |cx| s_an_ma_r.read(cx).config.analyzer.missing_asset_rule,
+                                    move |checked, cx| {
+                                        s_an_ma_w.update(cx, |this, cx| {
+                                            this.config.analyzer.missing_asset_rule = checked;
+                                            this.persist_config();
+                                            this.refresh_preview_for_active(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_ANALYZER_FORMAT_MISMATCH,
+                                )),
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_an_fm_r.read(cx).config.analyzer.format_mismatch_rule
+                                    },
+                                    move |checked, cx| {
+                                        s_an_fm_w.update(cx, |this, cx| {
+                                            this.config.analyzer.format_mismatch_rule = checked;
+                                            this.persist_config();
+                                            this.refresh_preview_for_active(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_ANALYZER_UNCLOSED_BLOCK,
+                                )),
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_an_ub_r.read(cx).config.analyzer.unclosed_block_rule
+                                    },
+                                    move |checked, cx| {
+                                        s_an_ub_w.update(cx, |this, cx| {
+                                            this.config.analyzer.unclosed_block_rule = checked;
+                                            this.persist_config();
+                                            this.refresh_preview_for_active(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_ANALYZER_NON_PORTABLE_PATH,
+                                )),
+                                SettingField::switch(
+                                    move |cx| {
+                                        s_an_np_r.read(cx).config.analyzer.non_portable_path_rule
+                                    },
+                                    move |checked, cx| {
+                                        s_an_np_w.update(cx, |this, cx| {
+                                            this.config.analyzer.non_portable_path_rule = checked;
+                                            this.persist_config();
+                                            this.refresh_preview_for_active(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(true),
+                            ),
+                        ]),
+                );
+
+        let s_lsp = shell.clone();
+        let languages_page = SettingPage::new("Languages & LSP")
+            .icon(Icon::new(SettingsCategory::Languages.icon()))
+            .group(
+                SettingGroup::new().item(
+                    SettingItem::render(move |_, _, cx| {
+                        s_lsp.update(cx, |this, cx| {
+                            this.render_languages_lsp_settings(cx).into_any_element()
+                        })
+                    })
+                    .keywords(["lsp", "language", "server", "tinymist", "typst", "rust"]),
+                ),
+            );
+
+        let s_git_tb_r = shell.clone();
+        let s_git_tb_w = shell.clone();
+        let s_git_ar_r = shell.clone();
+        let s_git_ar_w = shell.clone();
+        let s_git_av_r = shell.clone();
+        let s_git_av_w = shell.clone();
+        let s_git_dm_r = shell.clone();
+        let s_git_dm_w = shell.clone();
+        let s_git_lp_r = shell.clone();
+        let s_git_lp_w = shell.clone();
+
+        let git_page = SettingPage::new(self.t(&LocalizedMessage::new(keys::SETTINGS_CAT_GIT)))
+            .icon(Icon::new(SettingsCategory::Git.icon()))
+            .group(
+                SettingGroup::new()
+                    .title("Repository & Diffs")
+                    .description("Status badges, background refresh, avatars, and diff layout")
+                    .items([
+                        SettingItem::new(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_TREE_BADGES)),
+                            SettingField::switch(
+                                move |cx| s_git_tb_r.read(cx).config.git.show_tree_badges,
+                                move |checked, cx| {
+                                    s_git_tb_w.update(cx, |this, cx| {
+                                        this.config.git.show_tree_badges = checked;
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(true),
+                        ),
+                        SettingItem::new(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_AUTO_REFRESH)),
+                            SettingField::switch(
+                                move |cx| s_git_ar_r.read(cx).config.git.auto_refresh_on_save,
+                                move |checked, cx| {
+                                    s_git_ar_w.update(cx, |this, cx| {
+                                        this.config.git.auto_refresh_on_save = checked;
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(true),
+                        ),
+                        SettingItem::new(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_REMOTE_AVATARS)),
+                            SettingField::switch(
+                                move |cx| s_git_av_r.read(cx).config.git.fetch_remote_avatars,
+                                move |checked, cx| {
+                                    s_git_av_w.update(cx, |this, cx| {
+                                        this.config.git.fetch_remote_avatars = checked;
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(true),
+                        ),
+                        SettingItem::new(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE)),
+                            SettingField::dropdown(
+                                vec![
+                                    (
+                                        SharedString::from("unified"),
+                                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_UNIFIED)),
+                                    ),
+                                    (
+                                        SharedString::from("split"),
+                                        self.t(&LocalizedMessage::new(keys::GIT_DIFF_MODE_SPLIT)),
+                                    ),
+                                ],
+                                move |cx| {
+                                    if s_git_dm_r.read(cx).config.git.default_diff_mode
+                                        == DiffModePreference::Unified
+                                    {
+                                        "unified".into()
+                                    } else {
+                                        "split".into()
+                                    }
+                                },
+                                move |val, cx| {
+                                    s_git_dm_w.update(cx, |this, cx| {
+                                        let unified = val.as_ref() != "split";
+                                        this.config.git.default_diff_mode = if unified {
+                                            DiffModePreference::Unified
+                                        } else {
+                                            DiffModePreference::Split
+                                        };
+                                        this.diff_state.update(cx, |s, cx| {
+                                            s.set_mode(
+                                                if unified {
+                                                    DiffMode::Unified
+                                                } else {
+                                                    DiffMode::Split
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value("unified"),
+                        ),
+                        SettingItem::new(
+                            self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_LARGE_PATCH_LIMIT)),
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 128.0,
+                                    max: 2048.0,
+                                    step: 128.0,
+                                },
+                                move |cx| {
+                                    f64::from(s_git_lp_r.read(cx).config.git.large_patch_limit_kb)
+                                },
+                                move |val, cx| {
+                                    s_git_lp_w.update(cx, |this, cx| {
+                                        #[expect(
+                                            clippy::cast_possible_truncation,
+                                            clippy::cast_sign_loss
+                                        )]
+                                        {
+                                            this.config.git.large_patch_limit_kb =
+                                                (val.round() as u32).clamp(128, 2048);
+                                        }
+                                        this.persist_config();
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .default_value(512.0),
+                        ),
+                    ]),
+            );
+
+        let s_tr_sh_r = shell.clone();
+        let s_tr_sh_w = shell.clone();
+        let s_tr_fam_r = shell.clone();
+        let s_tr_fam_w = shell.clone();
+        let s_tr_wt_r = shell.clone();
+        let s_tr_wt_w = shell.clone();
+        let s_tr_sz_r = shell.clone();
+        let s_tr_sz_w = shell.clone();
+        let s_tr_ln_r = shell.clone();
+        let s_tr_ln_w = shell.clone();
+        let s_tr_en_r = shell.clone();
+        let s_tr_en_w = shell.clone();
+
+        let terminal_page =
+            SettingPage::new(self.t(&LocalizedMessage::new(keys::SETTINGS_CAT_TERMINAL)))
+                .icon(Icon::new(SettingsCategory::Terminal.icon()))
+                .group(
+                    SettingGroup::new()
+                        .title("Terminal & Scrollback")
+                        .description("Shell executable, typography, and output retention limits")
+                        .items([
+                            SettingItem::new(
+                                "Default shell",
+                                SettingField::dropdown(
+                                    shell_opts,
+                                    move |cx| {
+                                        s_tr_sh_r
+                                            .read(cx)
+                                            .config
+                                            .terminal
+                                            .default_shell
+                                            .clone()
+                                            .unwrap_or_default()
+                                            .into()
+                                    },
+                                    move |val, cx| {
+                                        s_tr_sh_w.update(cx, |this, cx| {
+                                            this.config.terminal.default_shell =
+                                                (!val.is_empty()).then(|| val.to_string());
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(""),
+                            )
+                            .keywords(["shell", "bash", "zsh", "fish", "terminal"]),
+                            SettingItem::new(
+                                "Font family",
+                                SettingField::scrollable_dropdown(
+                                    term_font_opts,
+                                    move |cx| {
+                                        s_tr_fam_r
+                                            .read(cx)
+                                            .config
+                                            .terminal
+                                            .font_family
+                                            .clone()
+                                            .unwrap_or_default()
+                                            .into()
+                                    },
+                                    move |val, cx| {
+                                        s_tr_fam_w.update(cx, |this, cx| {
+                                            this.config.terminal.font_family =
+                                                (!val.is_empty()).then(|| val.to_string());
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(""),
+                            )
+                            .keywords(["terminal", "font", "family"]),
+                            SettingItem::new(
+                                "Font weight",
+                                SettingField::dropdown(
+                                    weight_opts_100_900,
+                                    move |cx| {
+                                        format!(
+                                            "{}",
+                                            s_tr_wt_r.read(cx).config.terminal.font_weight
+                                        )
+                                        .into()
+                                    },
+                                    move |val, cx| {
+                                        if let Ok(w) = val.parse::<u16>() {
+                                            s_tr_wt_w.update(cx, |this, cx| {
+                                                this.config.terminal.font_weight =
+                                                    w.clamp(100, 900);
+                                                this.persist_config();
+                                                cx.notify();
+                                            });
+                                        }
+                                    },
+                                )
+                                .default_value("400"),
+                            ),
+                            SettingItem::new(
+                                "Font size",
+                                SettingField::number_input(
+                                    NumberFieldOptions {
+                                        min: 10.0,
+                                        max: 22.0,
+                                        step: 1.0,
+                                    },
+                                    move |cx| {
+                                        f64::from(s_tr_sz_r.read(cx).config.terminal.font_size_px)
+                                    },
+                                    move |val, cx| {
+                                        s_tr_sz_w.update(cx, |this, cx| {
+                                            #[expect(
+                                                clippy::cast_possible_truncation,
+                                                clippy::cast_sign_loss
+                                            )]
+                                            {
+                                                this.config.terminal.font_size_px =
+                                                    (val.round() as u16).clamp(10, 22);
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(13.0),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_LINES)),
+                                SettingField::number_input(
+                                    NumberFieldOptions {
+                                        min: 250.0,
+                                        max: 5000.0,
+                                        step: 250.0,
+                                    },
+                                    move |cx| {
+                                        f64::from(
+                                            u32::try_from(
+                                                s_tr_ln_r.read(cx).config.terminal.max_output_lines,
+                                            )
+                                            .unwrap_or(1000),
+                                        )
+                                    },
+                                    move |val, cx| {
+                                        s_tr_ln_w.update(cx, |this, cx| {
+                                            #[expect(
+                                                clippy::cast_possible_truncation,
+                                                clippy::cast_sign_loss
+                                            )]
+                                            {
+                                                this.config.terminal.max_output_lines =
+                                                    (val.round() as usize).clamp(250, 5000);
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(1000.0),
+                            ),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(keys::SETTINGS_TERMINAL_MAX_ENTRIES)),
+                                SettingField::number_input(
+                                    NumberFieldOptions {
+                                        min: 50.0,
+                                        max: 1000.0,
+                                        step: 50.0,
+                                    },
+                                    move |cx| {
+                                        f64::from(
+                                            u32::try_from(
+                                                s_tr_en_r.read(cx).config.terminal.max_entries,
+                                            )
+                                            .unwrap_or(200),
+                                        )
+                                    },
+                                    move |val, cx| {
+                                        s_tr_en_w.update(cx, |this, cx| {
+                                            #[expect(
+                                                clippy::cast_possible_truncation,
+                                                clippy::cast_sign_loss
+                                            )]
+                                            {
+                                                this.config.terminal.max_entries =
+                                                    (val.round() as usize).clamp(50, 1000);
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .default_value(200.0),
+                            ),
+                        ]),
+                );
+
+        let s_ag = shell;
+        let agent_page = SettingPage::new(self.t(&LocalizedMessage::new(keys::SETTINGS_CAT_AGENT)))
+            .icon(Icon::new(SettingsCategory::Agent.icon()))
+            .group(
+                SettingGroup::new().item(
+                    SettingItem::render(move |_, _, cx| {
+                        s_ag.update(cx, |this, cx| {
+                            this.render_agent_settings_tabbed(cx).into_any_element()
+                        })
+                    })
+                    .keywords(["agent", "acp", "llm", "mcp", "claude", "gemini", "codex"]),
+                ),
+            );
+
+        let shortcuts = [
+            ("Save active document", "Ctrl + S"),
+            ("Command Palette", "Ctrl + Shift + P"),
+            ("Find in project", "Ctrl + Shift + F"),
+            ("Toggle file explorer", "Ctrl + B"),
+            ("Toggle integrated terminal", "Ctrl + J"),
+            ("Toggle Agent panel", "Ctrl + Shift + A"),
+            ("Mention files, skills, or context", "@"),
+            ("Run or insert slash command", "/"),
+            ("Send / confirm selection", "Enter / Tab"),
+            ("Insert newline in Agent prompt", "Shift + Enter"),
+        ];
+        let keybindings_page = SettingPage::new("Keybindings")
+            .icon(Icon::new(SettingsCategory::Keybindings.icon()))
+            .group(
+                SettingGroup::new()
+                    .title("Keyboard Shortcuts")
+                    .description("Core navigation, editing, and Agent Panel bindings")
+                    .items(shortcuts.into_iter().map(|(desc, keys_label)| {
+                        SettingItem::render(move |_, _, cx| {
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().foreground)
+                                        .child(desc),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(cx.theme().radius)
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .bg(cx.theme().background)
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(cx.theme().foreground)
+                                        .child(keys_label),
+                                )
+                        })
+                        .keywords([desc, keys_label])
                     })),
             );
 
-        let heading: SharedString = match self.settings_category {
-            SettingsCategory::Appearance => "Appearance".into(),
-            SettingsCategory::Languages => "Languages & LSP".into(),
-            SettingsCategory::Keybindings => "Keybindings".into(),
-            _ => self.t(&LocalizedMessage::new(self.settings_category.label_key())),
+        vec![
+            general_page,
+            appearance_page,
+            editor_page,
+            preview_page,
+            analyzer_page,
+            languages_page,
+            git_page,
+            terminal_page,
+            agent_page,
+            keybindings_page,
+        ]
+    }
+
+    fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.t(&LocalizedMessage::new(keys::SETTINGS_TITLE));
+        let pages = self.build_settings_pages(cx);
+        let default_index = SelectIndex {
+            page_ix: self.settings_category_index(),
+            group_ix: None,
         };
-        let body = self.render_settings_body(cx);
 
         div()
             .size_full()
@@ -12700,97 +14125,80 @@ impl FolioShell {
                     .border_color(cx.theme().border)
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().foreground)
-                            .child(title),
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().primary.opacity(0.14))
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().primary)
+                                    .child("User"),
+                            ),
                     )
                     .child(
-                        Button::new("settings-close-button")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(Self::close_settings)),
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("settings-edit-toml")
+                                    .outline()
+                                    .xsmall()
+                                    .label("Edit in settings.toml")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Ok(path) = FolioConfig::default_path() {
+                                            this.settings_open = false;
+                                            this.open_document_path(&path, window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-reset-defaults")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(LucideIcon::RefreshCw)
+                                    .label("Reset defaults")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.config = FolioConfig::default();
+                                        let mode = cx.theme().mode;
+                                        Theme::change(mode, Some(window), cx);
+                                        apply_folio_highlight_theme(cx, mode == ThemeMode::Dark);
+                                        this.apply_ui_typography_to_theme(cx);
+                                        window.set_rem_size(px(f32::from(
+                                            this.config.general.ui_font_size_px,
+                                        )));
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-close-button")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(Self::close_settings)),
+                            ),
                     ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .h_flex()
-                    .px_6()
-                    .py_5()
-                    .gap_6()
-                    .child(categories)
-                    .child(
-                        div()
-                            .id("settings-body-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .v_flex()
-                            .gap_3()
-                            .pr_2()
-                            .child(
-                                div()
-                                    .max_w(px(680.0))
-                                    .v_flex()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h_flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .h_flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .px_1p5()
-                                                            .py_0p5()
-                                                            .rounded(cx.theme().radius)
-                                                            .bg(cx.theme().primary)
-                                                            .text_size(px(11.0))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(
-                                                                cx.theme().primary_foreground,
-                                                            )
-                                                            .child("User"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_base()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(cx.theme().foreground)
-                                                            .child(heading),
-                                                    ),
-                                            )
-                                            .child(
-                                                Button::new("settings-edit-toml")
-                                                    .outline()
-                                                    .xsmall()
-                                                    .label("Edit in settings.toml")
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            if let Ok(path) =
-                                                                FolioConfig::default_path()
-                                                            {
-                                                                this.settings_open = false;
-                                                                this.open_document_path(
-                                                                    &path, window, cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                    .child(body),
-                            ),
-                    ),
+                div().flex_1().min_h_0().w_full().overflow_hidden().child(
+                    Settings::new("folio-settings")
+                        .pages(pages)
+                        .default_selected_index(default_index)
+                        .sidebar_width(px(230.0)),
+                ),
             )
     }
 
@@ -12993,8 +14401,8 @@ impl FolioShell {
                     };
                     this.recompile_pdf_studio(cx);
                 }),
-                cx.listener(|this, _, window, cx| {
-                    this.open_font_picker(FontPickerTarget::PdfStudio, window, cx);
+                cx.listener(|this, ev: &ClickEvent, window, cx| {
+                    this.open_font_picker(FontPickerTarget::PdfStudio, ev.position(), window, cx);
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.pdf_studio.config.font_size_tenths =
@@ -13880,6 +15288,9 @@ impl FolioShell {
 impl Render for FolioShell {
     #[expect(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(px(f32::from(
+            self.config.general.ui_font_size_px.clamp(11, 24),
+        )));
         self.flush_pending_editor_reloads(window, cx);
         self.drain_lsp_events(cx);
         let window_active = window.is_window_active();
@@ -13912,10 +15323,83 @@ impl Render for FolioShell {
             self.render_editor_area(window, cx).into_any_element()
         };
 
+        let diagnostics_panel = (self.diagnostics_open && !self.terminal_open).then(|| {
+            let rows: Vec<DiagnosticRow> = self
+                .unified_diagnostics()
+                .iter()
+                .map(DiagnosticRow::from_unified)
+                .collect();
+            render_diagnostics_panel(
+                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
+                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
+                rows,
+                cx.listener(Self::toggle_diagnostics),
+                cx,
+            )
+            .into_any_element()
+        });
+
+        let terminal_panel = if self.terminal_open {
+            if self.bottom_terminals.is_empty() {
+                self.spawn_bottom_terminal_tab(None, cx);
+            }
+            self.render_bottom_terminal_panel(window, cx)
+        } else {
+            None
+        };
+
+        let center_with_bottom = if self.terminal_open && self.terminal_zoomed {
+            if let Some(term) = terminal_panel {
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(term)
+                    .into_any_element()
+            } else {
+                center_with_banner
+            }
+        } else if let Some(term) = terminal_panel {
+            v_resizable("shell-bottom-split")
+                .child(
+                    resizable_panel().child(
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(center_with_banner),
+                    ),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(230.0))
+                        .size_range(px(120.0)..px(520.0))
+                        .child(term),
+                )
+                .into_any_element()
+        } else if let Some(diag) = diagnostics_panel {
+            v_resizable("shell-bottom-split")
+                .child(
+                    resizable_panel().child(
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(center_with_banner),
+                    ),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(180.0))
+                        .size_range(px(100.0)..px(420.0))
+                        .child(diag),
+                )
+                .into_any_element()
+        } else {
+            center_with_banner
+        };
+
         let agent_dock_side = self.config.agent.dock_side;
         let show_threads = self.workspace.is_some() && self.agent_panel.threads_open;
         let center_and_agent = if self.agent_panel.open || show_threads {
-            let center_res = resizable_panel().child(center_with_banner);
+            let center_res = resizable_panel().child(center_with_bottom);
             let threads_res = show_threads.then(|| {
                 resizable_panel()
                     .size(px(230.0))
@@ -13957,7 +15441,7 @@ impl Render for FolioShell {
             }
             split.into_any_element()
         } else {
-            center_with_banner
+            center_with_bottom
         };
 
         let workspace = if self.sidebar_open {
@@ -13991,65 +15475,7 @@ impl Render for FolioShell {
         let branch_switcher = self
             .branch_switcher_open
             .then(|| self.render_branch_switcher(cx).into_any_element());
-        let diagnostics_panel = self.diagnostics_open.then(|| {
-            let rows: Vec<DiagnosticRow> = self
-                .unified_diagnostics()
-                .iter()
-                .map(DiagnosticRow::from_unified)
-                .collect();
-            render_diagnostics_panel(
-                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
-                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
-                rows,
-                cx.listener(Self::toggle_diagnostics),
-                cx,
-            )
-            .into_any_element()
-        });
-
-        let terminal_panel = if self.terminal_open {
-            if self.bottom_terminals.is_empty() {
-                self.spawn_bottom_terminal_tab(None, cx);
-            }
-            self.render_bottom_terminal_panel(window, cx)
-        } else {
-            None
-        };
-
-        let center = if self.terminal_open && self.terminal_zoomed {
-            if let Some(term) = terminal_panel {
-                div()
-                    .size_full()
-                    .overflow_hidden()
-                    .child(term)
-                    .into_any_element()
-            } else {
-                workspace
-            }
-        } else if self.terminal_open || self.diagnostics_open {
-            let mut split = v_resizable("shell-bottom-split").child(
-                resizable_panel().child(div().size_full().overflow_hidden().child(workspace)),
-            );
-            if let Some(diag) = diagnostics_panel {
-                split = split.child(
-                    resizable_panel()
-                        .size(px(180.0))
-                        .size_range(px(100.0)..px(420.0))
-                        .child(diag),
-                );
-            }
-            if let Some(term) = terminal_panel {
-                split = split.child(
-                    resizable_panel()
-                        .size(px(230.0))
-                        .size_range(px(120.0)..px(520.0))
-                        .child(term),
-                );
-            }
-            split.into_any_element()
-        } else {
-            workspace
-        };
+        let center = workspace;
 
         let new_project_modal = self.new_project_open.then(|| {
             let name_value = self.new_project_name_input.read(cx).value().to_string();
@@ -14094,9 +15520,14 @@ impl Render for FolioShell {
                 .into_any_element()
         });
 
-        let font_picker_modal = self
-            .font_picker_target
-            .map(|target| self.render_font_picker_modal(target, cx).into_any_element());
+        let font_picker_modal = self.font_picker_target.map(|target| {
+            self.render_font_picker_modal(target, window, cx)
+                .into_any_element()
+        });
+        let settings_dropdown_overlay = self.settings_dropdown.map(|dd| {
+            self.render_settings_dropdown(dd, window, cx)
+                .into_any_element()
+        });
 
         let image_lightbox_modal = self.preview_image_path.as_ref().map(|path| {
             let name = path.file_name().map_or_else(
@@ -14189,6 +15620,7 @@ impl Render for FolioShell {
             .children(branch_switcher)
             .children(new_project_modal)
             .children(font_picker_modal)
+            .children(settings_dropdown_overlay)
             .children(image_lightbox_modal);
         if let Some(ref ui_font) = self.config.general.ui_font_family {
             root = root.font_family(ui_font.clone());

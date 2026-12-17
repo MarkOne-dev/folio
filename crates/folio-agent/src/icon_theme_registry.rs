@@ -441,6 +441,8 @@ pub struct InstalledIconThemeVariant {
     pub name: String,
     /// `"dark"`, `"light"`, or empty.
     pub appearance: String,
+    /// Cached virtual asset path for a sample folder icon (`src` or default folder).
+    pub sample_folder_asset: Option<String>,
 }
 
 /// Lists every icon theme variant across all installed Zed Icon Theme packages.
@@ -463,10 +465,17 @@ pub fn list_installed_icon_theme_variants() -> Vec<InstalledIconThemeVariant> {
                 && let Ok(manifest) = serde_json::from_str::<ZedIconThemeManifest>(&text)
             {
                 for variant in manifest.themes {
+                    let loaded = LoadedIconTheme {
+                        extension_id: ext_id.clone(),
+                        root_dir: root_dir.clone(),
+                        theme: variant.clone(),
+                    };
+                    let sample_folder_asset = loaded.directory_icon_asset("src", false);
                     out.push(InstalledIconThemeVariant {
                         extension_id: ext_id.clone(),
                         name: variant.name,
                         appearance: variant.appearance,
+                        sample_folder_asset,
                     });
                 }
             }

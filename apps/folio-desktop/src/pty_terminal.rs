@@ -19,10 +19,11 @@ use alacritty_terminal::vte::ansi::{
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::{
-    Bounds, ClipboardItem, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
-    Pixels, ScrollEvent, ShapedLine, SharedString, Styled as _, Task, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, font, point, px, rgb, rgba, size,
+    Animation, AnimationExt as _, Bounds, ClipboardItem, Context, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, Pixels, ScrollEvent, ShapedLine, SharedString, Styled as _,
+    Task, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, ease_in_out, fill, font, point,
+    px, rgb, rgba, size,
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -527,7 +528,29 @@ impl PtyTerminalSession {
                         .items_center()
                         .gap_1p5()
                         .min_w_0()
-                        .child(div().size(px(7.0)).rounded_full().bg(status_dot_color))
+                        .child(if exited {
+                            div()
+                                .size(px(7.0))
+                                .rounded_full()
+                                .bg(status_dot_color)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size(px(7.0))
+                                .rounded_full()
+                                .bg(status_dot_color)
+                                .with_animation(
+                                    "term-live-dot",
+                                    Animation::new(Duration::from_secs_f32(1.8))
+                                        .repeat()
+                                        .with_easing(ease_in_out),
+                                    |this, delta| {
+                                        let pulse = 1.0 - (delta - 0.5).abs() * 0.9;
+                                        this.opacity(pulse.clamp(0.5, 1.0))
+                                    },
+                                )
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .text_xs()
