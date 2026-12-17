@@ -1,7 +1,5 @@
 //! Settings categories and reusable Zed-style section/row components for Folio.
 
-use folio_i18n::MessageKey;
-use folio_i18n::locales::keys;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -9,7 +7,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, FontWeight, IntoElement, ParentElement as _, SharedString,
+    App, ClickEvent, ElementId, FontWeight, IntoElement, ParentElement as _, SharedString,
     Styled as _, Window, div, px,
 };
 
@@ -59,74 +57,7 @@ pub enum AppearanceSubSection {
     PreviewFont,
 }
 
-impl AppearanceSubSection {
-    /// Ordered sub-items displayed under `Appearance` in the Settings sidebar.
-    #[expect(dead_code)]
-    pub const ITEMS: &'static [(Self, &'static str, &'static str)] = &[
-        (Self::Theme, "settings-app:theme", "Theme"),
-        (Self::IconThemes, "settings-app:icon-themes", "Icon Themes"),
-        (Self::BufferFont, "settings-app:buffer", "Buffer Font"),
-        (Self::UiFont, "settings-app:ui", "UI Font"),
-        (Self::AgentFont, "settings-app:agent", "Agent Panel Font"),
-        (
-            Self::PreviewFont,
-            "settings-app:preview",
-            "Markdown Preview Font",
-        ),
-    ];
-}
-
 impl SettingsCategory {
-    /// All categories in display order.
-    #[expect(dead_code)]
-    pub const ALL: &'static [Self] = &[
-        Self::General,
-        Self::Appearance,
-        Self::Editor,
-        Self::Preview,
-        Self::Analyzer,
-        Self::Languages,
-        Self::Git,
-        Self::Terminal,
-        Self::Agent,
-        Self::Keybindings,
-    ];
-
-    /// Stable identifier used for `ElementId`s.
-    #[expect(dead_code)]
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::General => "settings-cat:general",
-            Self::Appearance => "settings-cat:appearance",
-            Self::Editor => "settings-cat:editor",
-            Self::Preview => "settings-cat:preview",
-            Self::Analyzer => "settings-cat:analyzer",
-            Self::Languages => "settings-cat:languages",
-            Self::Git => "settings-cat:git",
-            Self::Terminal => "settings-cat:terminal",
-            Self::Agent => "settings-cat:agent",
-            Self::Keybindings => "settings-cat:keybindings",
-        }
-    }
-
-    /// Semantic localization key for this category's label.
-    #[expect(dead_code)]
-    #[must_use]
-    pub const fn label_key(self) -> MessageKey {
-        match self {
-            Self::General | Self::Appearance | Self::Languages | Self::Keybindings => {
-                keys::SETTINGS_CAT_GENERAL
-            }
-            Self::Editor => keys::SETTINGS_CAT_EDITOR,
-            Self::Preview => keys::SETTINGS_CAT_PREVIEW,
-            Self::Analyzer => keys::SETTINGS_CAT_ANALYZER,
-            Self::Git => keys::SETTINGS_CAT_GIT,
-            Self::Terminal => keys::SETTINGS_CAT_TERMINAL,
-            Self::Agent => keys::SETTINGS_CAT_AGENT,
-        }
-    }
-
     /// Icon rendered next to this category in the Settings sidebar.
     #[must_use]
     pub const fn icon(self) -> LucideIcon {
@@ -212,39 +143,6 @@ pub fn render_zed_setting_row(
                 ),
         )
         .child(div().flex_shrink_0().child(control))
-}
-
-/// Renders a rounded settings section card matching the Agent settings style.
-#[expect(dead_code)]
-pub fn render_settings_card(title: &str, subtitle: &str, cx: &App) -> Div {
-    div()
-        .w_full()
-        .v_flex()
-        .gap_1()
-        .p_3p5()
-        .rounded(cx.theme().radius_lg)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-        .child(
-            div()
-                .pb_1p5()
-                .v_flex()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().foreground)
-                        .child(title.to_owned()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(subtitle.to_owned()),
-                ),
-        )
 }
 
 /// Renders a compact `- value +` numeric stepper control.
