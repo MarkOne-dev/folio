@@ -49,10 +49,24 @@ impl FolioShell {
             .unwrap_or_else(|| std::sync::Arc::new(std::sync::RwLock::new(None)))
     }
 
-    /// Synchronizes all shared dynamic binary slots and workspace root used by CLI engines.
-    pub(crate) fn sync_active_engine_paths(&self) {
+    /// Synchronizes all shared dynamic binary slots, in-memory toolchain caches, and workspace root.
+    pub(crate) fn sync_active_engine_paths(&mut self) {
+        self.engine_resolved_cache.clear();
+        self.engine_installed_versions_cache.clear();
+        for pkg in &self.engine_catalog {
+            let resolved = self.resolved_engine(&pkg.id);
+            let versions = list_installed_engine_versions(&pkg.id);
+            self.engine_resolved_cache.insert(pkg.id.clone(), resolved);
+            self.engine_installed_versions_cache
+                .insert(pkg.id.clone(), versions);
+        }
         for (engine_id, slot) in &self.active_engine_binaries {
-            let resolved = self.resolved_engine(engine_id).map(|r| r.binary_path);
+            let resolved = self
+                .engine_resolved_cache
+                .get(engine_id)
+                .and_then(|r| r.as_ref())
+                .map(|r| r.binary_path.clone())
+                .or_else(|| self.resolved_engine(engine_id).map(|r| r.binary_path));
             if let Ok(mut guard) = slot.write() {
                 *guard = resolved;
             }
@@ -80,6 +94,7 @@ impl FolioShell {
             let pkgs = task.await;
             let _ = this.update(cx, |shell, cx| {
                 shell.engine_catalog = pkgs;
+                shell.sync_active_engine_paths();
                 shell.engine_refreshing = false;
                 shell.engine_status = Some("Engine catalog updated.".to_owned());
                 cx.notify();
@@ -293,14 +308,21 @@ impl FolioShell {
         let installed_count = self
             .engine_catalog
             .iter()
-            .filter(|p| self.resolved_engine(&p.id).is_some())
+            .filter(|p| {
+                self.engine_resolved_cache
+                    .get(&p.id)
+                    .is_some_and(Option::is_some)
+            })
             .count();
         let needle = self.engine_filter.trim().to_ascii_lowercase();
         let filtered: Vec<&EngineRegistryPackage> = self
             .engine_catalog
             .iter()
             .filter(|pkg| {
-                let is_installed = self.resolved_engine(&pkg.id).is_some();
+                let is_installed = self
+                    .engine_resolved_cache
+                    .get(&pkg.id)
+                    .is_some_and(Option::is_some);
                 let matches_tab = match self.engine_only_installed {
                     None => true,
                     Some(want) => is_installed == want,
@@ -316,6 +338,7 @@ impl FolioShell {
                         .any(|e| e.to_ascii_lowercase().contains(&needle));
                 matches_tab && matches_query
             })
+            .take(50)
             .collect();
 
         let refresh_btn = if self.engine_refreshing {
@@ -470,8 +493,14 @@ impl FolioShell {
         pkg: &EngineRegistryPackage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let resolved = self.resolved_engine(&pkg.id);
-        let installed_versions = list_installed_engine_versions(&pkg.id);
+        let resolved = self
+            .engine_resolved_cache
+            .get(&pkg.id)
+            .and_then(|r| r.as_ref());
+        let installed_versions = self
+            .engine_installed_versions_cache
+            .get(&pkg.id)
+            .map_or(&[][..], Vec::as_slice);
         let is_installing = self.engine_installing.contains(&pkg.id);
         let latest_ver = pkg.releases.first().map(|r| r.version.clone());
 
@@ -714,7 +743,7 @@ impl FolioShell {
             );
         }
 
-        if let Some(res) = &resolved {
+        if let Some(res) = resolved {
             card = card.child(
                 div()
                     .text_xs()
@@ -730,9 +759,7 @@ impl FolioShell {
                 let id_rm = pkg.id.clone();
                 let ver_rm = man.version.clone();
                 let ver_label = man.version.clone();
-                let is_active = resolved
-                    .as_ref()
-                    .is_some_and(|r| r.version == man.version);
+                let is_active = resolved.is_some_and(|r| r.version == man.version);
                 chips = chips.child(
                     div()
                         .h_flex()

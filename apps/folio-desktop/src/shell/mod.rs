@@ -9,8 +9,8 @@ use folio_agent::infrastructure::acp::AcpSessionHandle;
 use folio_authoring::runtime::{FolioRuntimeHandle, RuntimeEvent};
 use folio_authoring::workspace::{TemplateRegistry, Workspace, WorkspaceWatcher};
 use folio_extensions::infrastructure::engine_registry::{
-    EngineInstallProgress, EngineRegistryPackage, EngineToolchainSource,
-    list_installed_engine_versions,
+    EngineInstallProgress, EngineRegistryPackage, EngineToolchainManifest, EngineToolchainSource,
+    ResolvedEngineToolchain, list_installed_engine_versions,
 };
 use folio_extensions::infrastructure::icon_theme_registry::{
     InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
@@ -122,6 +122,8 @@ pub struct FolioShell {
     pub(crate) lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
     pub(crate) lsp_anim_task: Option<Task<()>>,
     pub(crate) engine_catalog: Vec<EngineRegistryPackage>,
+    pub(crate) engine_resolved_cache: HashMap<String, Option<ResolvedEngineToolchain>>,
+    pub(crate) engine_installed_versions_cache: HashMap<String, Vec<EngineToolchainManifest>>,
     pub(crate) engine_filter_input: Entity<InputState>,
     pub(crate) engine_filter: String,
     pub(crate) _engine_filter_sub: Subscription,
