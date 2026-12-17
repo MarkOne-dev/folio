@@ -423,17 +423,32 @@ pub fn engine_catalog_cache_path() -> PathBuf {
         .join("engines.json")
 }
 
-/// Loads the cached engine catalog from disk, falling back to [`default_engine_packages`].
+/// Loads the cached engine catalog from disk, merging in any newly added default packages
+/// so stale caches automatically surface new engines and OS platform badges.
 #[must_use]
 pub fn load_cached_engine_catalog() -> Vec<EngineRegistryPackage> {
+    let defaults = default_engine_packages();
     let path = engine_catalog_cache_path();
     let Ok(raw) = fs::read_to_string(&path) else {
-        return default_engine_packages();
+        return defaults;
     };
-    serde_json::from_str::<Vec<EngineRegistryPackage>>(&raw)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(default_engine_packages)
+    let Ok(mut cached) = serde_json::from_str::<Vec<EngineRegistryPackage>>(&raw) else {
+        return defaults;
+    };
+    if cached.is_empty() {
+        return defaults;
+    }
+    for pkg in &mut cached {
+        if !pkg.platforms.linux && !pkg.platforms.macos && !pkg.platforms.windows {
+            pkg.platforms = DEFAULT_PLATFORMS;
+        }
+    }
+    for def in defaults {
+        if !cached.iter().any(|p| p.id == def.id) {
+            cached.push(def);
+        }
+    }
+    cached
 }
 
 /// Persists the engine catalog to `~/.folio/cache/engines.json`.
@@ -523,13 +538,13 @@ pub fn fetch_engine_catalog() -> Vec<EngineRegistryPackage> {
         })
         .collect();
 
-    let aqua_filter = client
+    let aqua_repos = client
         .as_ref()
-        .map(fetch_aqua_doc_repo_set)
+        .map(fetch_aqua_doc_repos)
         .unwrap_or_default();
 
     for aqua in AQUA_DOC_SPECS {
-        let source = if aqua_filter.is_empty() || aqua_filter.contains(aqua.repo) {
+        let source = if aqua_repos.is_empty() || aqua_repos.iter().any(|r| r == aqua.repo) {
             "aqua-registry".to_owned()
         } else {
             "github-releases".to_owned()
@@ -553,8 +568,49 @@ pub fn fetch_engine_catalog() -> Vec<EngineRegistryPackage> {
         });
     }
 
+    for repo in aqua_repos {
+        if catalog.iter().any(|p| p.repo.eq_ignore_ascii_case(&repo)) {
+            continue;
+        }
+        let Some((_, pkg_name)) = repo.split_once('/') else {
+            continue;
+        };
+        let id = pkg_name.to_ascii_lowercase();
+        if catalog.iter().any(|p| p.id == id) {
+            continue;
+        }
+        catalog.push(EngineRegistryPackage {
+            id,
+            name: pkg_name.to_owned(),
+            description: format!("Document & publishing tool from aqua-registry ({repo})"),
+            binary_name: pkg_name.to_owned(),
+            repo,
+            source: "aqua-registry".to_owned(),
+            platforms: DEFAULT_PLATFORMS,
+            extensions: Vec::new(),
+            invocation: EngineInvocationSpec::default(),
+            releases: Vec::new(),
+        });
+    }
+
     save_engine_catalog(&catalog);
     catalog
+}
+
+/// Fetches releases and OS support for a single `owner/repo` on demand.
+#[must_use]
+pub fn fetch_engine_releases_for_repo(
+    engine_id: &str,
+    repo: &str,
+) -> (Vec<EngineReleaseAsset>, EnginePlatformSupport) {
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent("Folio-IDE/1.0")
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+    else {
+        return (Vec::new(), DEFAULT_PLATFORMS);
+    };
+    fetch_repo_releases_and_platforms(&client, engine_id, repo)
 }
 
 #[derive(Debug, Deserialize)]
@@ -568,20 +624,64 @@ struct GhTreeEntry {
     path: String,
 }
 
-/// Queries `aquaproj/aqua-registry` and returns the set of `owner/repo` entries
-/// matching document, diagram, and publishing tools.
-fn fetch_aqua_doc_repo_set(client: &reqwest::blocking::Client) -> std::collections::HashSet<String> {
+const AQUA_DOC_KEYWORDS: &[&str] = &[
+    "asciidoc",
+    "bibtex",
+    "cspell",
+    "d2",
+    "doctoc",
+    "dprint",
+    "drawio",
+    "epub",
+    "excalidraw",
+    "glow",
+    "graphviz",
+    "hugo",
+    "katex",
+    "kroki",
+    "latex",
+    "ltex",
+    "lychee",
+    "markdown",
+    "marksman",
+    "marp",
+    "mdbook",
+    "mdformat",
+    "mermaid",
+    "mkdocs",
+    "pandoc",
+    "plantuml",
+    "presenterm",
+    "prose",
+    "quarto",
+    "reveal",
+    "rumdl",
+    "slides",
+    "tectonic",
+    "texlab",
+    "tinymist",
+    "typst",
+    "typstyle",
+    "vale",
+    "weasyprint",
+    "zola",
+];
+
+/// Queries `aquaproj/aqua-registry` and returns `owner/repo` entries
+/// matching document, diagram, and publishing tool keywords.
+fn fetch_aqua_doc_repos(client: &reqwest::blocking::Client) -> Vec<String> {
     let url = "https://api.github.com/repos/aquaproj/aqua-registry/git/trees/main?recursive=1";
     let Ok(resp) = client.get(url).send() else {
-        return std::collections::HashSet::new();
+        return Vec::new();
     };
     if !resp.status().is_success() {
-        return std::collections::HashSet::new();
+        return Vec::new();
     }
     let Ok(tree) = resp.json::<GhTreeResponse>() else {
-        return std::collections::HashSet::new();
+        return Vec::new();
     };
-    tree.tree
+    let mut repos: Vec<String> = tree
+        .tree
         .into_iter()
         .filter_map(|e| {
             let trimmed = e.path.strip_prefix("pkgs/")?;
@@ -589,9 +689,14 @@ fn fetch_aqua_doc_repo_set(client: &reqwest::blocking::Client) -> std::collectio
             let mut parts = pkg.split('/');
             let owner = parts.next()?;
             let repo = parts.next()?;
-            Some(format!("{owner}/{repo}"))
+            let lower = repo.to_ascii_lowercase();
+            let is_doc = AQUA_DOC_KEYWORDS.iter().any(|kw| lower.contains(kw));
+            is_doc.then(|| format!("{owner}/{repo}"))
         })
-        .collect()
+        .collect();
+    repos.sort();
+    repos.dedup();
+    repos
 }
 
 fn infer_platforms_from_assets(assets: &[GhAsset]) -> EnginePlatformSupport {
@@ -855,7 +960,7 @@ pub fn install_engine_toolchain_with_progress(
                 .find(|s| s.id == engine_id)
                 .map(|s| s.binary_name)
         })
-        .ok_or_else(|| DomainError::Infrastructure(format!("Unknown engine '{engine_id}'")))?;
+        .unwrap_or(engine_id);
 
     let clean_ver = version.trim();
     if clean_ver.is_empty() {

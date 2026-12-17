@@ -29,7 +29,10 @@ fn font_options(default_label: &str, families: &[String]) -> Vec<(SharedString, 
 
 impl FolioShell {
     #[expect(clippy::too_many_lines)]
-    pub(super) fn build_editor_and_preview_pages(&self, cx: &mut gpui_kit::Context<Self>) -> (SettingPage, SettingPage, SettingPage, SettingPage) {
+    pub(super) fn build_editor_and_preview_pages(
+        &self,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> (SettingPage, SettingPage, SettingPage, SettingPage, SettingPage) {
         let shell = cx.entity();
         let fonts = available_font_families();
         let default_font_label = self
@@ -428,25 +431,27 @@ impl FolioShell {
                         ]),
                 );
 
-        let languages_page = SettingPage::new("Engines & LSP")
+        let engines_page = SettingPage::new("Engines")
             .icon(Icon::new(SettingsCategory::Languages.icon()))
-            .groups([
-                SettingGroup::new().item(
-                    custom_item(&shell, |this, cx| {
-                        this.render_engines_settings(cx).into_any_element()
-                    })
-                    .keywords([
-                        "engine", "toolchain", "typst", "tectonic", "latex", "pandoc", "sdk",
-                    ]),
-                ),
-                SettingGroup::new().item(
-                    custom_item(&shell, |this, cx| {
-                        this.render_languages_lsp_settings(cx).into_any_element()
-                    })
-                    .keywords(["lsp", "language", "server", "tinymist", "typst", "rust"]),
-                ),
-            ]);
+            .groups([SettingGroup::new().item(
+                custom_item(&shell, |this, cx| {
+                    this.render_engines_settings(cx).into_any_element()
+                })
+                .keywords([
+                    "engine", "toolchain", "typst", "tectonic", "latex", "pandoc", "quarto",
+                    "mdbook", "zola", "hugo", "aqua", "sdk",
+                ]),
+            )]);
 
-        (editor_page, preview_page, analyzer_page, languages_page)
+        let lsp_page = SettingPage::new("Language Servers (LSP)")
+            .icon(Icon::new(SettingsCategory::Languages.icon()))
+            .groups([SettingGroup::new().item(
+                custom_item(&shell, |this, cx| {
+                    this.render_languages_lsp_settings(cx).into_any_element()
+                })
+                .keywords(["lsp", "language", "server", "tinymist", "typst", "rust"]),
+            )]);
+
+        (editor_page, preview_page, analyzer_page, engines_page, lsp_page)
     }
 }
