@@ -2,11 +2,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use folio_authoring::runtime::{EngineRegistry, spawn_runtime};
-use folio_authoring::typst::TypstEngine;
+use folio_authoring::typst::TypstCliEngine;
 use folio_authoring::workspace::TemplateRegistry;
+use folio_extensions::infrastructure::engine_registry::{
+    default_engine_packages, resolve_active_engine,
+};
 use folio_extensions::infrastructure::icon_theme_registry::{
     discover_installed_icon_theme_ids, list_installed_icon_theme_variants,
     load_cached_icon_theme_registry, load_installed_icon_theme,
@@ -345,7 +348,20 @@ impl FolioShell {
                 .unwrap_or_else(|err| panic!("failed to start tokio runtime: {err}")),
         );
 
-        let engines = EngineRegistry::new().with_engine(TypstEngine::new());
+        let typst_cfg = config.engines.get("typst");
+        let initial_typst_bin = resolve_active_engine(
+            "typst",
+            typst_cfg.and_then(|c| c.active_version.as_deref()),
+            typst_cfg.and_then(|c| c.custom_binary.as_deref()),
+        )
+        .map(|r| r.binary_path);
+        let active_typst_binary = Arc::new(RwLock::new(initial_typst_bin));
+        let active_workspace_root = Arc::new(RwLock::new(None));
+
+        let engines = EngineRegistry::new().with_engine(TypstCliEngine::from_shared(
+            Arc::clone(&active_typst_binary),
+            Arc::clone(&active_workspace_root),
+        ));
         let analyzer = Arc::new(default_analyzer());
         let (runtime_handle, mut event_rx) = {
             let _guard = tokio_runtime.enter();
@@ -429,6 +445,12 @@ impl FolioShell {
             installing_lsp_names: BTreeSet::new(),
             lsp_recent_reactions: HashMap::new(),
             lsp_anim_task: None,
+            engine_catalog: default_engine_packages(),
+            engine_refreshing: false,
+            engine_installing: BTreeSet::new(),
+            engine_status: None,
+            active_typst_binary,
+            active_workspace_root,
             icon_theme_registry,
             installed_icon_theme_ids,
             installed_icon_variants,

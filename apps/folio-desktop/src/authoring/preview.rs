@@ -29,6 +29,13 @@ pub enum PreviewContent {
     Pages(Vec<Arc<Image>>),
     /// No registered preview engine supports the active format.
     Unsupported,
+    /// Required external compiler toolchain is not installed.
+    MissingEngine {
+        /// Engine identifier (e.g. `"typst"`).
+        engine_id: String,
+        /// Human-readable engine name (e.g. `"Typst"`).
+        engine_name: String,
+    },
 }
 
 impl PreviewContent {
@@ -480,6 +487,16 @@ pub fn render_preview_pane(
             )
             .into_any_element(),
         PreviewContent::Unsupported => centered_message(unsupported_label, cx).into_any_element(),
+        PreviewContent::MissingEngine {
+            engine_id,
+            engine_name,
+        } => centered_message(
+            SharedString::from(format!(
+                "{engine_name} engine ({engine_id}) is not installed. Install it in Settings → Engines & LSP (or New Project)."
+            )),
+            cx,
+        )
+        .into_any_element(),
         PreviewContent::Markdown(segments) => {
             let mut stack = div()
                 .id("preview-markdown-scroll")

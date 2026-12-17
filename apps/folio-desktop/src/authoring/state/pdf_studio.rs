@@ -5,7 +5,7 @@ use crate::authoring::pdf_studio::{PDF_TOC_SENTINEL, PdfBundleEntry};
 use crate::shell::FolioShell;
 use folio_authoring::typst::{
     BundleInputFile, BundleItem, CalloutStyle, HeadingStyle, MarginPreset, PageOrientation,
-    PaperSize, PdfBundleConfig, StyleCapabilities, TypstEngine, compile_bundle_items,
+    PaperSize, PdfBundleConfig, StyleCapabilities, TypstCliEngine, compile_bundle_items,
     discover_entry_typ, discover_style_template, export_bundle_items_pdf, inspect_style_typ,
     parse_entry_typ, parse_style_typ, update_entry_typ, update_style_typ,
 };
@@ -488,6 +488,7 @@ impl FolioShell {
             .collect()
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn recompile_pdf_studio(&mut self, cx: &mut Context<Self>) {
         self.persist_pdf_studio();
         self.pdf_studio.generation += 1;
@@ -496,6 +497,19 @@ impl FolioShell {
         let Some(ws) = &self.workspace else {
             return;
         };
+        if self.resolved_engine("typst").is_none() {
+            self.pdf_studio.debounce_task = None;
+            self.pdf_studio.compiling = false;
+            self.pdf_studio.document = None;
+            self.pdf_studio.page_count = 0;
+            self.pdf_studio.clear_page_cache();
+            self.pdf_studio.error = Some(
+                "Typst engine is not installed. Install it in Settings → Engines & LSP."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         let items = self.collect_pdf_bundle_items();
         if items.is_empty() {
             self.pdf_studio.debounce_task = None;
@@ -682,6 +696,19 @@ impl FolioShell {
         let Some(ws) = &self.workspace else {
             return;
         };
+        if self.resolved_engine("typst").is_none() {
+            self.pdf_studio.debounce_task = None;
+            self.pdf_studio.compiling = false;
+            self.pdf_studio.document = None;
+            self.pdf_studio.page_count = 0;
+            self.pdf_studio.clear_page_cache();
+            self.pdf_studio.error = Some(
+                "Typst engine is not installed. Install it in Settings → Engines & LSP."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         let items = self.collect_pdf_bundle_items();
         if items.is_empty() {
             return;
@@ -698,6 +725,8 @@ impl FolioShell {
         );
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
+        let typst_bin = Arc::clone(&self.active_typst_binary);
+        let ws_root_shared = Arc::clone(&self.active_workspace_root);
         let receiver = cx.prompt_for_new_path(&default_dir, Some(&default_name));
 
         cx.spawn(async move |this, cx| {
@@ -710,10 +739,12 @@ impl FolioShell {
                 cx.notify();
             });
             let dest_for_msg = dest.clone();
+            let typst_bin_bg = Arc::clone(&typst_bin);
+            let ws_root_bg = Arc::clone(&ws_root_shared);
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let engine = TypstEngine::new();
+                    let engine = TypstCliEngine::from_shared(typst_bin_bg, ws_root_bg);
                     let bytes = export_bundle_items_pdf(&engine, &items, &config, &resolver)
                         .map_err(|err| err.to_string())?;
                     std::fs::write(&dest, bytes).map_err(|err| err.to_string())?;

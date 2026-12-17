@@ -9,6 +9,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
@@ -40,7 +41,7 @@ pub struct NewProjectLabels {
 }
 
 /// Event callbacks wired from `FolioShell` into the modal.
-pub struct NewProjectActions<S, B, Cr, Cl, K, G> {
+pub struct NewProjectActions<S, B, Cr, Cl, K, G, Ie> {
     /// Invoked when the user picks a template card by ID.
     pub select_template: S,
     /// Invoked when the user clicks Browse to pick a destination folder.
@@ -53,6 +54,8 @@ pub struct NewProjectActions<S, B, Cr, Cl, K, G> {
     pub on_key_down: K,
     /// Invoked when toggling the `git init` switch.
     pub toggle_git: G,
+    /// Invoked when clicking "Install <Engine>" inside the modal.
+    pub install_engine: Ie,
 }
 
 /// Snapshot of modal state needed for rendering.
@@ -69,6 +72,12 @@ pub struct NewProjectViewState<'a> {
     pub init_git: bool,
     /// Optional validation/creation error shown inline.
     pub error: Option<&'a str>,
+    /// Engine ID required by the selected template (e.g. `"typst"`), if any.
+    pub required_engine_id: Option<&'a str>,
+    /// Installed version of the required engine, or `None` if missing.
+    pub engine_version: Option<&'a str>,
+    /// Whether the required engine is currently installing.
+    pub engine_installing: bool,
 }
 
 #[derive(Default)]
@@ -171,11 +180,11 @@ fn render_template_tree(files: &[TemplateFile], cx: &App) -> impl IntoElement {
 /// Renders the New Project dialog overlay with a `2x2` template grid and live tree preview.
 // Declarative layout for modal header, inputs, 2x2 template grid, preview tree, and actions.
 #[expect(clippy::too_many_lines)]
-pub fn render_new_project_modal<S, B, Cr, Cl, K, G>(
+pub fn render_new_project_modal<S, B, Cr, Cl, K, G, Ie>(
     registry: &TemplateRegistry,
     state: &NewProjectViewState<'_>,
     labels: &NewProjectLabels,
-    actions: NewProjectActions<S, B, Cr, Cl, K, G>,
+    actions: NewProjectActions<S, B, Cr, Cl, K, G, Ie>,
     cx: &App,
 ) -> impl IntoElement
 where
@@ -185,6 +194,7 @@ where
     Cl: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     K: Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
     G: Fn(&bool, &mut Window, &mut App) + 'static,
+    Ie: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let on_select = Rc::new(actions.select_template);
     let on_close_bg = Rc::new(actions.close);
@@ -397,6 +407,62 @@ where
                         )
                         .child(render_template_tree(&selected_files, cx)),
                 )
+                .children(state.required_engine_id.map(|engine_id| {
+                    let is_ready = state.engine_version.is_some();
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(if is_ready {
+                            cx.theme().border
+                        } else {
+                            cx.theme().warning
+                        })
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(if is_ready {
+                                    cx.theme().success
+                                } else {
+                                    cx.theme().warning
+                                })
+                                .child(if let Some(ver) = state.engine_version {
+                                    format!("● Engine ready: {engine_id} ({ver})")
+                                } else {
+                                    format!("○ {engine_id} engine is not installed")
+                                }),
+                        )
+                        .children((!is_ready).then(|| {
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .children(state.engine_installing.then(|| {
+                                    Spinner::new().xsmall().color(cx.theme().primary)
+                                }))
+                                .child(
+                                    Button::new("new-project-install-engine")
+                                        .primary()
+                                        .xsmall()
+                                        .label(if state.engine_installing {
+                                            "Installing…".to_owned()
+                                        } else {
+                                            format!("Install {engine_id}")
+                                        })
+                                        .on_click(actions.install_engine),
+                                )
+                        }))
+                }))
                 .child(
                     div()
                         .w_full()
