@@ -11,7 +11,8 @@ use folio_authoring::typst::{
     toggle_design_library_in_style, update_entry_typ, update_style_typ,
 };
 use folio_extensions::infrastructure::design_registry::{
-    design_preview_cache_path, extract_typst_example_from_readme, fetch_design_catalog,
+    build_engine_category_sample, design_preview_cache_path, extract_typst_example_from_readme,
+    fetch_design_catalog,
 };
 use folio_authoring::workspace::Workspace;
 use folio_kernel::{
@@ -895,72 +896,7 @@ impl FolioShell {
         cx.spawn(async move |this, cx| {
             let bytes_opt = cx
                 .background_executor()
-                .spawn(async move {
-                    let cache_path =
-                        design_preview_cache_path(&pkg.engine_id, &pkg.id, &pkg.version);
-                    if let Ok(existing) = std::fs::read(&cache_path)
-                        && !existing.is_empty()
-                    {
-                        return Some(existing);
-                    }
-                    if let Some(parent) = cache_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-
-                    // 1. Live in-memory micro-render of curated snippet when typst binary is available.
-                    let bin_opt = typst_bin.read().ok().and_then(|g| g.clone());
-                    if let Some(snippet) = pkg.example_snippet.as_deref()
-                        && let Some(bin) = bin_opt.as_deref()
-                        && let Some(rendered) = render_typst_snippet_to_png(bin, snippet)
-                    {
-                        let _ = std::fs::write(&cache_path, &rendered);
-                        return Some(rendered);
-                    }
-
-                    let client = reqwest::blocking::Client::builder()
-                        .user_agent("Folio-IDE/1.0")
-                        .timeout(std::time::Duration::from_secs(6))
-                        .build()
-                        .ok();
-
-                    // 2. Fallback to remote thumbnail.png from Typst Universe.
-                    if let Some(url) = pkg.preview_url.as_deref()
-                        && let Some(c) = client.as_ref()
-                        && let Ok(resp) = c.get(url).send()
-                        && resp.status().is_success()
-                        && let Ok(bytes) = resp.bytes()
-                        && !bytes.is_empty()
-                    {
-                        let vec = bytes.to_vec();
-                        let _ = std::fs::write(&cache_path, &vec);
-                        return Some(vec);
-                    }
-
-                    // 3. Extract first ```typ/```typst block from README.md and render in memory.
-                    if let Some(bin) = bin_opt.as_deref()
-                        && let Some(c) = client.as_ref()
-                    {
-                        let readme_url = format!(
-                            "https://raw.githubusercontent.com/typst/packages/main/packages/preview/{}/{}/README.md",
-                            pkg.id, pkg.version
-                        );
-                        if let Ok(resp) = c.get(&readme_url).send()
-                            && resp.status().is_success()
-                            && let Ok(readme) = resp.text()
-                            && let Some(snippet) = extract_typst_example_from_readme(
-                                &readme,
-                                &pkg.id,
-                                &pkg.version,
-                            )
-                            && let Some(rendered) = render_typst_snippet_to_png(bin, &snippet)
-                        {
-                            let _ = std::fs::write(&cache_path, &rendered);
-                            return Some(rendered);
-                        }
-                    }
-
-                    None
-                })
+                .spawn(async move { load_or_render_design_preview(&pkg, &typst_bin) })
                 .await;
 
             let _ = this.update(cx, |shell, cx| {
@@ -981,6 +917,76 @@ impl FolioShell {
         })
         .detach();
     }
+}
+
+fn load_or_render_design_preview(
+    pkg: &folio_extensions::infrastructure::design_registry::DesignLibraryPackage,
+    typst_bin: &std::sync::Arc<std::sync::RwLock<Option<PathBuf>>>,
+) -> Option<Vec<u8>> {
+    let cache_path = design_preview_cache_path(&pkg.engine_id, &pkg.id, &pkg.version);
+    if let Ok(existing) = std::fs::read(&cache_path)
+        && !existing.is_empty()
+    {
+        return Some(existing);
+    }
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let bin_opt = typst_bin.read().ok().and_then(|g| g.clone());
+    if let Some(snippet) = pkg.example_snippet.as_deref()
+        && let Some(bin) = bin_opt.as_deref()
+        && let Some(rendered) = render_typst_snippet_to_png(bin, snippet)
+    {
+        let _ = std::fs::write(&cache_path, &rendered);
+        return Some(rendered);
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("Folio-IDE/1.0")
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .ok();
+
+    if let Some(url) = pkg.preview_url.as_deref()
+        && let Some(c) = client.as_ref()
+        && let Ok(resp) = c.get(url).send()
+        && resp.status().is_success()
+        && let Ok(bytes) = resp.bytes()
+        && !bytes.is_empty()
+    {
+        let vec = bytes.to_vec();
+        let _ = std::fs::write(&cache_path, &vec);
+        return Some(vec);
+    }
+
+    if let Some(bin) = bin_opt.as_deref() {
+        if let Some(c) = client.as_ref() {
+            let readme_url = format!(
+                "https://raw.githubusercontent.com/typst/packages/main/packages/preview/{}/{}/README.md",
+                pkg.id, pkg.version
+            );
+            if let Ok(resp) = c.get(&readme_url).send()
+                && resp.status().is_success()
+                && let Ok(readme) = resp.text()
+                && let Some(snippet) =
+                    extract_typst_example_from_readme(&readme, &pkg.id, &pkg.version)
+                && let Some(rendered) = render_typst_snippet_to_png(bin, &snippet)
+            {
+                let _ = std::fs::write(&cache_path, &rendered);
+                return Some(rendered);
+            }
+        }
+
+        if let Some(sample) = build_engine_category_sample(&pkg.engine_id, pkg.category, pkg)
+            && let Some(rendered) = render_typst_snippet_to_png(bin, &sample)
+        {
+            let _ = std::fs::write(&cache_path, &rendered);
+            return Some(rendered);
+        }
+    }
+
+    None
 }
 
 fn render_typst_snippet_to_png(typst_bin: &Path, snippet: &str) -> Option<Vec<u8>> {
