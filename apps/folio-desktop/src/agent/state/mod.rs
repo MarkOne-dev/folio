@@ -1,0 +1,16 @@
+//! Presentation/application state for the Agent bounded context.
+
+mod acp;
+mod callbacks;
+mod runtime;
+mod voice_mentions;
+
+pub(crate) use voice_mentions::{extract_at_mention_query, extract_slash_query};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentSettingsTab {
+    General,
+    Providers,
+    AcpRegistry,
+}
+
