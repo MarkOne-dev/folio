@@ -1,4 +1,6 @@
-//! Application layer: Diagnostic unification & deduplication use cases.
+//! Application layer: Diagnostic unification, deduplication & analyzer pipeline.
+
+pub mod analyzer;
 
 use std::collections::HashSet;
 

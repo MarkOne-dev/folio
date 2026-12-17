@@ -10,3 +10,5 @@ pub mod application;
 pub mod domain;
 pub mod infrastructure;
 pub mod presentation;
+
+pub use application::analyzer::{self, DiagnosticStore, FolioAnalyzer, default_analyzer};
