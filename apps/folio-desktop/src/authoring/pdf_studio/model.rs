@@ -137,6 +137,8 @@ pub struct PdfStudioState {
     pub error: Option<String>,
     /// Confirmation message after exporting a PDF.
     pub status_note: Option<String>,
+    /// Recent compilation durations in milliseconds (capped at 12 samples).
+    pub compile_history_ms: Vec<u64>,
 }
 
 impl PdfStudioState {

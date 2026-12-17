@@ -9,6 +9,7 @@ use folio_authoring::typst::{
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -582,6 +583,57 @@ pub fn render_pdf_studio<V: 'static>(
                 .p_3()
                 .border_t_1()
                 .border_color(cx.theme().border)
+                .children((state.compile_history_ms.len() >= 2).then(|| {
+                    #[derive(Clone)]
+                    struct CompileSample {
+                        idx: SharedString,
+                        ms: f64,
+                    }
+                    #[expect(clippy::cast_precision_loss)]
+                    let samples: Vec<CompileSample> = state
+                        .compile_history_ms
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &ms)| CompileSample {
+                            idx: format!("#{}", i + 1).into(),
+                            ms: ms as f64,
+                        })
+                        .collect();
+                    let last_ms = state.compile_history_ms.last().copied().unwrap_or(0);
+                    div()
+                        .w_full()
+                        .v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .child(
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(10.0))
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Compile Latency")
+                                .child(format!("{last_ms} ms")),
+                        )
+                        .child(
+                            div().w_full().h(px(56.0)).child(
+                                AreaChart::new(samples)
+                                    .id("pdf-compile-latency-chart")
+                                    .x(|s| s.idx.clone())
+                                    .y(|s| s.ms)
+                                    .stroke(cx.theme().primary)
+                                    .fill(cx.theme().primary.opacity(0.20))
+                                    .x_axis(false)
+                                    .grid(false)
+                                    .appear(false),
+                            ),
+                        )
+                }))
                 .children(state.status_note.as_ref().map(|note| {
                     let exported_path = state.last_exported_path.clone();
                     div()

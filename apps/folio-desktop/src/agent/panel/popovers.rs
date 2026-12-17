@@ -11,6 +11,7 @@ use folio_extensions::infrastructure::acp_registry::AcpSlashCommand;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -441,6 +442,51 @@ pub(super) fn render_slash_popover<V: 'static>(
     box_el
 }
 
+#[derive(Clone)]
+struct TokenBucket {
+    label: &'static str,
+    count: f64,
+}
+
+fn render_token_usage_chart(
+    input_tokens: u64,
+    output_tokens: u64,
+    free_tokens: u64,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    #[expect(clippy::cast_precision_loss)]
+    let chart_data = vec![
+        TokenBucket {
+            label: "Input",
+            count: input_tokens as f64,
+        },
+        TokenBucket {
+            label: "Output",
+            count: output_tokens as f64,
+        },
+        TokenBucket {
+            label: "Free",
+            count: free_tokens as f64,
+        },
+    ];
+    let primary_color = cx.theme().primary;
+    let info_color = cx.theme().info;
+    let muted_color = cx.theme().muted_foreground.opacity(0.35);
+    div().w(px(200.0)).h(px(86.0)).child(
+        BarChart::new(chart_data)
+            .id("agent-context-token-chart")
+            .band(|b| b.label)
+            .value(|b| b.count)
+            .appear(false)
+            .grid(false)
+            .fill(move |b, _, _, _| match b.label {
+                "Input" => primary_color,
+                "Output" => info_color,
+                _ => muted_color,
+            }),
+    )
+}
+
 pub(super) fn render_context_meter<V: 'static>(
     thread: &AgentThread,
     provider: AgentProviderKind,
@@ -486,10 +532,11 @@ pub(super) fn render_context_meter<V: 'static>(
         .close_delay(Duration::from_millis(150))
         .trigger(meter_trigger)
         .content(move |_, _, cx| {
+            let free_tokens = limit.saturating_sub(total);
             div()
                 .v_flex()
-                .gap_1()
-                .min_w(px(190.0))
+                .gap_1p5()
+                .min_w(px(210.0))
                 .child(
                     div()
                         .text_xs()
@@ -509,6 +556,12 @@ pub(super) fn render_context_meter<V: 'static>(
                         .text_color(cx.theme().muted_foreground)
                         .child(format!("Total: {total} / {limit} tokens ({pct:.1}%)")),
                 )
+                .child(render_token_usage_chart(
+                    input_tokens,
+                    output_tokens,
+                    free_tokens,
+                    cx,
+                ))
         });
 
     div()
