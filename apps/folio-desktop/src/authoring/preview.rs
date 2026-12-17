@@ -492,7 +492,7 @@ pub fn render_preview_pane(
             engine_name,
         } => centered_message(
             SharedString::from(format!(
-                "{engine_name} engine ({engine_id}) is not installed. Install it in Settings → Engines & LSP (or New Project)."
+                "{engine_name} engine ({engine_id}) is not installed. Install it in Settings → Engines (or New Project)."
             )),
             cx,
         )

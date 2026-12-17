@@ -8,8 +8,9 @@ use crate::icons::FolioIcon;
 use crate::shell::FolioShell;
 use folio_extensions::infrastructure::engine_registry::{
     EngineInstallProgress, EngineInstallStage, EngineRegistryPackage, EngineToolchainSource,
-    ResolvedEngineToolchain, fetch_engine_catalog, install_engine_toolchain_with_progress,
-    list_installed_engine_versions, resolve_active_engine, uninstall_engine_toolchain,
+    ResolvedEngineToolchain, fetch_engine_catalog, fetch_engine_releases_for_repo,
+    install_engine_toolchain_with_progress, list_installed_engine_versions, resolve_active_engine,
+    uninstall_engine_toolchain,
 };
 use folio_settings::config::EngineToolchainConfig;
 use gpui_kit::assets::IconName as LucideIcon;
@@ -101,17 +102,15 @@ impl FolioShell {
         self.engine_status = Some(format!("Installing {engine_id} toolchain…"));
         cx.notify();
 
-        let cached_release = self
-            .engine_catalog
-            .iter()
-            .find(|p| p.id == engine_id)
-            .and_then(|p| {
-                if let Some(ver) = preferred_version.as_deref() {
-                    p.releases.iter().find(|r| r.version == ver).cloned()
-                } else {
-                    p.releases.first().cloned()
-                }
-            });
+        let cached_pkg = self.engine_catalog.iter().find(|p| p.id == engine_id);
+        let cached_repo = cached_pkg.map(|p| p.repo.clone());
+        let cached_release = cached_pkg.and_then(|p| {
+            if let Some(ver) = preferred_version.as_deref() {
+                p.releases.iter().find(|r| r.version == ver).cloned()
+            } else {
+                p.releases.first().cloned()
+            }
+        });
 
         let id_bg = engine_id.clone();
         let pref_bg = preferred_version;
@@ -124,18 +123,22 @@ impl FolioShell {
             let release = if let Some(r) = cached_release {
                 r
             } else {
-                let fresh = fetch_engine_catalog();
-                let pkg = fresh
-                    .into_iter()
-                    .find(|p| p.id == id_bg)
-                    .ok_or_else(|| format!("Unknown engine '{id_bg}'"))?;
+                let releases = if let Some(repo) = cached_repo.as_deref() {
+                    fetch_engine_releases_for_repo(&id_bg, repo).0
+                } else {
+                    fetch_engine_catalog()
+                        .into_iter()
+                        .find(|p| p.id == id_bg)
+                        .map(|p| p.releases)
+                        .unwrap_or_default()
+                };
                 if let Some(ver) = pref_bg.as_deref() {
-                    pkg.releases
+                    releases
                         .into_iter()
                         .find(|r| r.version == ver)
                         .ok_or_else(|| format!("Release '{ver}' not found for '{id_bg}'"))?
                 } else {
-                    pkg.releases.into_iter().next().ok_or_else(|| {
+                    releases.into_iter().next().ok_or_else(|| {
                         format!("No compatible release found for '{id_bg}' on this OS/arch")
                     })?
                 }

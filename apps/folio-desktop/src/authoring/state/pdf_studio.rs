@@ -504,7 +504,7 @@ impl FolioShell {
             self.pdf_studio.page_count = 0;
             self.pdf_studio.clear_page_cache();
             self.pdf_studio.error = Some(
-                "Typst engine is not installed. Install it in Settings → Engines & LSP."
+                "Typst engine is not installed. Install it in Settings → Engines."
                     .to_owned(),
             );
             cx.notify();
@@ -717,7 +717,7 @@ impl FolioShell {
             self.pdf_studio.page_count = 0;
             self.pdf_studio.clear_page_cache();
             self.pdf_studio.error = Some(
-                "Typst engine is not installed. Install it in Settings → Engines & LSP."
+                "Typst engine is not installed. Install it in Settings → Engines."
                     .to_owned(),
             );
             cx.notify();

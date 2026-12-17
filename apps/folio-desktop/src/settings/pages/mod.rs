@@ -26,17 +26,18 @@ impl FolioShell {
             SettingsCategory::Editor => 2,
             SettingsCategory::Preview => 3,
             SettingsCategory::Analyzer => 4,
-            SettingsCategory::Languages => 5,
-            SettingsCategory::Git => 6,
-            SettingsCategory::Terminal => 7,
-            SettingsCategory::Agent => 8,
-            SettingsCategory::Keybindings => 9,
+            SettingsCategory::Languages => 6,
+            SettingsCategory::Git => 7,
+            SettingsCategory::Terminal => 8,
+            SettingsCategory::Agent => 9,
+            SettingsCategory::Keybindings => 10,
         }
     }
 
     fn build_settings_pages(&self, cx: &mut gpui_kit::Context<Self>) -> Vec<SettingPage> {
         let (general_page, appearance_page) = self.build_general_and_appearance_pages(cx);
-        let (editor_page, preview_page, analyzer_page, languages_page) = self.build_editor_and_preview_pages(cx);
+        let (editor_page, preview_page, analyzer_page, engines_page, lsp_page) =
+            self.build_editor_and_preview_pages(cx);
         let (git_page, terminal_page, agent_page, keybindings_page) = self.build_tools_and_agent_pages(cx);
 
         vec![
@@ -45,7 +46,8 @@ impl FolioShell {
             editor_page,
             preview_page,
             analyzer_page,
-            languages_page,
+            engines_page,
+            lsp_page,
             git_page,
             terminal_page,
             agent_page,
