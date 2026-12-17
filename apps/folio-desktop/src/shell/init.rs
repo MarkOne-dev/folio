@@ -309,6 +309,8 @@ impl FolioShell {
         );
         let theme_registry =
             folio_extensions::infrastructure::theme_registry::load_cached_theme_registry();
+        let design_catalog =
+            folio_extensions::infrastructure::design_registry::load_cached_design_catalog();
         let installed_theme_ids =
             folio_extensions::infrastructure::theme_registry::discover_installed_theme_ids(
                 &crate::extensions::themes::user_themes_dir(),
@@ -483,7 +485,11 @@ impl FolioShell {
             bottom_terminals: Vec::new(),
             active_bottom_terminal: 0,
             next_terminal_seq: 0,
-            pdf_studio: PdfStudioState::new(),
+            pdf_studio: {
+                let mut st = PdfStudioState::new();
+                st.design_catalog.clone_from(&design_catalog);
+                st
+            },
             agent_panel: AgentPanelState::default(),
             agent_scroller: cx.new(|cx| {
                 gpui_kit::component::message_scroller::MessageScrollerState::new(0, cx)
@@ -552,6 +558,8 @@ impl FolioShell {
             theme_refreshing: false,
             installing_theme_ids: BTreeSet::new(),
             theme_registry_status: None,
+            design_catalog,
+            design_refreshing: false,
             lsp_clients: HashMap::new(),
             lsp_event_tx,
             lsp_event_rx,

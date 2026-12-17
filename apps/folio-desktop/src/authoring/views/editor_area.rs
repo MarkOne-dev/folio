@@ -200,6 +200,22 @@ impl FolioShell {
                         });
                     }
                 }),
+                toggle_design_lib: Box::new({
+                    let ent_design = cx.entity();
+                    move |pkg_id: String, _, app| {
+                        ent_design.update(app, |this, cx| {
+                            this.toggle_design_library(&pkg_id, cx);
+                        });
+                    }
+                }),
+                refresh_design_catalog: Box::new({
+                    let ent_refresh = cx.entity();
+                    move |_, _, app| {
+                        ent_refresh.update(app, |this, cx| {
+                            this.refresh_design_catalog(cx);
+                        });
+                    }
+                }),
             };
             return render_pdf_studio(
                 &self.pdf_studio,

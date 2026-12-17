@@ -7,8 +7,10 @@ use folio_authoring::typst::{
     BundleInputFile, BundleItem, CalloutStyle, HeadingStyle, MarginPreset, PageOrientation,
     PaperSize, PdfBundleConfig, StyleCapabilities, TypstCliEngine, compile_bundle_items,
     discover_entry_typ, discover_style_template, export_bundle_items_pdf, inspect_style_typ,
-    parse_entry_typ, parse_style_typ, update_entry_typ, update_style_typ,
+    parse_active_design_libraries, parse_entry_typ, parse_style_typ,
+    toggle_design_library_in_style, update_entry_typ, update_style_typ,
 };
+use folio_extensions::infrastructure::design_registry::fetch_design_catalog;
 use folio_authoring::workspace::Workspace;
 use folio_kernel::{
     DocumentFormat, DocumentId, Severity,
@@ -47,6 +49,19 @@ impl FolioShell {
                     .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok())
             })
             .map_or_else(StyleCapabilities::all, |src| inspect_style_typ(&src));
+        self.pdf_studio.active_design_libs = style_template
+            .as_deref()
+            .and_then(|rel| {
+                let id = DocumentId::from_path(rel);
+                ws.buffer(&id)
+                    .map(folio_authoring::workspace::DocumentBuffer::text)
+                    .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok())
+            })
+            .map_or_else(std::collections::BTreeSet::new, |src| {
+                parse_active_design_libraries(&src)
+            });
+        self.pdf_studio.design_catalog = self.design_catalog.clone();
+        self.pdf_studio.design_refreshing = self.design_refreshing;
         self.pdf_studio.entry_typ = entry_typ;
         let mut config =
             Self::bundle_config_from_manifest(ws, &manifest, style_template.as_deref());
@@ -794,4 +809,65 @@ impl FolioShell {
         .detach();
     }
 
+    pub(crate) fn refresh_design_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.design_refreshing {
+            return;
+        }
+        self.design_refreshing = true;
+        self.pdf_studio.design_refreshing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let pkgs = cx
+                .background_executor()
+                .spawn(async move { fetch_design_catalog() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.design_refreshing = false;
+                shell.pdf_studio.design_refreshing = false;
+                shell.design_catalog.clone_from(&pkgs);
+                shell.pdf_studio.design_catalog = pkgs;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle_design_library(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
+        let Some(pkg) = self
+            .design_catalog
+            .iter()
+            .find(|p| p.id == pkg_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let style_rel = self
+            .pdf_studio
+            .style_template
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("templates/style.typ"));
+        let disk_path = ws.root().join(&style_rel);
+        let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
+        let enable = !self.pdf_studio.active_design_libs.contains(&pkg.id);
+        let updated =
+            toggle_design_library_in_style(&current, &pkg.id, &pkg.style_snippet, enable);
+        if let Some(parent) = disk_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(err) = std::fs::write(&disk_path, &updated) {
+            self.pdf_studio.error = Some(format!("Failed updating {}: {err}", style_rel.display()));
+            cx.notify();
+            return;
+        }
+        let _ = ws.open_document(&style_rel);
+        self.pdf_studio.active_design_libs = parse_active_design_libraries(&updated);
+        if self.pdf_studio.style_template.is_none() {
+            self.pdf_studio.style_template = Some(style_rel);
+        }
+        self.recompile_pdf_studio(cx);
+        cx.notify();
+    }
 }
