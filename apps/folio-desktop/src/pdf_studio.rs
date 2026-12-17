@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use folio_engine_typst::{
+use folio_authoring::typst::{
     CalloutStyle, CompiledPdfDocument, HeadingStyle, MarginPreset, PageOrientation, PaperSize,
     PdfBundleConfig, StyleCapabilities,
 };

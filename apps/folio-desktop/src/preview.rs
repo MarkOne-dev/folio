@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use folio_core::{PreviewPage, RenderedContent};
+use folio_kernel::{PreviewPage, RenderedContent};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;

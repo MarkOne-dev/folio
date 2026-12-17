@@ -2295,12 +2295,10 @@ name = "folio-agent"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
- "folio-core",
- "folio-engine-typst",
+ "folio-authoring",
  "folio-extensions",
  "folio-kernel",
  "folio-settings",
- "folio-workspace",
  "reqwest",
  "serde",
  "serde_json",
@@ -2311,20 +2309,22 @@ dependencies = [
 name = "folio-authoring"
 version = "0.1.0"
 dependencies = [
- "folio-core",
- "folio-engine-typst",
+ "folio-intelligence",
  "folio-kernel",
- "folio-runtime",
- "folio-workspace",
- "serde",
-]
-
-[[package]]
-name = "folio-core"
-version = "0.1.0"
-dependencies = [
  "folio-settings",
+ "fontdb 0.23.0",
+ "notify 8.2.1",
+ "ropey 1.6.1",
+ "serde",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "typst",
+ "typst-assets",
+ "typst-layout",
+ "typst-pdf",
+ "typst-render",
+ "typst-svg",
 ]
 
 [[package]]
@@ -2337,16 +2337,12 @@ dependencies = [
  "dirs 7.0.0",
  "folio-agent",
  "folio-authoring",
- "folio-core",
- "folio-engine-typst",
  "folio-extensions",
  "folio-intelligence",
  "folio-kernel",
- "folio-runtime",
  "folio-settings",
  "folio-terminal",
  "folio-vcs",
- "folio-workspace",
  "gpui-kit",
  "hound",
  "lsp-types",
@@ -2356,21 +2352,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
-]
-
-[[package]]
-name = "folio-engine-typst"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "folio-settings",
- "fontdb 0.23.0",
- "typst",
- "typst-assets",
- "typst-layout",
- "typst-pdf",
- "typst-render",
- "typst-svg",
 ]
 
 [[package]]
@@ -2388,7 +2369,6 @@ dependencies = [
 name = "folio-intelligence"
 version = "0.1.0"
 dependencies = [
- "folio-core",
  "folio-extensions",
  "folio-kernel",
  "folio-settings",
@@ -2402,19 +2382,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "folio-runtime"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "folio-engine-typst",
- "folio-intelligence",
- "folio-workspace",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -2440,16 +2407,6 @@ dependencies = [
 name = "folio-vcs"
 version = "0.1.0"
 dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "folio-workspace"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "notify 8.2.1",
- "ropey 1.6.1",
  "thiserror 2.0.21",
 ]
 

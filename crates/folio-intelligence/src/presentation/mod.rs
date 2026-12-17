@@ -1,6 +1,6 @@
 //! Presentation layer for `folio-intelligence`: DTOs & `DiagnosticsController`.
 
-use folio_core::Severity;
+use folio_kernel::Severity;
 use serde::Serialize;
 
 use crate::application::unify_diagnostics;

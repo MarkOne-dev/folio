@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use folio_core::{CoreError, DocumentFormat, DocumentId, DocumentSnapshot, WorkspaceFileResolver};
+use folio_kernel::{
+    CoreError, DocumentFormat, DocumentId, DocumentSnapshot, WorkspaceFileResolver,
+};
 
-use crate::{DocumentBuffer, WorkspaceError};
+use super::{DocumentBuffer, WorkspaceError};
 
 /// Directories skipped during recursive workspace discovery.
 const IGNORED_DIRS: &[&str] = &[".git", "target", "node_modules"];

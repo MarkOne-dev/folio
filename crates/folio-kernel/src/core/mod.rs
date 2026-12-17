@@ -10,6 +10,7 @@ mod document;
 mod engine;
 mod error;
 
+pub use crate::i18n as folio_i18n;
 pub use analyzer::{Analyzer, DiagnosticRule};
 pub use diagnostic::{Diagnostic, DiagnosticCode, DiagnosticSource, Severity};
 pub use document::{
@@ -20,4 +21,3 @@ pub use engine::{
     RenderedContent, WorkspaceFileResolver,
 };
 pub use error::CoreError;
-pub use folio_settings::i18n;

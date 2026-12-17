@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use folio_core::{DocumentFormat, DocumentId, DocumentSnapshot, RenderedContent, Severity};
-use folio_engine_typst::TypstEngine;
-use folio_intelligence::analyzer::default_analyzer;
-use folio_runtime::{
+use folio_authoring::runtime::{
     EngineRegistry, RuntimeCommand, RuntimeEvent, SnapshotResolver, spawn_runtime,
 };
+use folio_authoring::typst::TypstEngine;
+use folio_intelligence::analyzer::default_analyzer;
+use folio_kernel::{DocumentFormat, DocumentId, DocumentSnapshot, RenderedContent, Severity};
 
 #[tokio::test]
 async fn runtime_should_compile_typst_and_merge_analyzer_diagnostics() {
@@ -49,7 +49,7 @@ async fn runtime_should_compile_typst_and_merge_analyzer_diagnostics() {
             ..
         }) if diagnostics.iter().any(|d| d.severity() == Severity::Warning)
             && matches!(
-                compiled.pages().first().map(folio_core::PreviewPage::content),
+                compiled.pages().first().map(folio_kernel::PreviewPage::content),
                 Some(RenderedContent::Svg(_)) | None
             )
     ));

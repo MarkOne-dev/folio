@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use folio_core::DocumentFormat;
+use folio_kernel::DocumentFormat;
 use folio_kernel::DomainResult;
 
 /// Domain port for scaffolding new Folio projects.

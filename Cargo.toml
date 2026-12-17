@@ -16,10 +16,6 @@ folio-terminal = { path = "crates/folio-terminal" }
 folio-extensions = { path = "crates/folio-extensions" }
 folio-intelligence = { path = "crates/folio-intelligence" }
 folio-agent = { path = "crates/folio-agent" }
-folio-core = { path = "crates/folio-core" }
-folio-workspace = { path = "crates/folio-workspace" }
-folio-engine-typst = { path = "crates/folio-engine-typst" }
-folio-runtime = { path = "crates/folio-runtime" }
 folio-settings = { path = "crates/folio-settings" }
 folio-vcs = { path = "crates/folio-vcs" }
 alacritty_terminal = "0.26"

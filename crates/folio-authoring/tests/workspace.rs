@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use folio_core::{DocumentFormat, DocumentId, WorkspaceFileResolver};
-use folio_workspace::{
+use folio_authoring::workspace::{
     DocumentBuffer, Workspace, WorkspaceError, WorkspaceEvent, WorkspaceWatcher,
 };
+use folio_kernel::{DocumentFormat, DocumentId, WorkspaceFileResolver};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -184,14 +184,14 @@ fn workspace_should_reload_clean_buffer_but_preserve_dirty_buffer() {
     assert_eq!(
         workspace
             .buffer(&id)
-            .map(folio_workspace::DocumentBuffer::text)
+            .map(folio_authoring::workspace::DocumentBuffer::text)
             .as_deref(),
         Some("# External Edit")
     );
     assert!(
         !workspace
             .buffer(&id)
-            .is_some_and(folio_workspace::DocumentBuffer::is_dirty)
+            .is_some_and(folio_authoring::workspace::DocumentBuffer::is_dirty)
     );
 
     if let Some(buffer) = workspace.buffer_mut(&id) {
@@ -202,7 +202,7 @@ fn workspace_should_reload_clean_buffer_but_preserve_dirty_buffer() {
     assert_eq!(
         workspace
             .buffer(&id)
-            .map(folio_workspace::DocumentBuffer::text)
+            .map(folio_authoring::workspace::DocumentBuffer::text)
             .as_deref(),
         Some("# Unsaved Local")
     );

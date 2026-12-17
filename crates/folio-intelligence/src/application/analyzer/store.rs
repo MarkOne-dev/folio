@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use folio_core::{Diagnostic, DocumentId, Severity};
+use folio_kernel::{Diagnostic, DocumentId, Severity};
 
 #[derive(Debug, Clone)]
 struct CachedDiagnostics {

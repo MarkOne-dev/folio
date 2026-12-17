@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use folio_core::{Analyzer, Diagnostic, DiagnosticRule, DocumentSnapshot, WorkspaceFileResolver};
+use folio_kernel::{Analyzer, Diagnostic, DiagnosticRule, DocumentSnapshot, WorkspaceFileResolver};
 
 /// Combines engine diagnostics with registered cross-document [`DiagnosticRule`]s.
 pub struct FolioAnalyzer {

@@ -6,9 +6,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use folio_core::{DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot, Severity};
-use folio_engine_typst::TypstEngine;
-use folio_workspace::Workspace;
+use folio_authoring::typst::TypstEngine;
+use folio_authoring::workspace::Workspace;
+use folio_kernel::{DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot, Severity};
 use serde_json::{Value, json};
 
 use crate::AgentError;

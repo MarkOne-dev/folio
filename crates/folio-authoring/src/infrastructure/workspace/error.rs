@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use folio_core::DocumentId;
+use folio_kernel::DocumentId;
 use thiserror::Error;
 
 /// Errors produced by workspace discovery, buffer edits, and file watching.

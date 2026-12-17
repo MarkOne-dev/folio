@@ -54,7 +54,7 @@ pub fn unify_diagnostics(
 mod tests {
     use std::path::PathBuf;
 
-    use folio_core::Severity;
+    use folio_kernel::Severity;
 
     use super::*;
 

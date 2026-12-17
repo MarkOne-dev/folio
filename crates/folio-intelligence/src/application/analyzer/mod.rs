@@ -4,7 +4,7 @@ mod pipeline;
 pub mod rules;
 mod store;
 
-pub use folio_core;
+pub use folio_kernel;
 pub use pipeline::FolioAnalyzer;
 pub use rules::{
     BrokenLinkRule, CODE_BROKEN_LINK, CODE_FORMAT_MISMATCH, CODE_MISSING_ASSET,

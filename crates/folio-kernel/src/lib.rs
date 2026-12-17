@@ -6,6 +6,17 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod core;
+/// Pure internationalization message value objects (`LocaleId`, `MessageKey`, `LocalizedMessage`).
+pub mod i18n;
+
+pub use core::{
+    Analyzer, CompiledDocument, CoreError, Diagnostic, DiagnosticCode, DiagnosticRule,
+    DiagnosticSource, DocumentEngine, DocumentFormat, DocumentId, DocumentSnapshot,
+    EngineCapabilities, EngineId, ExportFormat, OutlineItem, PreviewPage, RenderedContent,
+    Severity, SourcePosition, SourceSpan, WorkspaceFileResolver,
+};
+
 /// Canonical result alias used across Folio's domain and application layers.
 pub type DomainResult<T> = Result<T, DomainError>;
 

@@ -2,13 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use folio_core::{
+use folio_kernel::i18n::{LocalizedMessage, MessageKey};
+use folio_kernel::{
     CompiledDocument, CoreError, Diagnostic, DiagnosticCode, DiagnosticSource, DocumentEngine,
     DocumentFormat, DocumentId, DocumentSnapshot, EngineCapabilities, EngineId, ExportFormat,
     PreviewPage, RenderedContent, Severity, SourcePosition, SourceSpan, WorkspaceFileResolver,
 };
-use folio_settings::i18n::locales::{self, keys};
-use folio_settings::i18n::{LocalizedMessage, Translator};
 
 struct EmptyResolver;
 
@@ -133,20 +132,12 @@ fn diagnostic_should_keep_localized_message_deferred_for_ui() {
         Severity::Error,
         DiagnosticSource::Analyzer,
         DiagnosticCode::from_static("folio.broken_link"),
-        LocalizedMessage::new(keys::VALIDATOR_BROKEN_LINK).with_arg("target", "missing.typ"),
+        LocalizedMessage::new(MessageKey::new("validator.broken_link"))
+            .with_arg("target", "missing.typ"),
     );
 
-    let en = locales::english();
-    let es = locales::spanish();
-
-    assert_eq!(
-        Translator::new(&en, None).format(diagnostic.message()),
-        "Broken internal link to 'missing.typ'"
-    );
-    assert_eq!(
-        Translator::new(&es, Some(&en)).format(diagnostic.message()),
-        "Enlace interno roto hacia 'missing.typ'"
-    );
+    assert_eq!(diagnostic.message().key().as_str(), "validator.broken_link");
+    assert!(diagnostic.message().args().get("target").is_some());
 }
 
 #[test]
