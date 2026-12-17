@@ -9,6 +9,7 @@ use folio_vcs::{BranchInfo, FileStatus};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::diff::Diff;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
@@ -136,6 +137,57 @@ impl FolioShell {
         }
 
         let mut list = div().v_flex().gap_1().w_full();
+        if self.commit_graph.len() >= 2 {
+            #[derive(Clone)]
+            struct CommitBucket {
+                label: SharedString,
+                count: f64,
+            }
+            let mut buckets: Vec<CommitBucket> = Vec::new();
+            for row in &self.commit_graph {
+                let lbl: SharedString = row.commit.relative_date.clone().into();
+                if let Some(existing) = buckets.iter_mut().find(|b| b.label == lbl) {
+                    existing.count += 1.0;
+                } else if buckets.len() < 7 {
+                    buckets.push(CommitBucket {
+                        label: lbl,
+                        count: 1.0,
+                    });
+                }
+            }
+            buckets.reverse();
+            let bar_color = cx.theme().primary;
+            list = list.child(
+                div()
+                    .w_full()
+                    .p_2()
+                    .mb_1()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary.opacity(0.45))
+                    .v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Recent Commit Activity"),
+                    )
+                    .child(
+                        div().w_full().h(px(76.0)).child(
+                            BarChart::new(buckets)
+                                .id("git-commit-activity-chart")
+                                .band(|b| b.label.clone())
+                                .value(|b| b.count)
+                                .appear(false)
+                                .grid(false)
+                                .fill(move |_, _, _, _| bar_color),
+                        ),
+                    ),
+            );
+        }
         for row in &self.commit_graph {
             let hash = row.commit.hash.clone();
             let short_hash: SharedString = row.commit.short_hash.clone().into();

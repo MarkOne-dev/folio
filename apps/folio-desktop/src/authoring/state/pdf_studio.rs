@@ -533,11 +533,15 @@ impl FolioShell {
                 .timer(std::time::Duration::from_millis(200))
                 .await;
 
-            let result = cx
+            let (result, elapsed_ms) = cx
                 .background_executor()
                 .spawn(async move {
+                    let started = std::time::Instant::now();
                     let engine = TypstCliEngine::from_shared(typst_bin, ws_root_shared);
-                    compile_bundle_items(&engine, &items, &config, &resolver)
+                    let res = compile_bundle_items(&engine, &items, &config, &resolver);
+                    #[expect(clippy::cast_possible_truncation)]
+                    let ms = started.elapsed().as_millis().max(1) as u64;
+                    (res, ms)
                 })
                 .await;
 
@@ -546,6 +550,10 @@ impl FolioShell {
                     return;
                 }
                 shell.pdf_studio.compiling = false;
+                shell.pdf_studio.compile_history_ms.push(elapsed_ms);
+                if shell.pdf_studio.compile_history_ms.len() > 12 {
+                    shell.pdf_studio.compile_history_ms.remove(0);
+                }
                 shell.pdf_studio.clear_page_cache();
                 match result {
                     Ok(doc) => {
