@@ -1,0 +1,563 @@
+//! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use folio_authoring::runtime::{EngineRegistry, spawn_runtime};
+use folio_authoring::typst::TypstEngine;
+use folio_authoring::workspace::TemplateRegistry;
+use folio_extensions::infrastructure::icon_theme_registry::{
+    discover_installed_icon_theme_ids, list_installed_icon_theme_variants,
+    load_cached_icon_theme_registry, load_installed_icon_theme,
+};
+use folio_extensions::infrastructure::lsp_registry::{
+    discover_installed_lsp_names, load_cached_lsp_registry,
+};
+use folio_intelligence::analyzer::default_analyzer;
+use folio_settings::config::{
+    FolioConfig, LocalePreference, ThemePreference,
+};
+use folio_settings::i18n::locales::{self};
+use gpui_kit::component::diff::DiffState;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{
+    AppContext as _, Context, Focusable as _, KeystrokeEvent, ScrollHandle, Window, px,
+};
+
+use crate::agent::AgentSettingsTab;
+use crate::agent::panel::AgentPanelState;
+use crate::agent::state::{extract_at_mention_query, extract_slash_query};
+use crate::authoring::file_tree::FileTree;
+use crate::authoring::pane_tree::PaneTree;
+use crate::authoring::pdf_studio::{PdfColorTarget, PdfStudioState};
+use crate::authoring::preview::PreviewContent;
+use crate::vcs::{CommitDiffStatus, GitSidebarTab};
+
+
+use crate::extensions::themes::{apply_named_or_mode_theme, init_theme_registry};
+use crate::settings_view::{AppearanceSubSection, SettingsCategory};
+use super::{FolioShell, SidebarMode, settings::UiLocale};
+
+impl FolioShell {
+    /// Creates a new shell initialized from persisted user configuration.
+    // Initializes all retained entities, subscriptions, and the background Tokio bridge.
+    #[expect(clippy::too_many_lines)]
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let config = FolioConfig::load_global().unwrap_or_default();
+        let locale = match config.general.locale {
+            LocalePreference::En => UiLocale::English,
+            LocalePreference::Es => UiLocale::Spanish,
+        };
+        let theme_mode = match config.general.theme {
+            ThemePreference::Light => ThemeMode::Light,
+            ThemePreference::Dark => ThemeMode::Dark,
+        };
+        init_theme_registry(config.general.theme_name.clone(), theme_mode, cx);
+        apply_named_or_mode_theme(
+            config.general.theme_name.as_deref(),
+            theme_mode,
+            Some(window),
+            cx,
+        );
+        {
+            let theme = Theme::global_mut(cx);
+            theme.font_size = px(f32::from(config.general.ui_font_size_px.clamp(11, 24)));
+            if let Some(ref family) = config.general.ui_font_family {
+                theme.font_family = family.clone().into();
+            }
+        }
+        window.set_rem_size(px(f32::from(config.general.ui_font_size_px.clamp(11, 24))));
+        let palette_input = cx.new(|cx| InputState::new(window, cx));
+        let palette_sub = cx.subscribe(&palette_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.palette_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx));
+        let commit_input = cx.new(|cx| InputState::new(window, cx));
+        let branch_input = cx.new(|cx| InputState::new(window, cx));
+        let branch_sub = cx.subscribe(&branch_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.branch_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        let search_input = cx.new(|cx| InputState::new(window, cx));
+        let search_sub = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.search_query = input.read(cx).value().to_string();
+                this.run_project_search();
+                cx.notify();
+            }
+        });
+        let file_find_input = cx.new(|cx| InputState::new(window, cx));
+        let file_find_sub =
+            cx.subscribe(&file_find_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.file_find_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+        let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
+        let font_filter_input = cx.new(|cx| InputState::new(window, cx));
+        let agent_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 7)
+                .submit_on_enter(true)
+                .placeholder("Ask anything, @ to mention, / for actions (Shift+Enter for newline)")
+        });
+        let keystroke_sub = cx.observe_keystrokes(|this, event: &KeystrokeEvent, window, cx| {
+            if this.preview_image_path.is_some()
+                && event.keystroke.key.eq_ignore_ascii_case("escape")
+            {
+                this.preview_image_path = None;
+                cx.notify();
+                return;
+            }
+            if this.agent_panel.open
+                && this
+                    .agent_prompt_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            {
+                if this.agent_panel.mention_query.is_some()
+                    || this.agent_panel.slash_query.is_some()
+                {
+                    let key = event.keystroke.key.as_str();
+                    if key.eq_ignore_ascii_case("escape") {
+                        this.agent_panel.mention_query = None;
+                        this.agent_panel.slash_query = None;
+                        cx.notify();
+                        return;
+                    } else if key.eq_ignore_ascii_case("down") {
+                        this.move_popover_selection(1, cx);
+                        return;
+                    } else if key.eq_ignore_ascii_case("up") {
+                        this.move_popover_selection(-1, cx);
+                        return;
+                    } else if key.eq_ignore_ascii_case("tab") {
+                        if this.agent_panel.mention_query.is_some() {
+                            this.confirm_mention_selection(window, cx);
+                        } else {
+                            this.confirm_slash_selection(window, cx);
+                        }
+                        return;
+                    }
+                }
+                this.try_paste_clipboard_attachments(&event.keystroke, cx);
+            }
+        });
+        let agent_prompt_sub = cx.subscribe_in(
+            &agent_prompt_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift, .. } => {
+                    if !shift {
+                        if this.agent_panel.mention_query.is_some()
+                            && this.confirm_mention_selection(window, cx)
+                        {
+                            return;
+                        }
+                        if this.agent_panel.slash_query.is_some()
+                            && this.confirm_slash_selection(window, cx)
+                        {
+                            return;
+                        }
+                        this.send_agent_prompt(window, cx);
+                    }
+                }
+                InputEvent::Change => {
+                    let val = input.read(cx).value().to_string();
+                    this.agent_panel.mention_query = extract_at_mention_query(&val);
+                    this.agent_panel.mention_selected_idx = 0;
+                    this.agent_panel.slash_query = extract_slash_query(&val);
+                    this.agent_panel.slash_selected_idx = 0;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let init_gemini_key = config.agent.gemini_api_key.clone().unwrap_or_default();
+        let agent_gemini_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("GEMINI_API_KEY")
+                .masked(true)
+                .default_value(init_gemini_key)
+        });
+        let agent_gemini_key_sub = cx.subscribe(
+            &agent_gemini_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.gemini_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_openai_key = config.agent.openai_api_key.clone().unwrap_or_default();
+        let agent_openai_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("OPENAI_API_KEY")
+                .masked(true)
+                .default_value(init_openai_key)
+        });
+        let agent_openai_key_sub = cx.subscribe(
+            &agent_openai_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.openai_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_anthropic_key = config.agent.anthropic_api_key.clone().unwrap_or_default();
+        let agent_anthropic_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ANTHROPIC_API_KEY")
+                .masked(true)
+                .default_value(init_anthropic_key)
+        });
+        let agent_anthropic_key_sub = cx.subscribe(
+            &agent_anthropic_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.anthropic_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let init_openrouter_key = config.agent.openrouter_api_key.clone().unwrap_or_default();
+        let agent_openrouter_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("OPENROUTER_API_KEY")
+                .masked(true)
+                .default_value(init_openrouter_key)
+        });
+        let agent_openrouter_key_sub = cx.subscribe(
+            &agent_openrouter_key_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = input.read(cx).value().trim().to_owned();
+                    this.config.agent.openrouter_api_key = (!val.is_empty()).then_some(val);
+                    this.persist_config();
+                }
+            },
+        );
+        let acp_registry_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search ACP agents…"));
+        let acp_mcp_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. docs)"));
+        let acp_mcp_target_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://... or command (e.g. npx ...)")
+        });
+        let custom_cli_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. Goose)"));
+        let custom_cli_cmd_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Command (e.g. goose)"));
+        let acp_filter_sub = cx.subscribe(
+            &acp_registry_filter_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.acp_registry_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let lsp_registry = load_cached_lsp_registry();
+        let installed_lsp_names = discover_installed_lsp_names(&lsp_registry);
+        let lsp_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search language servers…"));
+        let lsp_filter_sub =
+            cx.subscribe(&lsp_filter_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.lsp_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+        let icon_theme_registry = load_cached_icon_theme_registry();
+        let installed_icon_theme_ids = discover_installed_icon_theme_ids();
+        let installed_icon_variants = list_installed_icon_theme_variants();
+        let active_icon_theme = config.general.icon_theme.as_deref().and_then(|id| {
+            load_installed_icon_theme(
+                id,
+                config.general.icon_theme_variant.as_deref(),
+                theme_mode == ThemeMode::Dark,
+            )
+        });
+        let icon_theme_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search icon themes…"));
+        let icon_theme_filter_sub = cx.subscribe(
+            &icon_theme_filter_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.icon_theme_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let (lsp_event_tx, lsp_event_rx) = std::sync::mpsc::channel();
+        let font_filter_sub =
+            cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.font_filter_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+        let pdf_color_hex_input = cx.new(|cx| InputState::new(window, cx));
+        let pdf_color_hex_sub = cx.subscribe(
+            &pdf_color_hex_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && !this.syncing_color_hex {
+                    let raw = input.read(cx).value().trim().to_owned();
+                    let digits = raw.strip_prefix('#').unwrap_or(&raw);
+                    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        let normalized = format!("#{}", digits.to_ascii_uppercase());
+                        match this.pdf_studio.color_picker_target {
+                            Some(PdfColorTarget::Accent) => {
+                                this.pdf_studio.config.accent_color = normalized;
+                                this.recompile_pdf_studio(cx);
+                            }
+                            Some(PdfColorTarget::Text) => {
+                                this.pdf_studio.config.text_color = normalized;
+                                this.recompile_pdf_studio(cx);
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            },
+        );
+        let new_project_parent_dir = std::env::current_dir()
+            .or_else(|_| dirs::home_dir().ok_or(()))
+            .unwrap_or_else(|()| PathBuf::from("."));
+
+        let tokio_runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap_or_else(|err| panic!("failed to start tokio runtime: {err}")),
+        );
+
+        let engines = EngineRegistry::new().with_engine(TypstEngine::new());
+        let analyzer = Arc::new(default_analyzer());
+        let (runtime_handle, mut event_rx) = {
+            let _guard = tokio_runtime.enter();
+            spawn_runtime(engines, analyzer, 32)
+        };
+
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let (next_event, returned_rx) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let event = event_rx.blocking_recv();
+                        (event, event_rx)
+                    })
+                    .await;
+                event_rx = returned_rx;
+
+                let Some(event) = next_event else {
+                    break;
+                };
+                if this
+                    .update_in(cx, |shell, _, cx| {
+                        shell.apply_runtime_event(event, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let preview_scroll = ScrollHandle::new();
+        let shell = Self {
+            sidebar_open: true,
+            sidebar_mode: SidebarMode::Explorer,
+            preview_open: config.preview.open_by_default,
+            diagnostics_open: false,
+            new_project_open: false,
+            template_registry: TemplateRegistry::with_defaults(),
+            new_project_name_input,
+            new_project_parent_dir,
+            new_project_template_id: "typst".to_owned(),
+            new_project_init_git: true,
+            new_project_error: None,
+            terminal_open: false,
+            terminal_zoomed: false,
+            bottom_terminals: Vec::new(),
+            active_bottom_terminal: 0,
+            next_terminal_seq: 0,
+            pdf_studio: PdfStudioState::new(),
+            agent_panel: AgentPanelState::default(),
+            pty_sessions: HashMap::new(),
+            acp_sessions: HashMap::new(),
+            agent_prompt_input,
+            _agent_prompt_sub: agent_prompt_sub,
+            _keystroke_sub: keystroke_sub,
+            agent_gemini_key_input,
+            _agent_gemini_key_sub: agent_gemini_key_sub,
+            agent_openai_key_input,
+            _agent_openai_key_sub: agent_openai_key_sub,
+            agent_anthropic_key_input,
+            _agent_anthropic_key_sub: agent_anthropic_key_sub,
+            agent_openrouter_key_input,
+            _agent_openrouter_key_sub: agent_openrouter_key_sub,
+            agent_connection_status: None,
+            acp_registry_filter_input,
+            _acp_filter_sub: acp_filter_sub,
+            lsp_registry,
+            installed_lsp_names,
+            lsp_filter_input,
+            lsp_filter: String::new(),
+            _lsp_filter_sub: lsp_filter_sub,
+            lsp_only_installed: None,
+            lsp_registry_status: None,
+            lsp_refreshing: false,
+            installing_lsp_names: BTreeSet::new(),
+            lsp_recent_reactions: HashMap::new(),
+            lsp_anim_task: None,
+            icon_theme_registry,
+            installed_icon_theme_ids,
+            installed_icon_variants,
+            active_icon_theme,
+            icon_theme_filter_input,
+            icon_theme_filter: String::new(),
+            _icon_theme_filter_sub: icon_theme_filter_sub,
+            icon_theme_only_installed: None,
+            icon_theme_refreshing: false,
+            installing_icon_theme_ids: BTreeSet::new(),
+            icon_theme_recent_reactions: HashMap::new(),
+            icon_theme_status: None,
+            pending_icon_theme_preview: None,
+            pending_icon_theme_locked: false,
+            lsp_clients: HashMap::new(),
+            lsp_event_tx,
+            lsp_event_rx,
+            lsp_diagnostics: HashMap::new(),
+            lsp_doc_versions: HashMap::new(),
+            appearance_sub: AppearanceSubSection::Theme,
+            theme_mode_filter: None,
+            pending_theme_preview: None,
+            pending_theme_locked: false,
+            acp_mcp_name_input,
+            acp_mcp_target_input,
+            custom_cli_name_input,
+            custom_cli_cmd_input,
+            voice_recorder: None,
+            voice_player: None,
+            acp_registry_filter: String::new(),
+            acp_registry_only_installed: None,
+            acp_registry_status: None,
+            acp_refreshing: false,
+            installing_acp_ids: BTreeSet::new(),
+            acp_recent_reactions: HashMap::new(),
+            agent_settings_tab: AgentSettingsTab::Providers,
+            agent_event_rx: None,
+            agent_perm_tx: None,
+            agent_cancel: None,
+            agent_poll_task: None,
+            migration_banner_visible: false,
+            pdf_color_hex_input,
+            _pdf_color_hex_sub: pdf_color_hex_sub,
+            syncing_color_hex: false,
+            font_picker_target: None,
+            font_picker_anchor: None,
+            preview_image_path: None,
+            font_filter_input,
+            font_filter_query: String::new(),
+            _font_filter_sub: font_filter_sub,
+            palette_open: false,
+            app_menu_open: false,
+            file_find_open: false,
+            file_find_input,
+            file_find_query: String::new(),
+            settings_open: false,
+            branch_switcher_open: false,
+            branch_input,
+            branch_query: String::new(),
+            branches: Vec::new(),
+            settings_category: SettingsCategory::General,
+            config,
+            palette_input,
+            palette_query: String::new(),
+            locale,
+            english_catalog: locales::english(),
+            active_catalog: locale.catalog(),
+            workspace: None,
+            workspace_watcher: None,
+            watcher_task: None,
+            pending_editor_reloads: BTreeSet::new(),
+            file_tree: FileTree::default(),
+            expanded_dirs: BTreeSet::new(),
+            git_branch: None,
+            git_status: None,
+            git_tab: GitSidebarTab::Changes,
+            commit_graph: Vec::new(),
+            selected_commit: None,
+            selected_commit_file: None,
+            commit_files_collapsed: false,
+            commit_diff_status: CommitDiffStatus::Ready,
+            commit_load_generation: 0,
+            pending_large_patch: None,
+            avatar_cache: HashMap::new(),
+            markdown_image_cache: HashMap::new(),
+            markdown_remote_images: Arc::new(HashMap::new()),
+            typst_block_cache: Arc::new(HashMap::new()),
+            preview_debounce_task: None,
+            autosave_task: None,
+            was_window_active: true,
+            active_diff: None,
+            diff_state,
+            commit_input,
+            search_input,
+            search_query: String::new(),
+            search_results: Vec::new(),
+            pane_tree: PaneTree::new(),
+            pane_editors: HashMap::new(),
+            pane_preview_scrolls: HashMap::new(),
+            doc_previews: HashMap::new(),
+            drag_split_target: None,
+            syncing_editor: false,
+            preview: PreviewContent::Empty,
+            preview_scroll,
+            last_editor_scroll_ratio: 0.0,
+            last_preview_scroll_ratio: 0.0,
+            ignore_editor_sync_until: None,
+            ignore_preview_sync_until: None,
+            diagnostics: Vec::new(),
+            status_error: None,
+            _tokio_runtime: tokio_runtime,
+            runtime_handle,
+            _palette_sub: palette_sub,
+            _branch_sub: branch_sub,
+            _search_sub: search_sub,
+            _file_find_sub: file_find_sub,
+        };
+        Self::refresh_acp_registry(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(30))
+                    .await;
+                let alive = this.update(cx, |shell, cx| {
+                    shell.sync_preview_scroll(cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        shell
+    }
+
+}
