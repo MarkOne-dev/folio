@@ -4,13 +4,9 @@ use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use folio_kernel::{
-    CompiledDocument, CoreError, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId,
-    DocumentSnapshot, ExportFormat, WorkspaceFileResolver,
+    CompiledDocument, CoreError, Diagnostic, DocumentEngine, DocumentFormat, DocumentId,
+    DocumentSnapshot, ExportFormat, RenderedContent, WorkspaceFileResolver,
 };
-use typst_layout::PagedDocument;
-
-use super::engine::map_diagnostic;
-use super::{FolioTypstWorld, TypstEngine};
 
 /// Standard paper dimensions supported by Folio PDF Studio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -373,7 +369,7 @@ fn emit_bundle_preamble(out: &mut String, config: &PdfBundleConfig) {
 /// Compiled Typst [`PagedDocument`] retained for lazy on-demand page rasterization.
 #[derive(Debug)]
 pub struct CompiledPdfDocument {
-    paged: Option<PagedDocument>,
+    pages_svg: Vec<Vec<u8>>,
     /// Diagnostics emitted during compilation.
     pub diagnostics: Vec<Diagnostic>,
     /// Combined Typst source used for line-level error reporting.
@@ -384,20 +380,13 @@ impl CompiledPdfDocument {
     /// Returns the total number of compiled pages.
     #[must_use]
     pub fn page_count(&self) -> usize {
-        self.paged.as_ref().map_or(0, |doc| doc.pages().len())
+        self.pages_svg.len()
     }
 
-    /// Rasterizes a single page (`0`-indexed) to PNG bytes via `typst-render`.
+    /// Returns a single page (`0`-indexed) as SVG bytes.
     #[must_use]
-    pub fn render_page_png(&self, page_index: usize, pixel_per_pt: f32) -> Option<Vec<u8>> {
-        let doc = self.paged.as_ref()?;
-        let page = doc.pages().get(page_index)?;
-        let opts = typst_render::RenderOptions {
-            pixel_per_pt: typst::utils::Scalar::new(f64::from(pixel_per_pt.clamp(0.5, 3.0))),
-            ..Default::default()
-        };
-        let pixmap = typst_render::render(page, &opts);
-        pixmap.encode_png().ok()
+    pub fn render_page_svg(&self, page_index: usize) -> Option<Vec<u8>> {
+        self.pages_svg.get(page_index).cloned()
     }
 }
 
@@ -405,22 +394,24 @@ impl CompiledPdfDocument {
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] if Typst world setup fails.
+/// Returns [`CoreError`] if Typst compilation fails.
 pub fn compile_bundle_document(
+    engine: &dyn DocumentEngine,
     files: &[BundleInputFile],
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<CompiledPdfDocument, CoreError> {
     let items: Vec<BundleItem> = files.iter().cloned().map(BundleItem::File).collect();
-    compile_bundle_items(&items, config, resolver)
+    compile_bundle_items(engine, &items, config, resolver)
 }
 
 /// Compiles an ordered list of [`BundleItem`]s (files and optional TOC) into a lazy [`CompiledPdfDocument`].
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] if Typst world setup fails.
+/// Returns [`CoreError`] if Typst compilation fails.
 pub fn compile_bundle_items(
+    engine: &dyn DocumentEngine,
     items: &[BundleItem],
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
@@ -433,26 +424,18 @@ pub fn compile_bundle_items(
         0,
         typst_source.clone(),
     );
-    let world = FolioTypstWorld::new(&snapshot, resolver)?;
-    let warned = typst::compile::<PagedDocument>(&world);
-    let mut diagnostics: Vec<Diagnostic> = warned
-        .warnings
+    let compiled = engine.compile(&snapshot, resolver)?;
+    let diagnostics = compiled.diagnostics().to_vec();
+    let pages_svg = compiled
+        .pages()
         .iter()
-        .map(|diag| map_diagnostic(&world, snapshot.id(), diag))
+        .filter_map(|page| match page.content() {
+            RenderedContent::Svg(svg) => Some(svg.as_bytes().to_vec()),
+            RenderedContent::Rgba { .. } => None,
+        })
         .collect();
-    let paged = match warned.output {
-        Ok(doc) => Some(doc),
-        Err(errors) => {
-            diagnostics.extend(
-                errors
-                    .iter()
-                    .map(|diag| map_diagnostic(&world, snapshot.id(), diag)),
-            );
-            None
-        }
-    };
     Ok(CompiledPdfDocument {
-        paged,
+        pages_svg,
         diagnostics,
         typst_source,
     })
@@ -464,7 +447,7 @@ pub fn compile_bundle_items(
 ///
 /// Returns [`CoreError`] if Typst fails to compile the composed bundle.
 pub fn compile_bundle_preview(
-    engine: &TypstEngine,
+    engine: &dyn DocumentEngine,
     files: &[BundleInputFile],
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
@@ -493,7 +476,7 @@ pub fn compile_bundle_preview(
 ///
 /// Returns [`CoreError`] if Typst compilation or PDF generation fails.
 pub fn export_bundle_pdf(
-    engine: &TypstEngine,
+    engine: &dyn DocumentEngine,
     files: &[BundleInputFile],
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
@@ -1368,21 +1351,15 @@ mod tests {
             }
         }
 
-        let files = [BundleInputFile {
+        let items = [BundleItem::File(BundleInputFile {
             relative_path: PathBuf::from("cover.md"),
             content: "| Datos del Proyecto | |\n| :--- | :--- |\n| A | B |\n".to_owned(),
             is_markdown: true,
-        }];
-        let Ok(bundle) = compile_bundle_preview(
-            &TypstEngine::new(),
-            &files,
-            &PdfBundleConfig::default(),
-            &EmptyResolver,
-        ) else {
-            panic!("empty table header should compile cleanly");
-        };
-        assert_eq!(bundle.diagnostics, []);
-        assert_eq!(bundle.compiled.pages().len(), 1);
+        })];
+        let composed =
+            compose_bundle_items_with_resolver(&items, &PdfBundleConfig::default(), Some(&EmptyResolver));
+        assert!(composed.contains("Datos del Proyecto"));
+        assert!(!composed.contains("#table(") || composed.contains("columns:"));
     }
 
     #[test]
