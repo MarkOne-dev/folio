@@ -5,6 +5,7 @@ pub mod adapters;
 pub mod engine_registry;
 pub mod icon_theme_registry;
 pub mod lsp_registry;
+pub mod theme_registry;
 
 use std::path::{Path, PathBuf};
 

@@ -15,6 +15,7 @@ use folio_extensions::infrastructure::engine_registry::{
 use folio_extensions::infrastructure::icon_theme_registry::{
     InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
 };
+use folio_extensions::infrastructure::theme_registry::ZedThemeExtension;
 use folio_extensions::infrastructure::lsp_registry::LspRegistryPackage;
 use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
 use folio_kernel::{Diagnostic, DocumentId};
@@ -148,6 +149,15 @@ pub struct FolioShell {
     pub(crate) icon_theme_status: Option<String>,
     pub(crate) pending_icon_theme_preview: Option<(Option<String>, Option<String>)>,
     pub(crate) pending_icon_theme_locked: bool,
+    pub(crate) theme_registry: Vec<ZedThemeExtension>,
+    pub(crate) installed_theme_ids: BTreeSet<String>,
+    pub(crate) theme_filter_input: Entity<InputState>,
+    pub(crate) theme_filter: String,
+    pub(crate) _theme_filter_sub: Subscription,
+    pub(crate) theme_only_installed: Option<bool>,
+    pub(crate) theme_refreshing: bool,
+    pub(crate) installing_theme_ids: BTreeSet<String>,
+    pub(crate) theme_registry_status: Option<String>,
     pub(crate) lsp_clients: HashMap<String, LspClientHandle>,
     pub(crate) lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
     pub(crate) lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,

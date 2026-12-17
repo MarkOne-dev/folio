@@ -307,6 +307,21 @@ impl FolioShell {
                 }
             },
         );
+        let theme_registry =
+            folio_extensions::infrastructure::theme_registry::load_cached_theme_registry();
+        let installed_theme_ids =
+            folio_extensions::infrastructure::theme_registry::discover_installed_theme_ids(
+                &crate::extensions::themes::user_themes_dir(),
+            );
+        let theme_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search Zed themes…"));
+        let theme_filter_sub =
+            cx.subscribe(&theme_filter_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.theme_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
         let (lsp_event_tx, lsp_event_rx) = std::sync::mpsc::channel();
         let font_filter_sub =
             cx.subscribe(&font_filter_input, |this, input, event: &InputEvent, cx| {
@@ -528,6 +543,15 @@ impl FolioShell {
             icon_theme_status: None,
             pending_icon_theme_preview: None,
             pending_icon_theme_locked: false,
+            theme_registry,
+            installed_theme_ids,
+            theme_filter_input,
+            theme_filter: String::new(),
+            _theme_filter_sub: theme_filter_sub,
+            theme_only_installed: None,
+            theme_refreshing: false,
+            installing_theme_ids: BTreeSet::new(),
+            theme_registry_status: None,
             lsp_clients: HashMap::new(),
             lsp_event_tx,
             lsp_event_rx,

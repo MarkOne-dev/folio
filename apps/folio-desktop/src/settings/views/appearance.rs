@@ -376,7 +376,9 @@ impl FolioShell {
                                 ),
                         )
                 }))
-                .child(theme_cards);
+                .child(theme_cards)
+                .child(render_zed_section_header("Zed Themes Catalog (zed.dev)", cx))
+                .child(self.render_zed_theme_catalog(cx));
         }
 
         if show(AppearanceSubSection::IconThemes) {
