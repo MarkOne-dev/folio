@@ -2351,6 +2351,7 @@ dependencies = [
  "folio-intelligence",
  "folio-kernel",
  "folio-runtime",
+ "folio-terminal",
  "folio-vcs",
  "folio-workspace",
  "gpui-kit",
@@ -2424,6 +2425,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "folio-terminal"
+version = "0.1.0"
+dependencies = [
+ "folio-kernel",
+ "portable-pty",
+ "serde",
 ]
 
 [[package]]
