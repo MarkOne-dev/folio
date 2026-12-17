@@ -2,8 +2,8 @@
 
 use std::borrow::Cow;
 
-use folio_agent::acp_registry::acp_agent_icon_file;
-use folio_agent::icon_theme_registry::resolve_icon_theme_disk_path;
+use folio_extensions::infrastructure::acp_registry::acp_agent_icon_file;
+use folio_extensions::infrastructure::icon_theme_registry::resolve_icon_theme_disk_path;
 use gpui_kit::assets::{AllAssets, IconName as LucideIcon, IconNamed};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use std::collections::HashMap;

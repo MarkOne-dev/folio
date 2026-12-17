@@ -2348,6 +2348,7 @@ dependencies = [
  "folio-engine-typst",
  "folio-extensions",
  "folio-i18n",
+ "folio-intelligence",
  "folio-kernel",
  "folio-runtime",
  "folio-vcs",
@@ -2392,6 +2393,17 @@ dependencies = [
 [[package]]
 name = "folio-i18n"
 version = "0.1.0"
+
+[[package]]
+name = "folio-intelligence"
+version = "0.1.0"
+dependencies = [
+ "folio-core",
+ "folio-extensions",
+ "folio-kernel",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "folio-kernel"

@@ -7,17 +7,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::icons::{FolioIcon, acp_agent_icon_element};
-use folio_agent::acp_registry::{
-    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpQuotaSnapshot,
-    AcpRegistryAgent, AcpServerCapabilities, AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
-    format_reset_countdown,
-};
 use folio_agent::provider::AgentProviderKind;
 use folio_agent::skills::AgentSkill;
 use folio_agent::threads::{
     ExternalAgentSpec, ThreadKind, ThreadStore, format_relative_age, now_epoch_secs,
 };
 use folio_agent::tools::{AgentMode, CheckpointSnapshot};
+use folio_extensions::infrastructure::acp_registry::{
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpQuotaSnapshot,
+    AcpRegistryAgent, AcpServerCapabilities, AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
+    format_reset_countdown,
+};
 use gpui_kit::StyledImage as _;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;

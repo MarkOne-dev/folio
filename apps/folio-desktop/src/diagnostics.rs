@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use folio_agent::lsp::LspDiagnosticItem;
 use folio_core::{Diagnostic, DiagnosticSource, Severity, SourcePosition, SourceSpan};
 use folio_i18n::LocalizedMessage;
+use folio_intelligence::infrastructure::lsp::LspDiagnosticItem;
 use gpui_kit::SharedString;
 
 /// Normalized diagnostic entry produced by the unified pipeline.
