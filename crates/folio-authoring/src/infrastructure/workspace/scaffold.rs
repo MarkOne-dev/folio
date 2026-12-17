@@ -71,6 +71,10 @@ impl TemplateRegistry {
         registry.register(MarkdownTemplate);
         registry.register(DualTemplate);
         registry.register(HybridTemplate);
+        registry.register(QuartoTemplate);
+        registry.register(MdbookTemplate);
+        registry.register(ZolaTemplate);
+        registry.register(HugoTemplate);
         registry
     }
 
@@ -540,6 +544,168 @@ impl ProjectTemplate for LatexTemplate {
     }
 }
 
+struct QuartoTemplate;
+
+impl ProjectTemplate for QuartoTemplate {
+    fn id(&self) -> &'static str {
+        "quarto"
+    }
+    fn title(&self) -> &'static str {
+        "Quarto"
+    }
+    fn subtitle(&self) -> &'static str {
+        ".qmd · Scientific publishing"
+    }
+    fn preview_tree(&self) -> &'static str {
+        "├── .folio/\n│   └── config.toml\n├── _quarto.yml\n└── index.qmd"
+    }
+    fn entry_file(&self) -> &'static str {
+        "index.qmd"
+    }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["quarto"]
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: "_quarto.yml",
+                contents: format!("project:\n  title: \"{project_name}\"\n"),
+            },
+            TemplateFile {
+                path: "index.qmd",
+                contents: format!(
+                    "---\ntitle: \"{project_name}\"\n---\n\n# Introduction\n\nWrite your Quarto document here.\n"
+                ),
+            },
+        ]
+    }
+}
+
+struct MdbookTemplate;
+
+impl ProjectTemplate for MdbookTemplate {
+    fn id(&self) -> &'static str {
+        "mdbook"
+    }
+    fn title(&self) -> &'static str {
+        "mdBook"
+    }
+    fn subtitle(&self) -> &'static str {
+        "book.toml · Online books"
+    }
+    fn preview_tree(&self) -> &'static str {
+        "├── .folio/\n│   └── config.toml\n├── src/\n│   ├── SUMMARY.md\n│   └── chapter_1.md\n└── book.toml"
+    }
+    fn entry_file(&self) -> &'static str {
+        "src/chapter_1.md"
+    }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["mdbook"]
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: "book.toml",
+                contents: format!("[book]\ntitle = \"{project_name}\"\n"),
+            },
+            TemplateFile {
+                path: "src/SUMMARY.md",
+                contents: "# Summary\n\n- [Chapter 1](./chapter_1.md)\n".to_owned(),
+            },
+            TemplateFile {
+                path: "src/chapter_1.md",
+                contents: format!("# {project_name}\n\nStart writing your mdBook chapter here.\n"),
+            },
+        ]
+    }
+}
+
+struct ZolaTemplate;
+
+impl ProjectTemplate for ZolaTemplate {
+    fn id(&self) -> &'static str {
+        "zola"
+    }
+    fn title(&self) -> &'static str {
+        "Zola"
+    }
+    fn subtitle(&self) -> &'static str {
+        "config.toml · Static docs site"
+    }
+    fn preview_tree(&self) -> &'static str {
+        "├── .folio/\n│   └── config.toml\n├── content/\n│   └── _index.md\n└── config.toml"
+    }
+    fn entry_file(&self) -> &'static str {
+        "content/_index.md"
+    }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["zola"]
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: "config.toml",
+                contents: format!("title = \"{project_name}\"\nbase_url = \"http://127.0.0.1:1111\"\n"),
+            },
+            TemplateFile {
+                path: "content/_index.md",
+                contents: format!("+++\ntitle = \"{project_name}\"\n+++\n\nWelcome to {project_name}.\n"),
+            },
+        ]
+    }
+}
+
+struct HugoTemplate;
+
+impl ProjectTemplate for HugoTemplate {
+    fn id(&self) -> &'static str {
+        "hugo"
+    }
+    fn title(&self) -> &'static str {
+        "Hugo"
+    }
+    fn subtitle(&self) -> &'static str {
+        "hugo.toml · Docs & sites"
+    }
+    fn preview_tree(&self) -> &'static str {
+        "├── .folio/\n│   └── config.toml\n├── content/\n│   └── _index.md\n└── hugo.toml"
+    }
+    fn entry_file(&self) -> &'static str {
+        "content/_index.md"
+    }
+    fn required_engines(&self) -> &'static [&'static str] {
+        &["hugo"]
+    }
+    fn files(&self, project_name: &str) -> Vec<TemplateFile> {
+        vec![
+            TemplateFile {
+                path: ".folio/config.toml",
+                contents: common_config(),
+            },
+            TemplateFile {
+                path: "hugo.toml",
+                contents: format!("baseURL = \"http://example.org/\"\ntitle = \"{project_name}\"\n"),
+            },
+            TemplateFile {
+                path: "content/_index.md",
+                contents: format!("---\ntitle: \"{project_name}\"\n---\n\nWelcome to {project_name}.\n"),
+            },
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,7 +726,7 @@ mod tests {
     fn scaffold_project_should_create_all_four_templates_and_refuse_overwrite()
     -> Result<(), Box<dyn std::error::Error>> {
         let registry = TemplateRegistry::with_defaults();
-        assert_eq!(registry.all().len(), 5);
+        assert_eq!(registry.all().len(), 9);
 
         let base = std::env::temp_dir().join(format!("folio-scaffold-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
@@ -570,7 +736,7 @@ mod tests {
             let result = scaffold_project(&base, tpl.id(), tpl.as_ref(), false)?;
             assert!(result.root.join(&result.entry_file).is_file());
             assert!(result.root.join(".folio/config.toml").is_file());
-            if tpl.id() != "markdown" && tpl.id() != "latex" {
+            if matches!(tpl.id(), "typst" | "dual" | "hybrid") {
                 assert!(result.root.join(".folio/pdf.toml").is_file());
             }
             assert!(matches!(

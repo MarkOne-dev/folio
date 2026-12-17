@@ -4,19 +4,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::icons::FolioIcon;
 use crate::shell::FolioShell;
 use folio_extensions::infrastructure::engine_registry::{
-    EngineInstallProgress, EngineInstallStage, EngineToolchainSource, ResolvedEngineToolchain,
-    fetch_engine_catalog, install_engine_toolchain_with_progress,
+    EngineInstallProgress, EngineInstallStage, EngineRegistryPackage, EngineToolchainSource,
+    ResolvedEngineToolchain, fetch_engine_catalog, install_engine_toolchain_with_progress,
     list_installed_engine_versions, resolve_active_engine, uninstall_engine_toolchain,
 };
 use folio_settings::config::EngineToolchainConfig;
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::progress::{Progress, ProgressCircle};
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::gpui::{
     Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     PathPromptOptions, Styled as _, div, px,
@@ -280,290 +282,493 @@ impl FolioShell {
         .detach();
     }
 
-    /// Renders the Document Engines toolchain manager inside Settings -> Languages & LSP.
+    /// Renders the Document Engines toolchain manager inside Settings -> Engines & LSP,
+    /// matching the LSP & ACP registry card layout.
     #[expect(clippy::too_many_lines)]
     pub(crate) fn render_engines_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = div()
-            .w_full()
-            .h_flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .v_flex()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().foreground)
-                            .child("Document Engines (Toolchains)"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(
-                                self.engine_status
-                                    .clone()
-                                    .unwrap_or_else(|| {
-                                        "Manage external compiler binaries in ~/.folio/toolchains (no embedded fallback).".to_owned()
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                Button::new("engines-refresh-catalog")
-                    .outline()
-                    .xsmall()
-                    .icon(LucideIcon::RefreshCw)
-                    .label(if self.engine_refreshing {
-                        "Refreshing…"
-                    } else {
-                        "Refresh"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_engine_catalog(cx);
-                    })),
-            );
+        let total = self.engine_catalog.len();
+        let installed_count = self
+            .engine_catalog
+            .iter()
+            .filter(|p| self.resolved_engine(&p.id).is_some())
+            .count();
+        let needle = self.engine_filter.trim().to_ascii_lowercase();
+        let filtered: Vec<&EngineRegistryPackage> = self
+            .engine_catalog
+            .iter()
+            .filter(|pkg| {
+                let is_installed = self.resolved_engine(&pkg.id).is_some();
+                let matches_tab = match self.engine_only_installed {
+                    None => true,
+                    Some(want) => is_installed == want,
+                };
+                let matches_query = needle.is_empty()
+                    || pkg.name.to_ascii_lowercase().contains(&needle)
+                    || pkg.id.to_ascii_lowercase().contains(&needle)
+                    || pkg.description.to_ascii_lowercase().contains(&needle)
+                    || pkg.repo.to_ascii_lowercase().contains(&needle)
+                    || pkg
+                        .extensions
+                        .iter()
+                        .any(|e| e.to_ascii_lowercase().contains(&needle));
+                matches_tab && matches_query
+            })
+            .collect();
+
+        let refresh_btn = if self.engine_refreshing {
+            Button::new("engines-refresh-catalog")
+                .outline()
+                .xsmall()
+                .loading(true)
+                .label("Refreshing…")
+        } else {
+            Button::new("engines-refresh-catalog")
+                .outline()
+                .xsmall()
+                .icon(LucideIcon::RefreshCw)
+                .label("Refresh")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_engine_catalog(cx);
+                }))
+        };
 
         let mut list = div().w_full().v_flex().gap_2();
         if self.engine_refreshing && self.engine_catalog.iter().all(|p| p.releases.is_empty()) {
-            for i in 0..3 {
+            for i in 0..4 {
                 list = list.child(
                     div()
                         .id(ElementId::Name(format!("engine-skeleton-{i}").into()))
                         .w_full()
                         .p_3()
-                        .rounded(cx.theme().radius)
+                        .rounded(cx.theme().radius_lg)
                         .border_1()
                         .border_color(cx.theme().border)
-                        .bg(cx.theme().background)
-                        .v_flex()
-                        .gap_2()
-                        .child(Skeleton::new().w(px(140.0)).h(px(14.0)))
-                        .child(Skeleton::new().w(px(260.0)).h(px(12.0))),
+                        .bg(cx.theme().secondary)
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .v_flex()
+                                .gap_2()
+                                .child(Skeleton::new().w(px(160.0)).h(px(14.0)).rounded(cx.theme().radius))
+                                .child(Skeleton::new().secondary().w_3_4().h(px(11.0)).rounded(cx.theme().radius)),
+                        )
+                        .child(Skeleton::new().w(px(72.0)).h(px(24.0)).rounded(cx.theme().radius)),
                 );
             }
-        } else {
-            for pkg in &self.engine_catalog {
-                let resolved = self.resolved_engine(&pkg.id);
-                let installed_versions = list_installed_engine_versions(&pkg.id);
-                let is_installing = self.engine_installing.contains(&pkg.id);
-                let latest_ver = pkg.releases.first().map(|r| r.version.clone());
-
-                let (status_text, status_color) = match &resolved {
-                    Some(res) => {
-                        let origin = match res.source {
-                            EngineToolchainSource::Managed => "Folio",
-                            EngineToolchainSource::CustomPath => "Custom",
-                            EngineToolchainSource::SystemPath => "PATH",
-                        };
-                        (format!("● {} ({origin})", res.version), cx.theme().success)
-                    }
-                    None => ("○ Not Installed".to_owned(), cx.theme().warning),
-                };
-
-                let id_install = pkg.id.clone();
-                let id_browse = pkg.id.clone();
-
-                let mut card = div()
-                    .id(ElementId::Name(format!("engine-card-{}", pkg.id).into()))
+        } else if filtered.is_empty() {
+            list = list.child(
+                div()
                     .w_full()
-                    .v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded(cx.theme().radius)
+                    .p_6()
+                    .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No matching document engines found. Click Refresh to sync from aqua-registry."),
+            );
+        } else {
+            for pkg in filtered {
+                list = list.child(self.render_engine_card(pkg, cx));
+            }
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .w_full()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .v_flex()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(cx.theme().foreground)
-                                                    .child(pkg.name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded(px(4.0))
-                                                    .bg(cx.theme().secondary)
-                                                    .text_xs()
-                                                    .text_color(status_color)
-                                                    .child(status_text),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(pkg.description.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .children(is_installing.then(|| {
-                                        let prog = self.engine_install_progress.get(&pkg.id);
-                                        let (pct, indeterminate) = progress_metrics(prog);
-                                        ProgressCircle::new(ElementId::Name(
-                                            format!("engine-circle-{}", pkg.id).into(),
-                                        ))
-                                        .xsmall()
-                                        .loading(indeterminate)
-                                        .value(pct)
-                                        .color(cx.theme().primary)
-                                    }))
-                                    .child(
-                                        Button::new(ElementId::Name(
-                                            format!("engine-install-{}", pkg.id).into(),
-                                        ))
-                                        .primary()
-                                        .xsmall()
-                                        .label(if is_installing {
-                                            "Installing…".to_owned()
-                                        } else if let Some(ver) = &latest_ver {
-                                            format!("Install {ver}")
-                                        } else {
-                                            "Install Latest".to_owned()
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.install_engine_toolchain_action(
-                                                id_install.clone(),
-                                                None,
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                    .child(
-                                        Button::new(ElementId::Name(
-                                            format!("engine-browse-{}", pkg.id).into(),
-                                        ))
-                                        .outline()
-                                        .xsmall()
-                                        .icon(LucideIcon::FolderOpen)
-                                        .label("Locate…")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.browse_custom_engine_binary(
-                                                id_browse.clone(),
-                                                cx,
-                                            );
-                                        })),
-                                    ),
-                            ),
-                    );
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{total} document engines · {installed_count} installed"
+                            )),
+                    )
+                    .child(refresh_btn),
+            )
+            .children(self.engine_status.as_ref().map(|msg| {
+                let is_busy = self.engine_refreshing || !self.engine_installing.is_empty();
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().primary.opacity(0.08))
+                    .text_xs()
+                    .text_color(cx.theme().primary)
+                    .children(is_busy.then(|| {
+                        ProgressCircle::new("engine-status-progress")
+                            .xsmall()
+                            .loading(true)
+                            .color(cx.theme().primary)
+                    }))
+                    .child(msg.clone())
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.engine_filter_input)))
+                    .child(
+                        Button::new("engine-filter-all")
+                            .outline()
+                            .xsmall()
+                            .selected(self.engine_only_installed.is_none())
+                            .label("All")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.engine_only_installed = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("engine-filter-installed")
+                            .outline()
+                            .xsmall()
+                            .selected(self.engine_only_installed == Some(true))
+                            .label("Installed")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.engine_only_installed = Some(true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("engine-filter-missing")
+                            .outline()
+                            .xsmall()
+                            .selected(self.engine_only_installed == Some(false))
+                            .label("Not Installed")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.engine_only_installed = Some(false);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(list)
+    }
 
-                if is_installing {
-                    let prog = self.engine_install_progress.get(&pkg.id);
-                    let (pct, indeterminate) = progress_metrics(prog);
-                    let stage_label = format_install_progress(prog);
-                    card = card.child(
+    #[expect(clippy::too_many_lines)]
+    fn render_engine_card(
+        &self,
+        pkg: &EngineRegistryPackage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let resolved = self.resolved_engine(&pkg.id);
+        let installed_versions = list_installed_engine_versions(&pkg.id);
+        let is_installing = self.engine_installing.contains(&pkg.id);
+        let latest_ver = pkg.releases.first().map(|r| r.version.clone());
+
+        let (border_color, card_bg) = if is_installing {
+            (
+                cx.theme().primary.opacity(0.60),
+                cx.theme().primary.opacity(0.05),
+            )
+        } else {
+            (cx.theme().border, cx.theme().secondary)
+        };
+
+        let mut title_row = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(pkg.name.clone()),
+            );
+
+        if let Some(ver) = resolved
+            .as_ref()
+            .map(|r| r.version.clone())
+            .or_else(|| latest_ver.clone())
+        {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ver),
+            );
+        }
+
+        title_row = title_row.child(
+            div()
+                .flex_shrink_0()
+                .px_1p5()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().primary.opacity(0.12))
+                .text_size(px(10.0))
+                .text_color(cx.theme().primary)
+                .child(pkg.source.clone()),
+        );
+
+        for ext in pkg.extensions.iter().take(3) {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().foreground.opacity(0.8))
+                    .child(format!(".{ext}")),
+            );
+        }
+
+        let mut os_icons = div().h_flex().items_center().gap_1();
+        if pkg.platforms.linux {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::Linux)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        if pkg.platforms.macos {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::MacOs)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        if pkg.platforms.windows {
+            os_icons = os_icons.child(
+                Icon::new(FolioIcon::Windows)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+
+        let origin_label = match resolved.as_ref().map(|r| r.source) {
+            Some(EngineToolchainSource::Managed) => Some(("Managed", cx.theme().success)),
+            Some(EngineToolchainSource::CustomPath) => Some(("Custom", cx.theme().success)),
+            Some(EngineToolchainSource::SystemPath) => Some(("PATH", cx.theme().success)),
+            None => None,
+        };
+
+        let mut meta_row = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(os_icons)
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(pkg.repo.clone()),
+            );
+
+        if let Some((origin, color)) = origin_label {
+            meta_row = meta_row.child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .child(format!("● {origin}")),
+            );
+        }
+
+        let id_install = pkg.id.clone();
+        let id_browse = pkg.id.clone();
+
+        let mut card = div()
+            .id(ElementId::Name(format!("engine-card-{}", pkg.id).into()))
+            .w_full()
+            .v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(border_color)
+            .bg(card_bg)
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
                         div()
-                            .w_full()
+                            .flex_1()
+                            .min_w_0()
                             .v_flex()
                             .gap_1()
-                            .child(
-                                Progress::new(ElementId::Name(
-                                    format!("engine-progress-{}", pkg.id).into(),
-                                ))
-                                .xsmall()
-                                .loading(indeterminate)
-                                .value(pct)
-                                .color(cx.theme().primary),
-                            )
+                            .child(title_row)
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(stage_label),
+                                    .child(pkg.description.clone()),
+                            )
+                            .child(meta_row),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .children(is_installing.then(|| {
+                                let prog = self.engine_install_progress.get(&pkg.id);
+                                let (pct, indeterminate) = progress_metrics(prog);
+                                ProgressCircle::new(ElementId::Name(
+                                    format!("engine-circle-{}", pkg.id).into(),
+                                ))
+                                .xsmall()
+                                .loading(indeterminate)
+                                .value(pct)
+                                .color(cx.theme().primary)
+                            }))
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("engine-install-{}", pkg.id).into(),
+                                ))
+                                .primary()
+                                .xsmall()
+                                .label(if is_installing {
+                                    "Installing…".to_owned()
+                                } else if let Some(ver) = &latest_ver {
+                                    format!("Install {ver}")
+                                } else {
+                                    "Install Latest".to_owned()
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.install_engine_toolchain_action(
+                                        id_install.clone(),
+                                        None,
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("engine-browse-{}", pkg.id).into(),
+                                ))
+                                .outline()
+                                .xsmall()
+                                .icon(LucideIcon::FolderOpen)
+                                .label("Locate…")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.browse_custom_engine_binary(
+                                        id_browse.clone(),
+                                        cx,
+                                    );
+                                })),
                             ),
-                    );
-                }
+                    ),
+            );
 
-                if let Some(res) = &resolved {
-                    card = card.child(
+        if is_installing {
+            let prog = self.engine_install_progress.get(&pkg.id);
+            let (pct, indeterminate) = progress_metrics(prog);
+            let stage_label = format_install_progress(prog);
+            card = card.child(
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1()
+                    .child(
+                        Progress::new(ElementId::Name(
+                            format!("engine-progress-{}", pkg.id).into(),
+                        ))
+                        .xsmall()
+                        .loading(indeterminate)
+                        .value(pct)
+                        .color(cx.theme().primary),
+                    )
+                    .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(format!("Binary: {}", res.binary_path.display())),
-                    );
-                }
-
-                if !installed_versions.is_empty() {
-                    let mut chips = div().w_full().h_flex().flex_wrap().gap_1p5();
-                    for man in installed_versions {
-                        let id_rm = pkg.id.clone();
-                        let ver_rm = man.version.clone();
-                        let ver_label = man.version.clone();
-                        let is_active = resolved
-                            .as_ref()
-                            .is_some_and(|r| r.version == man.version);
-                        chips = chips.child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(cx.theme().radius)
-                                .bg(cx.theme().secondary)
-                                .border_1()
-                                .border_color(if is_active {
-                                    cx.theme().primary
-                                } else {
-                                    cx.theme().border
-                                })
-                                .text_xs()
-                                .text_color(cx.theme().foreground)
-                                .child(ver_label)
-                                .child(
-                                    Button::new(ElementId::Name(
-                                        format!("engine-rm-{}-{}", pkg.id, man.version).into(),
-                                    ))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.uninstall_engine_version_action(
-                                            &id_rm,
-                                            &ver_rm,
-                                            cx,
-                                        );
-                                    })),
-                                ),
-                        );
-                    }
-                    card = card.child(chips);
-                }
-
-                list = list.child(card);
-            }
+                            .child(stage_label),
+                    ),
+            );
         }
 
-        div().w_full().v_flex().gap_3().child(header).child(list)
+        if let Some(res) = &resolved {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(format!("Binary: {}", res.binary_path.display())),
+            );
+        }
+
+        if !installed_versions.is_empty() {
+            let mut chips = div().w_full().h_flex().flex_wrap().gap_1p5();
+            for man in installed_versions {
+                let id_rm = pkg.id.clone();
+                let ver_rm = man.version.clone();
+                let ver_label = man.version.clone();
+                let is_active = resolved
+                    .as_ref()
+                    .is_some_and(|r| r.version == man.version);
+                chips = chips.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(if is_active {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().border
+                        })
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .child(ver_label)
+                        .child(
+                            Button::new(ElementId::Name(
+                                format!("engine-rm-{}-{}", pkg.id, man.version).into(),
+                            ))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.uninstall_engine_version_action(
+                                    &id_rm,
+                                    &ver_rm,
+                                    cx,
+                                );
+                            })),
+                        ),
+                );
+            }
+            card = card.child(chips);
+        }
+
+        card
     }
 }
 

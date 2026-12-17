@@ -352,6 +352,15 @@ impl FolioShell {
         );
 
         let engine_catalog = load_cached_engine_catalog();
+        let engine_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search document engines…"));
+        let engine_filter_sub =
+            cx.subscribe(&engine_filter_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.engine_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
         let mut active_engine_binaries: HashMap<String, Arc<RwLock<Option<PathBuf>>>> =
             HashMap::new();
         let active_workspace_root = Arc::new(RwLock::new(None));
@@ -480,6 +489,10 @@ impl FolioShell {
             lsp_recent_reactions: HashMap::new(),
             lsp_anim_task: None,
             engine_catalog,
+            engine_filter_input,
+            engine_filter: String::new(),
+            _engine_filter_sub: engine_filter_sub,
+            engine_only_installed: None,
             engine_refreshing: false,
             engine_installing: BTreeSet::new(),
             engine_install_progress: HashMap::new(),

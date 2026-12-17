@@ -56,6 +56,8 @@ pub struct NewProjectEngineCallbacks {
     pub select_version: EngineVersionCb,
     /// Downloads/installs the latest release for `engine_id`.
     pub install_latest: EngineActionCb,
+    /// Downloads/installs a specific release `(engine_id, version)` from the catalog.
+    pub install_version: EngineVersionCb,
     /// Opens a file picker to select a custom binary on disk for `engine_id`.
     pub browse_binary: EngineActionCb,
 }
@@ -86,6 +88,8 @@ pub struct RequiredEngineStatus<'a> {
     pub active_version: Option<String>,
     /// All Folio-managed versions installed locally for this engine.
     pub installed_versions: Vec<String>,
+    /// Downloadable catalog versions available for this engine.
+    pub available_versions: Vec<String>,
     /// Whether this engine's SDK dropdown is currently open.
     pub dropdown_open: bool,
     /// Whether this engine is currently installing.
@@ -254,6 +258,7 @@ where
     let on_toggle_dropdown = Rc::new(actions.engine.toggle_dropdown);
     let on_select_version = Rc::new(actions.engine.select_version);
     let on_install_engine = Rc::new(actions.engine.install_latest);
+    let on_install_version = Rc::new(actions.engine.install_version);
     let on_browse_engine = Rc::new(actions.engine.browse_binary);
     let on_close_bg = Rc::new(actions.close);
     let on_close_x = Rc::clone(&on_close_bg);
@@ -560,8 +565,13 @@ where
                         );
                     }
 
-                    menu = menu
-                        .child(
+                    let downloadable: Vec<&String> = eng
+                        .available_versions
+                        .iter()
+                        .filter(|v| !eng.installed_versions.contains(*v))
+                        .collect();
+                    if downloadable.is_empty() {
+                        menu = menu.child(
                             div()
                                 .id(ElementId::Name(
                                     format!("new-proj-eng-dl-{}", eng.engine_id).into(),
@@ -582,8 +592,37 @@ where
                                 })
                                 .child(Icon::new(LucideIcon::Download).xsmall())
                                 .child(format!("Download latest {}…", eng.engine_id)),
-                        )
-                        .child(
+                        );
+                    } else {
+                        for ver in downloadable {
+                            let e_id = eng.engine_id.to_owned();
+                            let v_owned = ver.clone();
+                            let iv_cb = Rc::clone(&on_install_version);
+                            menu = menu.child(
+                                div()
+                                    .id(ElementId::Name(
+                                        format!("new-proj-eng-dl-{}-{ver}", eng.engine_id).into(),
+                                    ))
+                                    .w_full()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(cx.theme().radius)
+                                    .text_xs()
+                                    .text_color(cx.theme().primary)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(cx.theme().secondary))
+                                    .on_click(move |_, win, app| {
+                                        iv_cb(e_id.clone(), v_owned.clone(), win, app);
+                                    })
+                                    .child(Icon::new(LucideIcon::Download).xsmall())
+                                    .child(format!("Download {} {ver}", eng.engine_id)),
+                            );
+                        }
+                    }
+                    menu = menu.child(
                             div()
                                 .id(ElementId::Name(
                                     format!("new-proj-eng-disk-{}", eng.engine_id).into(),

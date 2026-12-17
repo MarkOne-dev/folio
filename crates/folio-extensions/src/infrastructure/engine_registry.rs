@@ -50,6 +50,21 @@ pub struct EngineInvocationSpec {
     pub export_pdf_args: Vec<String>,
 }
 
+/// Supported host operating systems reported for an engine package.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnginePlatformSupport {
+    /// Whether Linux builds are published.
+    pub linux: bool,
+    /// Whether macOS builds are published.
+    pub macos: bool,
+    /// Whether Windows builds are published.
+    pub windows: bool,
+}
+
+fn default_engine_source() -> String {
+    "aqua-registry".to_owned()
+}
+
 /// Known document engine descriptor and remotely discovered release versions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineRegistryPackage {
@@ -63,6 +78,12 @@ pub struct EngineRegistryPackage {
     pub binary_name: String,
     /// GitHub `owner/repo`.
     pub repo: String,
+    /// Registry source label (e.g. `"aqua-registry"`).
+    #[serde(default = "default_engine_source")]
+    pub source: String,
+    /// Operating systems supported by upstream releases.
+    #[serde(default)]
+    pub platforms: EnginePlatformSupport,
     /// File extensions associated with this engine.
     pub extensions: Vec<String>,
     /// Declarative CLI invocation recipe.
@@ -278,13 +299,19 @@ const BUILTIN_ENGINES: &[BuiltinEngineSpec] = &[
 ];
 
 impl BuiltinEngineSpec {
-    fn to_package(&self, releases: Vec<EngineReleaseAsset>) -> EngineRegistryPackage {
+    fn to_package(
+        &self,
+        releases: Vec<EngineReleaseAsset>,
+        platforms: EnginePlatformSupport,
+    ) -> EngineRegistryPackage {
         EngineRegistryPackage {
             id: self.id.to_owned(),
             name: self.name.to_owned(),
             description: self.description.to_owned(),
             binary_name: self.binary_name.to_owned(),
             repo: self.repo.to_owned(),
+            source: default_engine_source(),
+            platforms,
             extensions: self.extensions.iter().map(|s| (*s).to_owned()).collect(),
             invocation: EngineInvocationSpec {
                 input_mode: self.input_mode,
@@ -300,6 +327,91 @@ impl BuiltinEngineSpec {
         }
     }
 }
+
+struct AquaDocSpec {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    binary_name: &'static str,
+    repo: &'static str,
+    extensions: &'static [&'static str],
+}
+
+/// Additional document, diagram, and publishing tools curated from `aquaproj/aqua-registry`.
+const AQUA_DOC_SPECS: &[AquaDocSpec] = &[
+    AquaDocSpec {
+        id: "d2",
+        name: "D2",
+        description: "Modern diagram scripting language that turns text to diagrams (terrastruct/d2)",
+        binary_name: "d2",
+        repo: "terrastruct/d2",
+        extensions: &["d2"],
+    },
+    AquaDocSpec {
+        id: "vale",
+        name: "Vale",
+        description: "Syntax-aware prose linter for Markdown, AsciiDoc, and reStructuredText (errata-ai/vale)",
+        binary_name: "vale",
+        repo: "errata-ai/vale",
+        extensions: &[],
+    },
+    AquaDocSpec {
+        id: "lychee",
+        name: "Lychee",
+        description: "Fast, async link checker for Markdown and HTML documents (lycheeverse/lychee)",
+        binary_name: "lychee",
+        repo: "lycheeverse/lychee",
+        extensions: &[],
+    },
+    AquaDocSpec {
+        id: "glow",
+        name: "Glow",
+        description: "Render markdown on the CLI with pizzazz (charmbracelet/glow)",
+        binary_name: "glow",
+        repo: "charmbracelet/glow",
+        extensions: &[],
+    },
+    AquaDocSpec {
+        id: "slides",
+        name: "Slides",
+        description: "Terminal-based presentation tool for Markdown decks (maaslalani/slides)",
+        binary_name: "slides",
+        repo: "maaslalani/slides",
+        extensions: &[],
+    },
+    AquaDocSpec {
+        id: "presenterm",
+        name: "Presenterm",
+        description: "Markdown terminal slideshow tool with images and code execution (mfontanini/presenterm)",
+        binary_name: "presenterm",
+        repo: "mfontanini/presenterm",
+        extensions: &[],
+    },
+    AquaDocSpec {
+        id: "pandoc-crossref",
+        name: "Pandoc Crossref",
+        description: "Pandoc filter for cross-referencing figures, equations, and tables (lierdakil/pandoc-crossref)",
+        binary_name: "pandoc-crossref",
+        repo: "lierdakil/pandoc-crossref",
+        extensions: &[],
+    },
+    AquaDocSpec {
+        id: "mdbook-mermaid",
+        name: "mdBook Mermaid",
+        description: "Preprocessor for mdBook to add Mermaid diagram support (badboy/mdbook-mermaid)",
+        binary_name: "mdbook-mermaid",
+        repo: "badboy/mdbook-mermaid",
+        extensions: &[],
+    },
+    AquaDocSpec {
+        id: "typstyle",
+        name: "Typstyle",
+        description: "Beautiful and reliable code formatter for Typst documents (Enter-tainer/typstyle)",
+        binary_name: "typstyle",
+        repo: "Enter-tainer/typstyle",
+        extensions: &[],
+    },
+];
 
 /// Returns the cache file path for the engine catalog (`~/.folio/cache/engines.json`).
 #[must_use]
@@ -356,16 +468,38 @@ pub fn toolchains_root() -> PathBuf {
         .join("toolchains")
 }
 
+const DEFAULT_PLATFORMS: EnginePlatformSupport = EnginePlatformSupport {
+    linux: true,
+    macos: true,
+    windows: true,
+};
+
 /// Returns the builtin engine descriptors with empty release lists (for offline/initial state).
 #[must_use]
 pub fn default_engine_packages() -> Vec<EngineRegistryPackage> {
-    BUILTIN_ENGINES
+    let mut pkgs: Vec<EngineRegistryPackage> = BUILTIN_ENGINES
         .iter()
-        .map(|spec| spec.to_package(Vec::new()))
-        .collect()
+        .map(|spec| spec.to_package(Vec::new(), DEFAULT_PLATFORMS))
+        .collect();
+    for aqua in AQUA_DOC_SPECS {
+        pkgs.push(EngineRegistryPackage {
+            id: aqua.id.to_owned(),
+            name: aqua.name.to_owned(),
+            description: aqua.description.to_owned(),
+            binary_name: aqua.binary_name.to_owned(),
+            repo: aqua.repo.to_owned(),
+            source: default_engine_source(),
+            platforms: DEFAULT_PLATFORMS,
+            extensions: aqua.extensions.iter().map(|s| (*s).to_owned()).collect(),
+            invocation: EngineInvocationSpec::default(),
+            releases: Vec::new(),
+        });
+    }
+    pkgs
 }
 
-/// Fetches the latest stable releases for all supported engines from GitHub Releases API.
+/// Fetches the latest stable releases for all supported engines from GitHub Releases API
+/// and filters additional document tools from `aquaproj/aqua-registry`.
 ///
 /// If an individual repository fails or hits rate limits, its `releases` list remains empty
 /// so local/system toolchains still function.
@@ -377,39 +511,149 @@ pub fn fetch_engine_catalog() -> Vec<EngineRegistryPackage> {
         .build()
         .ok();
 
-    let catalog: Vec<EngineRegistryPackage> = BUILTIN_ENGINES
+    let mut catalog: Vec<EngineRegistryPackage> = BUILTIN_ENGINES
         .iter()
         .map(|spec| {
-            let releases = client
+            let (releases, platforms) = client
                 .as_ref()
-                .map(|c| fetch_repo_releases(c, spec.id, spec.repo))
-                .unwrap_or_default();
-            spec.to_package(releases)
+                .map_or((Vec::new(), DEFAULT_PLATFORMS), |c| {
+                    fetch_repo_releases_and_platforms(c, spec.id, spec.repo)
+                });
+            spec.to_package(releases, platforms)
         })
         .collect();
+
+    let aqua_filter = client
+        .as_ref()
+        .map(fetch_aqua_doc_repo_set)
+        .unwrap_or_default();
+
+    for aqua in AQUA_DOC_SPECS {
+        let source = if aqua_filter.is_empty() || aqua_filter.contains(aqua.repo) {
+            "aqua-registry".to_owned()
+        } else {
+            "github-releases".to_owned()
+        };
+        let (releases, platforms) = client
+            .as_ref()
+            .map_or((Vec::new(), DEFAULT_PLATFORMS), |c| {
+                fetch_repo_releases_and_platforms(c, aqua.id, aqua.repo)
+            });
+        catalog.push(EngineRegistryPackage {
+            id: aqua.id.to_owned(),
+            name: aqua.name.to_owned(),
+            description: aqua.description.to_owned(),
+            binary_name: aqua.binary_name.to_owned(),
+            repo: aqua.repo.to_owned(),
+            source,
+            platforms,
+            extensions: aqua.extensions.iter().map(|s| (*s).to_owned()).collect(),
+            invocation: EngineInvocationSpec::default(),
+            releases,
+        });
+    }
+
     save_engine_catalog(&catalog);
     catalog
 }
 
-fn fetch_repo_releases(
+#[derive(Debug, Deserialize)]
+struct GhTreeResponse {
+    #[serde(default)]
+    tree: Vec<GhTreeEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhTreeEntry {
+    path: String,
+}
+
+/// Queries `aquaproj/aqua-registry` and returns the set of `owner/repo` entries
+/// matching document, diagram, and publishing tools.
+fn fetch_aqua_doc_repo_set(client: &reqwest::blocking::Client) -> std::collections::HashSet<String> {
+    let url = "https://api.github.com/repos/aquaproj/aqua-registry/git/trees/main?recursive=1";
+    let Ok(resp) = client.get(url).send() else {
+        return std::collections::HashSet::new();
+    };
+    if !resp.status().is_success() {
+        return std::collections::HashSet::new();
+    }
+    let Ok(tree) = resp.json::<GhTreeResponse>() else {
+        return std::collections::HashSet::new();
+    };
+    tree.tree
+        .into_iter()
+        .filter_map(|e| {
+            let trimmed = e.path.strip_prefix("pkgs/")?;
+            let pkg = trimmed.strip_suffix("/registry.yaml")?;
+            let mut parts = pkg.split('/');
+            let owner = parts.next()?;
+            let repo = parts.next()?;
+            Some(format!("{owner}/{repo}"))
+        })
+        .collect()
+}
+
+fn infer_platforms_from_assets(assets: &[GhAsset]) -> EnginePlatformSupport {
+    let mut support = EnginePlatformSupport::default();
+    for a in assets {
+        let is_sig = Path::new(&a.name).extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("sha256")
+                || ext.eq_ignore_ascii_case("sig")
+                || ext.eq_ignore_ascii_case("asc")
+        });
+        if is_sig {
+            continue;
+        }
+        let lower = a.name.to_ascii_lowercase();
+        if lower.contains("linux") {
+            support.linux = true;
+        }
+        if lower.contains("darwin") || lower.contains("macos") || lower.contains("apple") {
+            support.macos = true;
+        }
+        if lower.contains("windows")
+            || lower.contains("win64")
+            || lower.contains("win32")
+            || lower.contains("-win-")
+            || lower.contains("_win_")
+        {
+            support.windows = true;
+        }
+    }
+    if !support.linux && !support.macos && !support.windows {
+        DEFAULT_PLATFORMS
+    } else {
+        support
+    }
+}
+
+fn fetch_repo_releases_and_platforms(
     client: &reqwest::blocking::Client,
     engine_id: &str,
     repo: &str,
-) -> Vec<EngineReleaseAsset> {
+) -> (Vec<EngineReleaseAsset>, EnginePlatformSupport) {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=8");
     let Ok(resp) = client.get(&url).send() else {
-        return Vec::new();
+        return (Vec::new(), DEFAULT_PLATFORMS);
     };
     if !resp.status().is_success() {
-        return Vec::new();
+        return (Vec::new(), DEFAULT_PLATFORMS);
     }
     let Ok(gh_releases) = resp.json::<Vec<GhRelease>>() else {
-        return Vec::new();
+        return (Vec::new(), DEFAULT_PLATFORMS);
     };
 
-    gh_releases
+    let stable: Vec<GhRelease> = gh_releases
         .into_iter()
         .filter(|r| !r.draft && !r.prerelease)
+        .collect();
+    let platforms = stable
+        .first()
+        .map_or(DEFAULT_PLATFORMS, |r| infer_platforms_from_assets(&r.assets));
+
+    let releases = stable
+        .into_iter()
         .filter_map(|r| {
             let asset = select_host_asset(engine_id, &r.assets)?;
             Some(EngineReleaseAsset {
@@ -419,23 +663,52 @@ fn fetch_repo_releases(
             })
         })
         .take(5)
-        .collect()
+        .collect();
+    (releases, platforms)
 }
 
 /// Returns candidate target substrings for the current host OS and CPU architecture.
 #[must_use]
 pub const fn host_asset_patterns(engine_id: &str) -> &'static [&'static str] {
-    if matches!(engine_id.as_bytes(), b"pandoc" | b"quarto" | b"hugo") {
+    if matches!(
+        engine_id.as_bytes(),
+        b"pandoc" | b"quarto" | b"hugo" | b"d2" | b"vale" | b"glow" | b"slides" | b"pandoc-crossref"
+    ) {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        return &["linux-amd64", "linux-64bit"];
+        return &["linux-amd64", "linux_amd64", "linux-64bit", "Linux_x86_64", "linux-x86_64"];
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        return &["linux-arm64"];
+        return &["linux-arm64", "linux_arm64", "Linux_arm64"];
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        return &["arm64-macOS", "macos-arm64", "macOS-universal", "darwin-universal", "macOS"];
+        return &[
+            "arm64-macOS",
+            "macos-arm64",
+            "darwin_arm64",
+            "darwin-arm64",
+            "Darwin_arm64",
+            "macOS-universal",
+            "darwin-universal",
+            "macOS",
+        ];
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        return &["x86_64-macOS", "macos-amd64", "macOS-universal", "darwin-universal", "macOS"];
+        return &[
+            "x86_64-macOS",
+            "macos-amd64",
+            "darwin_amd64",
+            "darwin-amd64",
+            "Darwin_x86_64",
+            "macOS-universal",
+            "darwin-universal",
+            "macOS",
+        ];
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        return &["windows-x86_64", "win-amd64", "windows-amd64", "windows-64bit"];
+        return &[
+            "windows-x86_64",
+            "win-amd64",
+            "windows-amd64",
+            "windows_amd64",
+            "Windows_x86_64",
+            "windows-64bit",
+        ];
         #[cfg(not(any(
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "aarch64"),
@@ -572,9 +845,16 @@ pub fn install_engine_toolchain_with_progress(
     asset_name: &str,
     mut on_progress: impl FnMut(EngineInstallProgress),
 ) -> Result<EngineToolchainManifest, DomainError> {
-    let spec = BUILTIN_ENGINES
+    let binary_stem = BUILTIN_ENGINES
         .iter()
         .find(|s| s.id == engine_id)
+        .map(|s| s.binary_name)
+        .or_else(|| {
+            AQUA_DOC_SPECS
+                .iter()
+                .find(|s| s.id == engine_id)
+                .map(|s| s.binary_name)
+        })
         .ok_or_else(|| DomainError::Infrastructure(format!("Unknown engine '{engine_id}'")))?;
 
     let clean_ver = version.trim();
@@ -616,9 +896,9 @@ pub fn install_engine_toolchain_with_progress(
     });
 
     let bin_file_name = if cfg!(windows) {
-        format!("{}.exe", spec.binary_name)
+        format!("{binary_stem}.exe")
     } else {
-        spec.binary_name.to_owned()
+        binary_stem.to_owned()
     };
 
     let binary_path = find_binary_recursive(&install_dir, &bin_file_name).ok_or_else(|| {
@@ -870,7 +1150,24 @@ mod tests {
         let ids: Vec<&str> = pkgs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["typst", "tectonic", "pandoc", "quarto", "mdbook", "zola", "hugo"]
+            vec![
+                "typst",
+                "tectonic",
+                "pandoc",
+                "quarto",
+                "mdbook",
+                "zola",
+                "hugo",
+                "d2",
+                "vale",
+                "lychee",
+                "glow",
+                "slides",
+                "presenterm",
+                "pandoc-crossref",
+                "mdbook-mermaid",
+                "typstyle",
+            ]
         );
     }
 
