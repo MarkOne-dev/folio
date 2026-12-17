@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use folio_core::{
+use folio_intelligence::analyzer::DiagnosticStore;
+use folio_kernel::{
     Analyzer, CompiledDocument, CoreError, Diagnostic, DocumentId, DocumentSnapshot,
     WorkspaceFileResolver,
 };
-use folio_intelligence::analyzer::DiagnosticStore;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::EngineRegistry;
+use super::EngineRegistry;
 
 /// Errors returned when communicating with a running [`FolioRuntime`].
 #[derive(Debug, Error)]

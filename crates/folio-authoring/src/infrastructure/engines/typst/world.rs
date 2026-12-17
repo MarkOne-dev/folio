@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use folio_core::{CoreError, DocumentSnapshot, WorkspaceFileResolver};
+use folio_kernel::{CoreError, DocumentSnapshot, WorkspaceFileResolver};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};

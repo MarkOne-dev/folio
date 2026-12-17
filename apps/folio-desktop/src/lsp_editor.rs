@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::diagnostics::UnifiedDiagnostic;
-use folio_core::Severity;
 use folio_intelligence::infrastructure::lsp::LspClientHandle;
+use folio_kernel::Severity;
 use gpui_kit::component::input::{
     CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, EditorState,
     HoverProvider, Rope, RopeExt as _,

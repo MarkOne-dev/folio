@@ -1,4 +1,4 @@
-use folio_core::{
+use folio_kernel::{
     CompiledDocument, CoreError, Diagnostic, DiagnosticCode, DiagnosticSource, DocumentEngine,
     DocumentFormat, DocumentId, DocumentSnapshot, EngineCapabilities, EngineId, ExportFormat,
     PreviewPage, RenderedContent, Severity, SourceSpan, WorkspaceFileResolver,
@@ -11,7 +11,7 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
-use crate::FolioTypstWorld;
+use super::FolioTypstWorld;
 
 /// Static engine identifier for Typst.
 pub const TYPST_ENGINE_ID: EngineId = EngineId::from_static("typst");

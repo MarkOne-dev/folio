@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use folio_core::{DocumentId, WorkspaceFileResolver};
-use folio_workspace::Workspace;
+use folio_authoring::workspace::Workspace;
+use folio_kernel::{DocumentId, WorkspaceFileResolver};
 
 /// A single matching line discovered inside a workspace document.
 #[derive(Debug, Clone, PartialEq, Eq)]

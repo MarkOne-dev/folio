@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use folio_core::Severity;
 use folio_kernel::DomainResult;
+use folio_kernel::Severity;
 
 /// Origin of a diagnostic item.
 #[derive(Debug, Clone, PartialEq, Eq)]

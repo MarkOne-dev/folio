@@ -1,4 +1,6 @@
-//! Application layer: Use cases for `folio-authoring`.
+//! Application layer: Use cases & compilation runtime for `folio-authoring`.
+
+pub mod runtime;
 
 use std::path::{Path, PathBuf};
 

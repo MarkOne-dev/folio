@@ -15,15 +15,18 @@ use folio_agent::infrastructure::threads::{
     PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs,
 };
 use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
-use folio_core::{
-    Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
-    Severity, WorkspaceFileResolver,
+use folio_authoring::runtime::{
+    EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, spawn_runtime,
 };
-use folio_engine_typst::{
+use folio_authoring::typst::{
     BundleInputFile, BundleItem, CalloutStyle, HeadingStyle, MarginPreset, PageOrientation,
     PaperSize, PdfBundleConfig, StyleCapabilities, TypstEngine, available_font_families,
     compile_bundle_items, discover_entry_typ, discover_style_template, export_bundle_items_pdf,
     inspect_style_typ, parse_entry_typ, parse_style_typ, update_entry_typ, update_style_typ,
+};
+use folio_authoring::workspace::{
+    TemplateRegistry, Workspace, WorkspaceEvent, WorkspaceWatcher, is_image_asset_path,
+    scaffold_project,
 };
 use folio_extensions::infrastructure::acp_registry::{
     AcpCompatibility, AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry,
@@ -42,8 +45,9 @@ use folio_extensions::infrastructure::lsp_registry::{
 };
 use folio_intelligence::analyzer::default_analyzer;
 use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
-use folio_runtime::{
-    EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, spawn_runtime,
+use folio_kernel::{
+    Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
+    Severity, WorkspaceFileResolver,
 };
 use folio_settings::config::{
     AutoSaveMode, DockSide, ExternalAgentConfig, FolioConfig, LocalePreference, McpServerConfig,
@@ -54,10 +58,6 @@ use folio_settings::i18n::{InMemoryCatalog, LocalizedMessage, Translator};
 use folio_vcs::{
     BranchInfo, CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider,
     layout_graph,
-};
-use folio_workspace::{
-    TemplateRegistry, Workspace, WorkspaceEvent, WorkspaceWatcher, is_image_asset_path,
-    scaffold_project,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
@@ -2077,7 +2077,7 @@ impl FolioShell {
             match engine.compile(&snapshot, &resolver) {
                 Ok(compiled) => {
                     if let Some(page) = compiled.pages().first()
-                        && let folio_core::RenderedContent::Svg(svg) = page.content()
+                        && let folio_kernel::RenderedContent::Svg(svg) = page.content()
                     {
                         Ok(Arc::new(gpui_kit::Image::from_bytes(
                             gpui_kit::ImageFormat::Svg,
@@ -2597,7 +2597,7 @@ impl FolioShell {
             .and_then(|rel| {
                 let id = DocumentId::from_path(rel);
                 ws.buffer(&id)
-                    .map(folio_workspace::DocumentBuffer::text)
+                    .map(folio_authoring::workspace::DocumentBuffer::text)
                     .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok())
             })
             .map_or_else(StyleCapabilities::all, |src| inspect_style_typ(&src));
@@ -2654,7 +2654,7 @@ impl FolioShell {
             let entry_id = DocumentId::from_path(entry_rel);
             let src = ws
                 .buffer(&entry_id)
-                .map(folio_workspace::DocumentBuffer::text)
+                .map(folio_authoring::workspace::DocumentBuffer::text)
                 .or_else(|| std::fs::read_to_string(ws.root().join(entry_rel)).ok())?;
             Some(parse_entry_typ(&src, entry_rel))
         });
@@ -2724,7 +2724,7 @@ impl FolioShell {
     }
 
     fn push_entries_from_parsed(
-        parsed: &folio_engine_typst::ParsedEntryTyp,
+        parsed: &folio_authoring::typst::ParsedEntryTyp,
         by_path: &mut HashMap<PathBuf, bool>,
         ordered: &mut Vec<PdfBundleEntry>,
     ) -> bool {
@@ -2797,7 +2797,7 @@ impl FolioShell {
             let style_id = DocumentId::from_path(style_rel);
             let style_src = ws
                 .buffer(&style_id)
-                .map(folio_workspace::DocumentBuffer::text)
+                .map(folio_authoring::workspace::DocumentBuffer::text)
                 .or_else(|| std::fs::read_to_string(ws.root().join(style_rel)).ok());
             if let Some(src) = style_src {
                 parse_style_typ(&src, &mut config);
@@ -2821,7 +2821,7 @@ impl FolioShell {
                 let doc_id = DocumentId::from_path(&rel);
                 if let Some(text) = ws
                     .buffer(&doc_id)
-                    .map(folio_workspace::DocumentBuffer::text)
+                    .map(folio_authoring::workspace::DocumentBuffer::text)
                     .or_else(|| std::fs::read_to_string(ws.root().join(&rel)).ok())
                 {
                     for pe in self.pane_editors.values() {
@@ -2944,7 +2944,7 @@ impl FolioShell {
             let style_id = DocumentId::from_path(style_rel);
             let existing = ws
                 .buffer(&style_id)
-                .map(folio_workspace::DocumentBuffer::text)
+                .map(folio_authoring::workspace::DocumentBuffer::text)
                 .or_else(|| std::fs::read_to_string(&style_abs).ok());
             if let Some(src) = existing {
                 let updated = update_style_typ(&src, &self.pdf_studio.config);
@@ -2963,7 +2963,7 @@ impl FolioShell {
             let entry_id = DocumentId::from_path(entry_rel);
             let existing = ws
                 .buffer(&entry_id)
-                .map(folio_workspace::DocumentBuffer::text)
+                .map(folio_authoring::workspace::DocumentBuffer::text)
                 .or_else(|| std::fs::read_to_string(&entry_abs).ok());
             if let Some(src) = existing {
                 let mut ordered_includes = Vec::new();
@@ -3008,7 +3008,7 @@ impl FolioShell {
             let doc_id = DocumentId::from_path(entry_rel);
             if let Some(content) = ws
                 .buffer(&doc_id)
-                .map(folio_workspace::DocumentBuffer::text)
+                .map(folio_authoring::workspace::DocumentBuffer::text)
                 .or_else(|| std::fs::read_to_string(ws.root().join(entry_rel)).ok())
             {
                 return vec![BundleItem::File(BundleInputFile {
@@ -3029,7 +3029,7 @@ impl FolioShell {
                 let doc_id = DocumentId::from_path(&entry.relative_path);
                 let content = ws
                     .buffer(&doc_id)
-                    .map(folio_workspace::DocumentBuffer::text)
+                    .map(folio_authoring::workspace::DocumentBuffer::text)
                     .or_else(|| {
                         std::fs::read_to_string(ws.root().join(&entry.relative_path)).ok()
                     })?;
@@ -3508,7 +3508,7 @@ impl FolioShell {
                     if self.pdf_studio.style_template.as_deref() == Some(rel.as_path()) {
                         let style_src = ws
                             .buffer(&DocumentId::from_path(rel))
-                            .map(folio_workspace::DocumentBuffer::text)
+                            .map(folio_authoring::workspace::DocumentBuffer::text)
                             .or_else(|| std::fs::read_to_string(ws.root().join(rel)).ok());
                         if let Some(src) = style_src {
                             self.pdf_studio.style_caps = inspect_style_typ(&src);
@@ -3543,7 +3543,7 @@ impl FolioShell {
         for doc_id in pending {
             if let Some(text) = ws
                 .buffer(&doc_id)
-                .map(folio_workspace::DocumentBuffer::text)
+                .map(folio_authoring::workspace::DocumentBuffer::text)
             {
                 for pe in self.pane_editors.values() {
                     if pe.doc_id.as_ref() == Some(&doc_id) {
@@ -3848,7 +3848,7 @@ impl FolioShell {
                 let abs_path = workspace.root().join(doc_id.as_str());
                 let text = workspace
                     .buffer(doc_id)
-                    .map(folio_workspace::DocumentBuffer::text)
+                    .map(folio_authoring::workspace::DocumentBuffer::text)
                     .unwrap_or_default();
                 self.notify_lsp_document(&abs_path, &text, true, cx);
             }
@@ -3869,7 +3869,7 @@ impl FolioShell {
             .as_ref()
             .zip(active.as_ref())
             .and_then(|(ws, id)| ws.buffer(id))
-            .is_some_and(folio_workspace::DocumentBuffer::is_dirty)
+            .is_some_and(folio_authoring::workspace::DocumentBuffer::is_dirty)
     }
 
     fn active_format_label(&self) -> Option<String> {
@@ -4749,7 +4749,7 @@ impl FolioShell {
         let active_ws = self
             .workspace
             .as_ref()
-            .map(folio_workspace::Workspace::root);
+            .map(folio_authoring::workspace::Workspace::root);
 
         let active_provider = AgentProviderKind::from_id(&self.config.agent.provider);
         let active_model = if self.config.agent.model.trim().is_empty() {
@@ -8543,7 +8543,7 @@ impl FolioShell {
                     .workspace
                     .as_ref()
                     .and_then(|ws| ws.buffer(doc_id))
-                    .is_some_and(folio_workspace::DocumentBuffer::is_dirty);
+                    .is_some_and(folio_authoring::workspace::DocumentBuffer::is_dirty);
 
             let tab_icon_asset = if is_preview {
                 None
@@ -10988,7 +10988,7 @@ impl FolioShell {
         let ws_root = self
             .workspace
             .as_ref()
-            .map(folio_workspace::Workspace::root);
+            .map(folio_authoring::workspace::Workspace::root);
         unify_diagnostics(
             &self.diagnostics,
             &self.lsp_diagnostics,
@@ -13015,7 +13015,7 @@ impl WorkspaceFileResolver for WorkspaceDiskResolver {
         false
     }
 
-    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, folio_core::CoreError> {
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, folio_kernel::CoreError> {
         let normalized = path.strip_prefix("/").unwrap_or(path);
         if let Some(bytes) = self.open_buffers.get(normalized) {
             return Ok(bytes.clone());
@@ -13030,7 +13030,7 @@ impl WorkspaceFileResolver for WorkspaceDiskResolver {
                 return Ok(bytes);
             }
         }
-        Err(folio_core::CoreError::EngineFailure {
+        Err(folio_kernel::CoreError::EngineFailure {
             engine: "typst".to_owned(),
             reason: format!("file not found: {}", path.display()),
         })

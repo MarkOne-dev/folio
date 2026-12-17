@@ -3,7 +3,7 @@ use std::sync::mpsc::{self, Receiver};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::WorkspaceError;
+use super::WorkspaceError;
 
 /// Directories ignored when translating filesystem watcher notifications.
 const IGNORED_COMPONENTS: &[&str] = &[".git", "target", "node_modules"];

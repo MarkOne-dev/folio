@@ -1,10 +1,10 @@
-//! Compact Zed-style "New Project" modal backed by `folio_workspace::TemplateRegistry`.
+//! Compact Zed-style "New Project" modal backed by `folio_authoring::workspace::TemplateRegistry`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
-use folio_workspace::{TemplateFile, TemplateRegistry};
+use folio_authoring::workspace::{TemplateFile, TemplateRegistry};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

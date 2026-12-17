@@ -6,7 +6,6 @@
 
 mod catalog;
 pub mod locales;
-mod message;
 
 pub use catalog::{InMemoryCatalog, LocaleId, MessageCatalog, MessageEntry, Translator};
-pub use message::{LocalizedMessage, MessageArg, MessageArgs, MessageKey};
+pub use folio_kernel::i18n::{LocalizedMessage, MessageArg, MessageArgs, MessageKey};

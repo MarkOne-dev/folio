@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use folio_core::DocumentId;
+use folio_kernel::DocumentId;
 
 /// A single visible row produced by flattening an expanded [`FileTree`].
 #[derive(Debug, Clone, PartialEq, Eq)]

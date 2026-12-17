@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use folio_core::{Diagnostic, DiagnosticSource, Severity, SourcePosition, SourceSpan};
 use folio_intelligence::infrastructure::lsp::LspDiagnosticItem;
+use folio_kernel::{Diagnostic, DiagnosticSource, Severity, SourcePosition, SourceSpan};
 use folio_settings::i18n::LocalizedMessage;
 use gpui_kit::SharedString;
 
@@ -218,7 +218,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folio_core::{DiagnosticCode, DocumentId, SourceSpan};
+    use folio_kernel::{DiagnosticCode, DocumentId, SourceSpan};
 
     fn make_folio_diag(
         doc: &str,

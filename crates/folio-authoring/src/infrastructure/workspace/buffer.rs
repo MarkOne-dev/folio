@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use folio_core::{DocumentFormat, DocumentId, DocumentSnapshot};
+use folio_kernel::{DocumentFormat, DocumentId, DocumentSnapshot};
 use ropey::Rope;
 
-use crate::WorkspaceError;
+use super::WorkspaceError;
 
 /// An editable in-memory document buffer backed by a [`Rope`].
 #[derive(Debug, Clone)]

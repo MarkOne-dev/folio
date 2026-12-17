@@ -3,9 +3,9 @@
 mod orchestrator;
 mod registry;
 
-pub use folio_core;
+pub use crate::workspace;
 pub use folio_intelligence::analyzer;
-pub use folio_workspace;
+pub use folio_kernel;
 pub use orchestrator::{
     FolioRuntimeHandle, RuntimeCommand, RuntimeError, RuntimeEvent, SnapshotResolver, spawn_runtime,
 };

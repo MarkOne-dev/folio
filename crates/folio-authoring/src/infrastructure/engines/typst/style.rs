@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::{
+use super::{
     CalloutStyle, HeadingStyle, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
 };
 

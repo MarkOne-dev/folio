@@ -1,6 +1,6 @@
 //! Recursive split-pane tree model for draggable editor and preview tabs.
 
-use folio_core::DocumentId;
+use folio_kernel::DocumentId;
 
 /// Stable identifier for a leaf or split node inside [`PaneTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use folio_core::{DocumentEngine, DocumentFormat};
+use folio_kernel::{DocumentEngine, DocumentFormat};
 
 /// Thread-safe registry of document engines dispatched by [`DocumentFormat`] or path extension.
 #[derive(Default, Clone)]

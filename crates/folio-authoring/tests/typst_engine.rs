@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use folio_core::{
+use folio_authoring::typst::TypstEngine;
+use folio_kernel::{
     CoreError, DiagnosticSource, DocumentEngine, DocumentFormat, DocumentId, DocumentSnapshot,
     ExportFormat, RenderedContent, Severity, WorkspaceFileResolver,
 };
-use folio_engine_typst::TypstEngine;
 use folio_settings::i18n::{Translator, locales};
 
 struct InMemoryFiles {

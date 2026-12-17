@@ -3,14 +3,14 @@
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
-use folio_core::{
+use folio_kernel::{
     CompiledDocument, CoreError, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId,
     DocumentSnapshot, ExportFormat, WorkspaceFileResolver,
 };
 use typst_layout::PagedDocument;
 
-use crate::engine::map_diagnostic;
-use crate::{FolioTypstWorld, TypstEngine};
+use super::engine::map_diagnostic;
+use super::{FolioTypstWorld, TypstEngine};
 
 /// Standard paper dimensions supported by Folio PDF Studio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

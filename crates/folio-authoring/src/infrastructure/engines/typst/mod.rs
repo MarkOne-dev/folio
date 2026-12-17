@@ -12,7 +12,7 @@ pub use bundle::{
     export_bundle_items_pdf, export_bundle_pdf, markdown_to_typst,
 };
 pub use engine::{TYPST_ENGINE_ID, TypstEngine};
-pub use folio_core;
+pub use folio_kernel;
 pub use style::{
     ParsedEntryTyp, StyleCapabilities, discover_entry_typ, discover_style_template,
     enable_folio_theme_in_style_typ, inspect_style_typ, parse_entry_typ, parse_style_typ,

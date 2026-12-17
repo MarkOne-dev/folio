@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use folio_core::{
+use folio_kernel::{
     Diagnostic, DiagnosticCode, DiagnosticRule, DiagnosticSource, DocumentFormat, DocumentSnapshot,
     Severity, SourceSpan, WorkspaceFileResolver,
 };
@@ -451,7 +451,7 @@ impl DiagnosticRule for PortablePathRule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folio_core::{CoreError, DocumentId};
+    use folio_kernel::{CoreError, DocumentId};
 
     struct EmptyResolver;
     impl WorkspaceFileResolver for EmptyResolver {
