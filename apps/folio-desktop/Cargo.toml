@@ -17,6 +17,7 @@ cpal = "0.15"
 dirs.workspace = true
 folio-agent.workspace = true
 folio-analyzer.workspace = true
+folio-authoring.workspace = true
 folio-config.workspace = true
 folio-core.workspace = true
 folio-engine-typst.workspace = true
