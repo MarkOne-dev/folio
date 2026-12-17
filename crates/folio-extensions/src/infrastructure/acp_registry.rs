@@ -8,7 +8,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::AgentError;
+use folio_kernel::DomainError;
 
 /// Official CDN endpoint for the open Agent Client Protocol registry.
 pub const ACP_REGISTRY_URL: &str =
@@ -540,8 +540,8 @@ pub const fn current_target_key() -> &'static str {
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] if both network fetch and local cached manifests fail.
-pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, AgentError> {
+/// Returns [`DomainError`] if both network fetch and local cached manifests fail.
+pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, DomainError> {
     let cache_path = folio_acp_root().join("registry.json");
 
     if let Ok(client) = reqwest::blocking::Client::builder()
@@ -573,7 +573,7 @@ pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, AgentError> {
         return Ok(manifest);
     }
 
-    Err(AgentError::Provider(
+    Err(DomainError::Infrastructure(
         "Unable to load ACP Registry (network unreachable and no local cache).".to_owned(),
     ))
 }
@@ -642,21 +642,21 @@ pub fn resolve_installed_acp_command(agent: &AcpRegistryAgent) -> Option<AcpReso
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] on unsupported target, download failure, or extraction error.
-pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand, AgentError> {
+/// Returns [`DomainError`] on unsupported target, download failure, or extraction error.
+pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand, DomainError> {
     if let Some(existing) = resolve_installed_acp_command(agent) {
         return Ok(existing);
     }
     match agent.check_compatibility() {
         AcpCompatibility::Supported => {}
         AcpCompatibility::UnsupportedPlatform { reason } => {
-            return Err(AgentError::Config(format!(
+            return Err(DomainError::Validation(format!(
                 "{} is not compatible with this system: {reason}",
                 agent.name
             )));
         }
         AcpCompatibility::MissingTool { tool } => {
-            return Err(AgentError::Config(format!(
+            return Err(DomainError::Validation(format!(
                 "{} requires `{tool}` on PATH to run",
                 agent.name
             )));
@@ -672,20 +672,20 @@ pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand,
             .user_agent("Folio/0.1")
             .timeout(std::time::Duration::from_secs(120))
             .build()
-            .map_err(|err| AgentError::Provider(err.to_string()))?;
+            .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
         let resp = client
             .get(&bin.archive)
             .send()
-            .map_err(|err| AgentError::Provider(format!("Download failed: {err}")))?;
+            .map_err(|err| DomainError::Infrastructure(format!("Download failed: {err}")))?;
         if !resp.status().is_success() {
-            return Err(AgentError::Provider(format!(
+            return Err(DomainError::Infrastructure(format!(
                 "Download failed with HTTP {}",
                 resp.status()
             )));
         }
         let bytes = resp
             .bytes()
-            .map_err(|err| AgentError::Provider(format!("Read archive failed: {err}")))?;
+            .map_err(|err| DomainError::Infrastructure(format!("Read archive failed: {err}")))?;
 
         let archive_name = if Path::new(&bin.archive)
             .extension()
@@ -704,7 +704,7 @@ pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand,
         let rel_cmd = bin.cmd.trim_start_matches("./");
         let cmd_path = dest_dir.join(rel_cmd);
         if !cmd_path.is_file() {
-            return Err(AgentError::Config(format!(
+            return Err(DomainError::Validation(format!(
                 "Expected executable '{}' not found after extraction",
                 cmd_path.display()
             )));
@@ -736,7 +736,7 @@ pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand,
         }
     }
 
-    Err(AgentError::Config(format!(
+    Err(DomainError::Validation(format!(
         "No compatible ACP distribution found for {} on {target}",
         agent.id
     )))
@@ -746,8 +746,8 @@ pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand,
 ///
 /// # Errors
 ///
-/// Returns [`AgentError::Io`] if removal fails.
-pub fn remove_acp_agent(id: &str) -> Result<(), AgentError> {
+/// Returns [`DomainError::Infrastructure`] if removal fails.
+pub fn remove_acp_agent(id: &str) -> Result<(), DomainError> {
     let dir = folio_acp_root().join(id);
     if dir.exists() {
         fs::remove_dir_all(dir)?;
@@ -755,7 +755,7 @@ pub fn remove_acp_agent(id: &str) -> Result<(), AgentError> {
     Ok(())
 }
 
-fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), AgentError> {
+fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), DomainError> {
     let is_zip = archive_path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
@@ -775,7 +775,7 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), AgentErro
             .status()?
     };
     if !status.success() {
-        return Err(AgentError::Config(format!(
+        return Err(DomainError::Validation(format!(
             "Failed to extract archive {}",
             archive_path.display()
         )));

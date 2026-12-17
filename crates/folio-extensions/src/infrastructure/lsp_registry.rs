@@ -11,7 +11,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::AgentError;
+use folio_kernel::DomainError;
 
 /// Official `mason-org/mason-registry` latest release archive URL.
 pub const MASON_REGISTRY_ZIP_URL: &str =
@@ -386,25 +386,25 @@ pub fn load_cached_lsp_registry() -> Vec<LspRegistryPackage> {
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] if downloading, unzipping, or parsing fails.
-pub fn fetch_lsp_registry() -> Result<Vec<LspRegistryPackage>, AgentError> {
+/// Returns [`DomainError`] if downloading, unzipping, or parsing fails.
+pub fn fetch_lsp_registry() -> Result<Vec<LspRegistryPackage>, DomainError> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("Folio-LSP-Client/0.1")
         .build()
-        .map_err(|err| AgentError::Provider(err.to_string()))?;
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
 
     let bytes = client
         .get(MASON_REGISTRY_ZIP_URL)
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|err| AgentError::Provider(format!("LSP registry fetch failed: {err}")))?
+        .map_err(|err| DomainError::Infrastructure(format!("LSP registry fetch failed: {err}")))?
         .bytes()
-        .map_err(|err| AgentError::Provider(err.to_string()))?;
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
 
     let raw_json = extract_registry_json_from_zip(&bytes)?;
     let raw_items: Vec<serde_json::Value> = serde_json::from_str(&raw_json)
-        .map_err(|err| AgentError::Provider(format!("Invalid LSP registry JSON: {err}")))?;
+        .map_err(|err| DomainError::Infrastructure(format!("Invalid LSP registry JSON: {err}")))?;
 
     let mut lsp_pkgs: Vec<LspRegistryPackage> = raw_items
         .into_iter()
@@ -425,7 +425,7 @@ pub fn fetch_lsp_registry() -> Result<Vec<LspRegistryPackage>, AgentError> {
     Ok(lsp_pkgs)
 }
 
-fn extract_registry_json_from_zip(zip_bytes: &[u8]) -> Result<String, AgentError> {
+fn extract_registry_json_from_zip(zip_bytes: &[u8]) -> Result<String, DomainError> {
     let tmp = std::env::temp_dir().join(format!("folio-mason-reg-{}.zip", std::process::id()));
     fs::write(&tmp, zip_bytes)?;
     let out_dir = std::env::temp_dir().join(format!("folio-mason-reg-out-{}", std::process::id()));
@@ -447,7 +447,7 @@ fn extract_registry_json_from_zip(zip_bytes: &[u8]) -> Result<String, AgentError
     let json_path = out_dir.join("registry.json");
     let result = match status {
         Ok(s) if s.success() && json_path.exists() => {
-            fs::read_to_string(&json_path).map_err(AgentError::from)
+            fs::read_to_string(&json_path).map_err(DomainError::from)
         }
         _ => extract_single_stored_or_deflate_from_zip(zip_bytes),
     };
@@ -455,10 +455,10 @@ fn extract_registry_json_from_zip(zip_bytes: &[u8]) -> Result<String, AgentError
     result
 }
 
-fn extract_single_stored_or_deflate_from_zip(bytes: &[u8]) -> Result<String, AgentError> {
+fn extract_single_stored_or_deflate_from_zip(bytes: &[u8]) -> Result<String, DomainError> {
     // Fallback message when `unzip` is unavailable.
     let _ = Cursor::new(bytes);
-    Err(AgentError::Provider(
+    Err(DomainError::Infrastructure(
         "Failed to extract registry.json (ensure `unzip` is installed).".to_owned(),
     ))
 }
@@ -537,25 +537,26 @@ pub fn resolve_lsp_command(pkg: &LspRegistryPackage) -> Option<LspResolvedComman
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] if no compatible distribution exists or installation fails.
-pub fn install_lsp_package(pkg: &LspRegistryPackage) -> Result<LspResolvedCommand, AgentError> {
+/// Returns [`DomainError`] if no compatible distribution exists or installation fails.
+pub fn install_lsp_package(pkg: &LspRegistryPackage) -> Result<LspResolvedCommand, DomainError> {
     match pkg.check_compatibility() {
         LspCompatibility::Supported => {}
         LspCompatibility::UnsupportedPlatform { reason } => {
-            return Err(AgentError::Provider(format!(
+            return Err(DomainError::Infrastructure(format!(
                 "{} is not compatible with this system: {reason}",
                 pkg.name
             )));
         }
         LspCompatibility::MissingTool { tool } => {
-            return Err(AgentError::Provider(format!(
+            return Err(DomainError::Infrastructure(format!(
                 "{} requires `{tool}` on PATH to install",
                 pkg.name
             )));
         }
     }
-    let root = lsp_install_root()
-        .ok_or_else(|| AgentError::Provider("Cannot determine local data directory".to_owned()))?;
+    let root = lsp_install_root().ok_or_else(|| {
+        DomainError::Infrastructure("Cannot determine local data directory".to_owned())
+    })?;
     let pkg_dir = root.join(&pkg.name);
     let _ = fs::remove_dir_all(&pkg_dir);
     fs::create_dir_all(&pkg_dir)?;
@@ -569,14 +570,14 @@ pub fn install_lsp_package(pkg: &LspRegistryPackage) -> Result<LspResolvedComman
         install_cargo_package(rest, &pkg_dir)?;
     } else {
         let _ = fs::remove_dir_all(&pkg_dir);
-        return Err(AgentError::Provider(format!(
+        return Err(DomainError::Infrastructure(format!(
             "Unsupported LSP source `{purl}` for {}",
             pkg.name
         )));
     }
 
     resolve_lsp_command(pkg).ok_or_else(|| {
-        AgentError::Provider(format!(
+        DomainError::Infrastructure(format!(
             "Installed {} but could not locate executable binary",
             pkg.name
         ))
@@ -587,8 +588,8 @@ pub fn install_lsp_package(pkg: &LspRegistryPackage) -> Result<LspResolvedComman
 ///
 /// # Errors
 ///
-/// Returns [`AgentError`] if directory deletion fails.
-pub fn uninstall_lsp_package(name: &str) -> Result<(), AgentError> {
+/// Returns [`DomainError`] if directory deletion fails.
+pub fn uninstall_lsp_package(name: &str) -> Result<(), DomainError> {
     let Some(root) = lsp_install_root() else {
         return Ok(());
     };
@@ -603,10 +604,10 @@ fn install_github_release(
     pkg: &LspRegistryPackage,
     purl_rest: &str,
     pkg_dir: &Path,
-) -> Result<(), AgentError> {
+) -> Result<(), DomainError> {
     let (repo_path, version_raw) = purl_rest
         .split_once('@')
-        .ok_or_else(|| AgentError::Provider(format!("Invalid GitHub PURL: {purl_rest}")))?;
+        .ok_or_else(|| DomainError::Infrastructure(format!("Invalid GitHub PURL: {purl_rest}")))?;
     let version = version_raw
         .split('?')
         .next()
@@ -615,7 +616,7 @@ fn install_github_release(
     let tag_candidates = [version_raw.split('?').next().unwrap_or(version_raw)];
 
     let asset = find_matching_asset(pkg).ok_or_else(|| {
-        AgentError::Provider(format!(
+        DomainError::Infrastructure(format!(
             "No compatible release asset for {} on {:?}",
             pkg.name,
             current_mason_targets()
@@ -625,7 +626,7 @@ fn install_github_release(
         .file
         .as_ref()
         .and_then(MasonAssetFile::as_str)
-        .ok_or_else(|| AgentError::Provider("Missing asset file name".to_owned()))?;
+        .ok_or_else(|| DomainError::Infrastructure("Missing asset file name".to_owned()))?;
     let file_name = file_tpl.replace("{{version}}", version);
 
     let url = format!(
@@ -636,15 +637,15 @@ fn install_github_release(
         .timeout(std::time::Duration::from_secs(120))
         .user_agent("Folio-LSP-Client/0.1")
         .build()
-        .map_err(|err| AgentError::Provider(err.to_string()))?;
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
 
     let bytes = client
         .get(&url)
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|err| AgentError::Provider(format!("Download failed ({url}): {err}")))?
+        .map_err(|err| DomainError::Infrastructure(format!("Download failed ({url}): {err}")))?
         .bytes()
-        .map_err(|err| AgentError::Provider(err.to_string()))?;
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
 
     let bin_name = primary_binary_name(pkg).unwrap_or(pkg.name.as_str());
     let file_path = Path::new(&file_name);
@@ -670,9 +671,9 @@ fn install_github_release(
             .arg("-df")
             .arg(&gz_path)
             .status()
-            .map_err(AgentError::from)?;
+            .map_err(DomainError::from)?;
         if !status.success() {
-            return Err(AgentError::Provider(
+            return Err(DomainError::Infrastructure(
                 "Failed to decompress .gz asset".to_owned(),
             ));
         }
@@ -696,7 +697,7 @@ fn install_github_release(
     Ok(())
 }
 
-fn install_npm_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), AgentError> {
+fn install_npm_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), DomainError> {
     let spec = purl_rest.split('?').next().unwrap_or(purl_rest);
     let decoded = spec.replace("%40", "@");
     let status = Command::new("npm")
@@ -707,16 +708,16 @@ fn install_npm_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), AgentError
         .arg(pkg_dir)
         .arg(&decoded)
         .status()
-        .map_err(|err| AgentError::Provider(format!("Failed to run npm: {err}")))?;
+        .map_err(|err| DomainError::Infrastructure(format!("Failed to run npm: {err}")))?;
     if !status.success() {
-        return Err(AgentError::Provider(format!(
+        return Err(DomainError::Infrastructure(format!(
             "npm install failed for {decoded}"
         )));
     }
     Ok(())
 }
 
-fn install_cargo_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), AgentError> {
+fn install_cargo_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), DomainError> {
     let (crate_name, ver) = purl_rest
         .split_once('@')
         .map_or((purl_rest, None), |(c, v)| (c, Some(v)));
@@ -728,11 +729,11 @@ fn install_cargo_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), AgentErr
     if let Some(v) = ver {
         cmd.arg("--version").arg(v.trim_start_matches('v'));
     }
-    let status = cmd
-        .status()
-        .map_err(|err| AgentError::Provider(format!("Failed to run cargo install: {err}")))?;
+    let status = cmd.status().map_err(|err| {
+        DomainError::Infrastructure(format!("Failed to run cargo install: {err}"))
+    })?;
     if !status.success() {
-        return Err(AgentError::Provider(format!(
+        return Err(DomainError::Infrastructure(format!(
             "cargo install failed for {crate_name}"
         )));
     }
@@ -807,7 +808,7 @@ fn find_executable_in_dir(dir: &Path, bin_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn extract_zip(archive: &Path, dest: &Path) -> Result<(), AgentError> {
+fn extract_zip(archive: &Path, dest: &Path) -> Result<(), DomainError> {
     #[cfg(target_os = "windows")]
     let status = Command::new("powershell")
         .args(["-NoProfile", "-Command"])
@@ -825,14 +826,14 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), AgentError> {
         .arg(dest)
         .status()?;
     if !status.success() {
-        return Err(AgentError::Provider(
+        return Err(DomainError::Infrastructure(
             "Failed to extract .zip LSP archive".to_owned(),
         ));
     }
     Ok(())
 }
 
-fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), AgentError> {
+fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), DomainError> {
     let status = Command::new("tar")
         .arg("-xzf")
         .arg(archive)
@@ -840,7 +841,7 @@ fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), AgentError> {
         .arg(dest)
         .status()?;
     if !status.success() {
-        return Err(AgentError::Provider(
+        return Err(DomainError::Infrastructure(
             "Failed to extract .tar.gz LSP archive".to_owned(),
         ));
     }

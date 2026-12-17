@@ -11,6 +11,8 @@ dirs.workspace = true
 folio-core.workspace = true
 folio-config.workspace = true
 folio-engine-typst.workspace = true
+folio-extensions.workspace = true
+folio-kernel.workspace = true
 folio-workspace.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde.workspace = true
