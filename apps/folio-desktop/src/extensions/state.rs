@@ -1,12 +1,16 @@
 //! Presentation/application state for the Extensions bounded context.
 
 use crate::extensions::syntax_theme::apply_folio_highlight_theme;
-use crate::extensions::themes::apply_named_or_mode_theme;
+use crate::extensions::themes::{apply_named_or_mode_theme, user_themes_dir};
 use crate::shell::FolioShell;
 use folio_extensions::infrastructure::icon_theme_registry::{
     ZedIconThemeExtension, discover_installed_icon_theme_ids, fetch_icon_theme_registry,
     install_icon_theme_package, list_installed_icon_theme_variants, load_installed_icon_theme,
     uninstall_icon_theme_package,
+};
+use folio_extensions::infrastructure::theme_registry::{
+    ZedThemeExtension, discover_installed_theme_ids, fetch_theme_registry,
+    install_zed_theme_package, uninstall_zed_theme_package,
 };
 use folio_settings::config::ThemePreference;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
@@ -211,6 +215,93 @@ impl FolioShell {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn refresh_theme_registry(&mut self, cx: &mut Context<Self>) {
+        if self.theme_refreshing {
+            return;
+        }
+        self.theme_refreshing = true;
+        self.theme_registry_status = Some("Fetching Zed Themes…".to_owned());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_theme_registry() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.theme_refreshing = false;
+                let dir = user_themes_dir();
+                match res {
+                    Ok(exts) => {
+                        shell.installed_theme_ids = discover_installed_theme_ids(&dir);
+                        shell.theme_registry_status =
+                            Some(format!("Loaded {} theme packs from zed.dev", exts.len()));
+                        shell.theme_registry = exts;
+                    }
+                    Err(err) => {
+                        shell.theme_registry_status = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn install_zed_theme(
+        &mut self,
+        ext: ZedThemeExtension,
+        cx: &mut Context<Self>,
+    ) {
+        let id = ext.id.clone();
+        let name = ext.name.clone();
+        if self.installing_theme_ids.contains(&id) {
+            return;
+        }
+        self.installing_theme_ids.insert(id.clone());
+        self.theme_registry_status = Some(format!("Installing {name}…"));
+        cx.notify();
+        let themes_dir = user_themes_dir();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { install_zed_theme_package(&ext, &themes_dir) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.installing_theme_ids.remove(&id);
+                match res {
+                    Ok((family_json, names)) => {
+                        let _ = ThemeRegistry::global_mut(cx).load_themes_from_str(&family_json);
+                        shell.installed_theme_ids = discover_installed_theme_ids(&user_themes_dir());
+                        let summary = names.first().cloned().unwrap_or(name.clone());
+                        shell.theme_registry_status = Some(format!(
+                            "Installed {name} ({} variants, e.g. {summary})",
+                            names.len()
+                        ));
+                    }
+                    Err(err) => {
+                        shell.theme_registry_status = Some(format!("Failed {name}: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn uninstall_zed_theme(&mut self, ext_id: &str, cx: &mut Context<Self>) {
+        let dir = user_themes_dir();
+        match uninstall_zed_theme_package(ext_id, &dir) {
+            Ok(()) => {
+                self.installed_theme_ids = discover_installed_theme_ids(&dir);
+                self.theme_registry_status = Some(format!("Removed theme pack {ext_id}"));
+            }
+            Err(err) => {
+                self.theme_registry_status = Some(format!("Remove failed: {err}"));
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn uninstall_icon_theme(&mut self, id: &str, cx: &mut Context<Self>) {
