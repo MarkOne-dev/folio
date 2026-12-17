@@ -12,6 +12,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
@@ -459,22 +460,16 @@ pub(super) fn render_context_meter<V: 'static>(
         .gap_2()
         .cursor_default()
         .child(
-            div()
-                .w(px(64.0))
-                .h(px(4.0))
-                .rounded_full()
-                .bg(cx.theme().muted)
-                .child(
-                    div()
-                        .h_full()
-                        .w(px((pct / 100.0) * 64.0))
-                        .rounded_full()
-                        .bg(if pct > 80.0 {
-                            cx.theme().warning
-                        } else {
-                            cx.theme().primary
-                        }),
-                ),
+            div().w(px(64.0)).child(
+                Progress::new("agent-context-progress")
+                    .xsmall()
+                    .value(pct)
+                    .color(if pct > 80.0 {
+                        cx.theme().warning
+                    } else {
+                        cx.theme().primary
+                    }),
+            ),
         )
         .child(
             div()

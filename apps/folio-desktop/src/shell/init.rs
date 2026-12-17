@@ -482,6 +482,7 @@ impl FolioShell {
             engine_catalog,
             engine_refreshing: false,
             engine_installing: BTreeSet::new(),
+            engine_install_progress: HashMap::new(),
             engine_status: None,
             active_engine_binaries,
             active_workspace_root,

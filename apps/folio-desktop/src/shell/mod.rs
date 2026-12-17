@@ -9,7 +9,8 @@ use folio_agent::infrastructure::acp::AcpSessionHandle;
 use folio_authoring::runtime::{FolioRuntimeHandle, RuntimeEvent};
 use folio_authoring::workspace::{TemplateRegistry, Workspace, WorkspaceWatcher};
 use folio_extensions::infrastructure::engine_registry::{
-    EngineRegistryPackage, EngineToolchainSource, list_installed_engine_versions,
+    EngineInstallProgress, EngineRegistryPackage, EngineToolchainSource,
+    list_installed_engine_versions,
 };
 use folio_extensions::infrastructure::icon_theme_registry::{
     InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
@@ -123,6 +124,7 @@ pub struct FolioShell {
     pub(crate) engine_catalog: Vec<EngineRegistryPackage>,
     pub(crate) engine_refreshing: bool,
     pub(crate) engine_installing: BTreeSet<String>,
+    pub(crate) engine_install_progress: HashMap<String, EngineInstallProgress>,
     pub(crate) engine_status: Option<String>,
     pub(crate) active_engine_binaries: HashMap<String, Arc<RwLock<Option<PathBuf>>>>,
     pub(crate) active_workspace_root: Arc<RwLock<Option<PathBuf>>>,
@@ -557,6 +559,7 @@ impl Render for FolioShell {
                         dropdown_open: self.new_project_engine_dropdown.as_deref()
                             == Some(engine_id),
                         installing: self.engine_installing.contains(engine_id),
+                        install_progress: self.engine_install_progress.get(engine_id).copied(),
                     }
                 })
                 .collect();
