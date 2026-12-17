@@ -235,6 +235,42 @@ pub fn design_preview_cache_path(engine_id: &str, pkg_id: &str, version: &str) -
         .join(format!("{pkg_id}-{version}.png"))
 }
 
+/// Builds a fast, self-contained sample document for `(engine_id, category)` with `pkg.style_snippet` applied.
+///
+/// Designed to be engine-extensible so any motor (`typst`, `tectonic`, `quarto`, `pandoc`)
+/// can render consistent category previews in memory.
+#[must_use]
+pub fn build_engine_category_sample(
+    engine_id: &str,
+    category: DesignPackageCategory,
+    pkg: &DesignLibraryPackage,
+) -> Option<String> {
+    if engine_id != "typst" {
+        return None;
+    }
+    let body = match category {
+        DesignPackageCategory::Callouts => {
+            "= Callout Preview\n\n#rect(width: 100%, inset: 8pt, radius: 4pt, stroke: blue)[*Note:* Styled container preview.]\n\nSample paragraph below."
+        }
+        DesignPackageCategory::CodeBlocks => {
+            "= Code Preview\n\n```rust\nfn render(doc: &str) -> bool {\n    !doc.is_empty()\n}\n```"
+        }
+        DesignPackageCategory::Tables => {
+            "= Table Preview\n\n#table(\n  columns: (auto, 1fr, auto),\n  [*Item*], [*Description*], [*Status*],\n  [Typst], [Fast compiler], [Ready],\n  [Folio], [Docs IDE], [Active],\n)"
+        }
+        DesignPackageCategory::Diagrams => {
+            "= Diagram & Visual\n\n#align(center)[#box(inset: 10pt, stroke: teal, radius: 4pt)[Input -> Engine -> PDF]]"
+        }
+        DesignPackageCategory::Other => {
+            "= Document Preview\n\nClean typography and layout preview.\n\n- Structured headings\n- Consistent spacing\n\n#quote(block: true)[Styled with Typst Universe.]"
+        }
+    };
+    Some(format!(
+        "#set page(width: 240pt, height: auto, margin: 8pt)\n{}\n{body}",
+        pkg.style_snippet
+    ))
+}
+
 /// Extracts the first runnable `typ`/`typst` fenced example from a package `README.md`.
 #[must_use]
 pub fn extract_typst_example_from_readme(
@@ -440,5 +476,20 @@ mod tests {
         let md = "# Baler\n\n```typst\n#import \"@preview/baler:0.1.0\": *\n[Hello]\n```\n";
         let ex = extract_typst_example_from_readme(md, "baler", "0.1.0");
         assert!(ex.as_deref().is_some_and(|s| s.contains("#set page") && s.contains("[Hello]")));
+    }
+
+    #[test]
+    fn builds_category_sample_for_each_category() {
+        let pkg = &default_design_packages()[0];
+        for cat in [
+            DesignPackageCategory::Callouts,
+            DesignPackageCategory::CodeBlocks,
+            DesignPackageCategory::Tables,
+            DesignPackageCategory::Diagrams,
+            DesignPackageCategory::Other,
+        ] {
+            let sample = build_engine_category_sample("typst", cat, pkg);
+            assert!(sample.as_deref().is_some_and(|s| s.contains("#set page")));
+        }
     }
 }
