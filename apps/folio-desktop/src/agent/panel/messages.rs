@@ -7,18 +7,23 @@ use std::time::Duration;
 use folio_agent::infrastructure::threads::now_epoch_secs;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::message::{
+    Message, MessageAlignment, MessageContent, MessageFooter, MessageHeader,
+};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    Animation, AnimationExt as _, Context, ElementId,
+    Animation, AnimationExt as _, App, ElementId,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, ease_in_out, px,
 };
 
+use super::pickers::model_provider_icon;
 use super::types::{AgentChatEntry, AgentDiffCb, AgentArgCb};
 
-fn render_markdown_prose<V: 'static>(text: &str, cx: &Context<V>) -> impl IntoElement {
+fn render_markdown_prose(text: &str, cx: &App) -> impl IntoElement {
     let mono_font = cx.theme().mono_font_family.clone();
     let mut blocks = div().w_full().v_flex().gap_1p5();
 
@@ -135,67 +140,82 @@ fn parse_inline_tokens(input: &str) -> Vec<InlineToken> {
 }
 
 #[expect(clippy::too_many_lines)]
-pub(super) fn render_chat_entry<V: 'static>(
+pub(super) fn render_chat_entry(
     idx: usize,
     entry: &AgentChatEntry,
+    assistant_label: &str,
     on_open_diff: &Rc<AgentDiffCb>,
     on_toggle_expand: &Rc<AgentArgCb<usize>>,
     on_copy: &Rc<AgentArgCb<String>>,
-    cx: &Context<V>,
+    cx: &App,
 ) -> gpui_kit::AnyElement {
     match entry {
-        AgentChatEntry::User { text, files } => div()
-            .id(ElementId::Name(format!("agent-msg-{idx}").into()))
-            .w_full()
-            .h_flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(px(280.0))
-                    .v_flex()
-                    .gap_1()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(14.0))
-                    .bg(cx.theme().secondary)
-                    .children((!files.is_empty()).then(|| {
-                        div().text_xs().text_color(cx.theme().primary).child(
-                            files
-                                .iter()
-                                .map(|p| format!("@{}", p.display()))
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                        )
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .child(text.clone()),
-                    ),
-            )
-            .into_any_element(),
+        AgentChatEntry::User { text, files } => {
+            let bubble = Bubble::new()
+                .with_variant(BubbleVariant::Secondary)
+                .max_w(px(280.0))
+                .px_3()
+                .py_1p5()
+                .rounded(px(14.0))
+                .children((!files.is_empty()).then(|| {
+                    div().text_xs().text_color(cx.theme().primary).child(
+                        files
+                            .iter()
+                            .map(|p| format!("@{}", p.display()))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .child(text.clone()),
+                );
+
+            Message::new()
+                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+                .alignment(MessageAlignment::End)
+                .content(MessageContent::new().bubble(bubble))
+                .into_any_element()
+        }
         AgentChatEntry::Assistant(text) => {
             let cb_copy = Rc::clone(on_copy);
             let text_owned = text.clone();
-            div()
-                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+            let display_model = if assistant_label.trim().is_empty() {
+                "Assistant"
+            } else {
+                assistant_label
+            };
+            let header = MessageHeader::new()
+                .content_inset(false)
+                .items_center()
+                .gap_1p5()
+                .child(model_provider_icon(display_model, cx))
+                .child(div().truncate().child(display_model.to_owned()));
+            let body = Bubble::new()
+                .with_variant(BubbleVariant::Ghost)
                 .w_full()
-                .v_flex()
-                .gap_1()
-                .py_0p5()
-                .child(render_markdown_prose(text, cx))
+                .child(render_markdown_prose(text, cx));
+            let footer = MessageFooter::new()
+                .content_inset(false)
                 .child(
-                    div().w_full().h_flex().items_center().gap_1().child(
-                        Button::new(ElementId::Name(format!("agent-copy-{idx}").into()))
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::Copy)
-                            .on_click(move |_, win, app| {
-                                cb_copy(text_owned.clone(), win, app);
-                            }),
-                    ),
-                )
+                    Button::new(ElementId::Name(format!("agent-copy-{idx}").into()))
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::Copy)
+                        .on_click(move |_, win, app| {
+                            cb_copy(text_owned.clone(), win, app);
+                        }),
+                );
+
+            Message::new()
+                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+                .alignment(MessageAlignment::Start)
+                .py_0p5()
+                .header(header)
+                .content(MessageContent::new().bubble(body))
+                .footer(footer)
                 .into_any_element()
         }
         AgentChatEntry::Thought { text, collapsed } => {
@@ -340,11 +360,11 @@ pub(super) fn render_chat_entry<V: 'static>(
     }
 }
 
-pub(super) fn render_running_indicator<V: 'static>(
+pub(super) fn render_running_indicator(
     pulse_tick: u64,
     started_epoch: Option<u64>,
     active_tool: Option<&str>,
-    cx: &Context<V>,
+    cx: &App,
 ) -> impl IntoElement {
     let dots = match pulse_tick % 4 {
         0 => "",

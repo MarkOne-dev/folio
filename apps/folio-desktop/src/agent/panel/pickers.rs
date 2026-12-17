@@ -276,7 +276,7 @@ pub(super) fn render_model_picker_popover<V: 'static>(
     pop
 }
 
-fn model_provider_icon(model_name: &str, cx: &App) -> AnyElement {
+pub(super) fn model_provider_icon(model_name: &str, cx: &App) -> AnyElement {
     let lower = model_name.to_ascii_lowercase();
     if lower.contains("gemini") {
         gpui_kit::svg()

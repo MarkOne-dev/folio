@@ -1,7 +1,8 @@
 //! Presentation views for the Agent bounded context.
 
 use crate::agent::panel::{
-    AgentPanelLabels, AgentThread, render_agent_panel, render_threads_sidebar_panel,
+    AgentPanelLabels, AgentThread, agent_feed_sync_signature, render_agent_panel,
+    render_threads_sidebar_panel,
 };
 use crate::shell::FolioShell;
 use folio_agent::infrastructure::provider::AgentProviderKind;
@@ -123,12 +124,31 @@ impl FolioShell {
             self.config.agent.model.clone()
         };
         let configured_providers = self.configured_agent_providers();
+        let (thread_id, row_count, tail_sig) = agent_feed_sync_signature(&self.agent_panel);
+        let (prev_thread_id, prev_count, prev_tail_sig) = &self.agent_scroller_sync;
+        if &thread_id != prev_thread_id || row_count < *prev_count {
+            self.agent_scroller
+                .update(cx, |scroller, cx| scroller.reset(row_count, cx));
+        } else if row_count > *prev_count {
+            let delta = row_count - *prev_count;
+            self.agent_scroller
+                .update(cx, |scroller, cx| {
+                    scroller.append(delta, cx);
+                });
+        } else if row_count > 0 && tail_sig != *prev_tail_sig {
+            self.agent_scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(row_count - 1..row_count, cx);
+            });
+        }
+        self.agent_scroller_sync = (thread_id, row_count, tail_sig);
+
         let callbacks = Self::build_agent_panel_callbacks(cx);
 
         let mut panel_wrap = div().size_full().child(render_agent_panel(
             &self.agent_panel,
             &labels,
             &self.agent_prompt_input,
+            &self.agent_scroller,
             &workspace_files,
             active_ws,
             active_provider,
