@@ -2,6 +2,10 @@
 //! `FolioShell` binding helpers (no duplicated `Entity` clones per field).
 
 mod pages;
+pub(crate) mod state;
+pub(crate) mod views;
+
+pub(crate) use state::{FontPickerTarget, UiLocale};
 
 use super::FolioShell;
 use gpui_kit::component::setting::{NumberFieldOptions, SettingField, SettingItem};
