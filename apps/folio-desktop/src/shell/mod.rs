@@ -8,6 +8,7 @@ use folio_agent::application::runtime::AgentEvent;
 use folio_agent::infrastructure::acp::AcpSessionHandle;
 use folio_authoring::runtime::{FolioRuntimeHandle, RuntimeEvent};
 use folio_authoring::workspace::{TemplateRegistry, Workspace, WorkspaceWatcher};
+use folio_extensions::infrastructure::design_registry::DesignLibraryPackage;
 use folio_extensions::infrastructure::engine_registry::{
     EngineInstallProgress, EngineRegistryPackage, EngineToolchainManifest, EngineToolchainSource,
     ResolvedEngineToolchain, list_installed_engine_versions,
@@ -158,6 +159,8 @@ pub struct FolioShell {
     pub(crate) theme_refreshing: bool,
     pub(crate) installing_theme_ids: BTreeSet<String>,
     pub(crate) theme_registry_status: Option<String>,
+    pub(crate) design_catalog: Vec<DesignLibraryPackage>,
+    pub(crate) design_refreshing: bool,
     pub(crate) lsp_clients: HashMap<String, LspClientHandle>,
     pub(crate) lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
     pub(crate) lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,

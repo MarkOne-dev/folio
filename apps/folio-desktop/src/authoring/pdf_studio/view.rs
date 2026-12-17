@@ -457,6 +457,8 @@ pub fn render_pdf_studio<V: 'static>(
                     cx,
                 );
 
+                let on_toggle_design_lib = Rc::new(layout_callbacks.toggle_design_lib);
+                let on_refresh_design = layout_callbacks.refresh_design_catalog;
                 let accent_hsla = hex_to_hsla(&state.config.accent_color);
                 let design_section = render_layout_section(
                     "pdf-sec-design",
@@ -480,6 +482,13 @@ pub fn render_pdf_studio<V: 'static>(
                             state.config.callout_style,
                             accent_hsla,
                             &on_callout,
+                            cx,
+                        )
+                        .into_any_element(),
+                        render_design_libraries_section(
+                            state,
+                            &on_toggle_design_lib,
+                            on_refresh_design,
                             cx,
                         )
                         .into_any_element(),
@@ -1010,6 +1019,146 @@ fn render_pdf_sheet_skeleton_inner(cx: &App) -> AnyElement {
                 .child(Skeleton::new().w_3_4().h(px(12.0)).rounded(cx.theme().radius)),
         )
         .into_any_element()
+}
+
+#[expect(clippy::too_many_lines)]
+fn render_design_libraries_section(
+    state: &PdfStudioState,
+    on_toggle: &Rc<crate::authoring::pdf_studio::model::PdfActionCb<String>>,
+    on_refresh: crate::authoring::pdf_studio::model::PdfClickCb,
+    cx: &App,
+) -> impl IntoElement {
+    let mut list = div().w_full().v_flex().gap_1p5();
+    for pkg in &state.design_catalog {
+        let is_active = state.active_design_libs.contains(&pkg.id);
+        let id_click = pkg.id.clone();
+        let cb = Rc::clone(on_toggle);
+        list = list.child(
+            div()
+                .id(ElementId::Name(format!("pdf-design-lib-{}", pkg.id).into()))
+                .w_full()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(if is_active {
+                    cx.theme().primary.opacity(0.6)
+                } else {
+                    cx.theme().border
+                })
+                .bg(if is_active {
+                    cx.theme().primary.opacity(0.06)
+                } else {
+                    cx.theme().background
+                })
+                .v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().foreground)
+                                        .child(pkg.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .px_1()
+                                        .py_0p5()
+                                        .rounded(cx.theme().radius)
+                                        .bg(cx.theme().secondary)
+                                        .text_size(px(9.0))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("v{}", pkg.version)),
+                                )
+                                .child(
+                                    div()
+                                        .px_1()
+                                        .py_0p5()
+                                        .rounded(cx.theme().radius)
+                                        .bg(cx.theme().primary.opacity(0.12))
+                                        .text_size(px(9.0))
+                                        .text_color(cx.theme().primary)
+                                        .child(pkg.category.label()),
+                                ),
+                        )
+                        .child(
+                            if is_active {
+                                Button::new(ElementId::Name(
+                                    format!("pdf-design-btn-{}", pkg.id).into(),
+                                ))
+                                .primary()
+                                .xsmall()
+                                .label("Active")
+                            } else {
+                                Button::new(ElementId::Name(
+                                    format!("pdf-design-btn-{}", pkg.id).into(),
+                                ))
+                                .outline()
+                                .xsmall()
+                                .label("Add")
+                            }
+                            .on_click(move |_, win, app| {
+                                cb(id_click.clone(), win, app);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(pkg.description.clone()),
+                ),
+        );
+    }
+
+    let refresh_btn = if state.design_refreshing {
+        Button::new("pdf-design-refresh")
+            .ghost()
+            .xsmall()
+            .loading(true)
+            .label("Syncing…")
+    } else {
+        Button::new("pdf-design-refresh")
+            .ghost()
+            .xsmall()
+            .icon(LucideIcon::RefreshCw)
+            .label("Refresh")
+            .on_click(on_refresh)
+    };
+
+    div()
+        .w_full()
+        .v_flex()
+        .gap_1p5()
+        .pt_1()
+        .child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Design Libraries (Typst Universe)"),
+                )
+                .child(refresh_btn),
+        )
+        .child(list)
 }
 
 fn render_pdf_sheet_skeleton(width: f32, height: f32, cx: &App) -> AnyElement {

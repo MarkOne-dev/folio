@@ -1,8 +1,10 @@
 //! PDF Studio view with virtualized on-demand page rasterization and top-level layout tabs.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use folio_extensions::infrastructure::design_registry::DesignLibraryPackage;
 
 use folio_authoring::typst::{
     CalloutStyle, CompiledPdfDocument, HeadingStyle,
@@ -90,6 +92,7 @@ impl Default for PdfLayoutSections {
 
 /// Retained state for PDF Studio inside `FolioShell`.
 #[derive(Debug, Default)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct PdfStudioState {
     /// Whether PDF Studio is currently visible.
     pub open: bool,
@@ -139,6 +142,12 @@ pub struct PdfStudioState {
     pub status_note: Option<String>,
     /// Recent compilation durations in milliseconds (capped at 12 samples).
     pub compile_history_ms: Vec<u64>,
+    /// Active Typst Universe `@preview/*` design library IDs in `style.typ`.
+    pub active_design_libs: BTreeSet<String>,
+    /// Cached Typst Universe design libraries catalog.
+    pub design_catalog: Vec<DesignLibraryPackage>,
+    /// Whether design catalog refresh is in progress.
+    pub design_refreshing: bool,
 }
 
 impl PdfStudioState {
@@ -268,6 +277,10 @@ pub struct PdfLayoutCallbacks {
     pub select_callout_style: PdfActionCb<CalloutStyle>,
     /// Apply a 1-click document layout preset (`academic`, `book`, `report`, `minimal`).
     pub apply_preset: PdfActionCb<&'static str>,
+    /// Toggle a Typst Universe design library (`codly`, `showybox`, `cetz`, etc.) in `style.typ`.
+    pub toggle_design_lib: PdfActionCb<String>,
+    /// Refresh Typst Universe design libraries catalog.
+    pub refresh_design_catalog: PdfClickCb,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.

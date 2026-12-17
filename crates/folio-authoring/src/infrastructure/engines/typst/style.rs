@@ -1,5 +1,6 @@
 //! Bidirectional synchronization between PDF Studio settings and Typst `style.typ` templates.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -804,6 +805,70 @@ fn parse_margin_preset(raw: &str) -> Option<MarginPreset> {
     None
 }
 
+/// Parses active `@preview/<id>` or `// folio-design:<id>:start` blocks in `style_src`.
+#[must_use]
+pub fn parse_active_design_libraries(style_src: &str) -> BTreeSet<String> {
+    let mut active = BTreeSet::new();
+    for line in style_src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("// folio-design:")
+            && let Some(id) = rest.strip_suffix(":start")
+        {
+            active.insert(id.trim().to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("#import \"@preview/")
+            && let Some((id, _)) = rest.split_once(':')
+        {
+            active.insert(id.trim().to_owned());
+        }
+    }
+    active
+}
+
+/// Inserts or removes an idempotent `// folio-design:<id>:start` block in `style_src`.
+#[must_use]
+pub fn toggle_design_library_in_style(
+    style_src: &str,
+    id: &str,
+    snippet: &str,
+    enable: bool,
+) -> String {
+    let start_marker = format!("// folio-design:{id}:start");
+    let end_marker = format!("// folio-design:{id}:end");
+
+    let mut cleaned = Vec::new();
+    let mut skipping = false;
+    for line in style_src.lines() {
+        let trimmed = line.trim();
+        if trimmed == start_marker {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if trimmed == end_marker {
+                skipping = false;
+            }
+            continue;
+        }
+        cleaned.push(line);
+    }
+
+    let mut out = if enable {
+        let mut prefix = format!("{start_marker}\n{snippet}\n{end_marker}\n");
+        let body = cleaned.join("\n");
+        if !body.is_empty() {
+            prefix.push_str(&body);
+        }
+        prefix
+    } else {
+        cleaned.join("\n")
+    };
+
+    if style_src.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 fn parse_pt_tenths(raw: &str) -> Option<u16> {
     let trimmed = raw.trim().to_ascii_lowercase();
     let val = trimmed.strip_suffix("pt")?.trim().parse::<f32>().ok()?;
@@ -871,6 +936,23 @@ mod tests {
         assert!(!reparsed.show_page_numbers);
         assert_eq!(reparsed.font_family.as_deref(), Some("Inter"));
         assert_eq!(reparsed.font_size_tenths, 105);
+    }
+
+    #[test]
+    fn toggle_design_library_is_idempotent() {
+        let base = "#let project(title: \"\", body) = {\n  body\n}\n";
+        let with_codly = toggle_design_library_in_style(
+            base,
+            "codly",
+            "#import \"@preview/codly:1.3.0\": *\n#show: codly-init.with()",
+            true,
+        );
+        assert!(parse_active_design_libraries(&with_codly).contains("codly"));
+        assert!(with_codly.contains("#let project"));
+
+        let removed = toggle_design_library_in_style(&with_codly, "codly", "", false);
+        assert!(!parse_active_design_libraries(&removed).contains("codly"));
+        assert_eq!(removed, base);
     }
 
     #[test]
