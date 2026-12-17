@@ -62,7 +62,7 @@ use folio_vcs::{
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
+use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{
     Editor, EditorState, Input, InputEvent, InputState, TextareaState,
 };
@@ -75,7 +75,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context,
-    DragMoveEvent, ElementId, Entity, Focusable as _, FontWeight, Image, ImageFormat, ImageSource,
+    DragMoveEvent, ElementId, Entity, Focusable as _, FontWeight, Image, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, KeystrokeEvent, ObjectFit,
     ParentElement as _, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
@@ -100,16 +100,14 @@ use crate::authoring::preview::{
     MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
 };
-use crate::avatars::{AvatarEntry, fetch_avatar_image, fetch_remote_image_cached, normalize_email};
+use crate::avatars::{AvatarEntry, fetch_remote_image_cached, normalize_email};
 use crate::command_palette::PaletteCommand;
 use crate::icons::{FolioIcon, icon_theme_svg_element};
 use crate::intelligence::diagnostics::{UnifiedDiagnostic, unify_diagnostics};
 use crate::intelligence::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
 use crate::intelligence::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
-use crate::vcs::{
-    ActiveDiff, CommitDetailActions, CommitDetailLabels, CommitDiffStatus, GitSidebarTab,
-    lane_color, render_commit_detail, render_graph_lanes, status_letter,
-};
+use crate::vcs::panel::{CommitDetailActions, CommitDetailLabels, render_commit_detail, status_letter};
+use crate::vcs::{ActiveDiff, CommitDiffStatus, GitSidebarTab};
 
 #[path = "settings/mod.rs"]
 mod settings;
@@ -123,10 +121,11 @@ use crate::settings_view::{
     AppearanceSubSection, SettingsCategory, render_action_row, render_stepper_control,
     render_toggle_row, render_zed_section_header, render_zed_setting_row,
 };
-use crate::terminal::{PtyTerminalSession, TerminalFontStyle};
+use crate::terminal::BottomTerminalTab;
+use crate::terminal::pty::PtyTerminalSession;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AgentSettingsTab {
+pub(crate) enum AgentSettingsTab {
     General,
     Providers,
     AcpRegistry,
@@ -134,7 +133,7 @@ enum AgentSettingsTab {
 
 /// Active view shown inside the left sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SidebarMode {
+pub(crate) enum SidebarMode {
     Explorer,
     Search,
     SourceControl,
@@ -142,7 +141,7 @@ enum SidebarMode {
 
 /// Active UI language supported by the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UiLocale {
+pub(crate) enum UiLocale {
     English,
     Spanish,
 }
@@ -171,7 +170,7 @@ impl UiLocale {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FontPickerTarget {
+pub(crate) enum FontPickerTarget {
     UiSettings,
     EditorSettings,
     AgentUiSettings,
@@ -180,7 +179,7 @@ enum FontPickerTarget {
     PdfStudio,
 }
 
-struct PaneEditor {
+pub(crate) struct PaneEditor {
     doc_id: Option<DocumentId>,
     editor: Entity<EditorState>,
     _sub: Subscription,
@@ -232,180 +231,171 @@ impl Render for DragTabPreview {
     }
 }
 
-#[derive(Clone)]
-struct BottomTerminalTab {
-    id: String,
-    title: String,
-    splits: Vec<String>,
-}
-
-/// Top-level desktop workspace shell.
-// Panel visibility toggles and editor sync guard are independent booleans.
 #[expect(clippy::struct_excessive_bools)]
 pub struct FolioShell {
-    sidebar_open: bool,
-    sidebar_mode: SidebarMode,
-    preview_open: bool,
-    diagnostics_open: bool,
-    new_project_open: bool,
-    template_registry: TemplateRegistry,
-    new_project_name_input: Entity<InputState>,
-    new_project_parent_dir: PathBuf,
-    new_project_template_id: String,
-    new_project_init_git: bool,
-    new_project_error: Option<String>,
-    terminal_open: bool,
-    terminal_zoomed: bool,
-    bottom_terminals: Vec<BottomTerminalTab>,
-    active_bottom_terminal: usize,
-    next_terminal_seq: usize,
-    pdf_studio: PdfStudioState,
-    agent_panel: AgentPanelState,
-    pty_sessions: HashMap<String, PtyTerminalSession>,
-    acp_sessions: HashMap<String, AcpSessionHandle>,
-    agent_prompt_input: Entity<TextareaState>,
-    _agent_prompt_sub: Subscription,
-    _keystroke_sub: Subscription,
-    agent_gemini_key_input: Entity<InputState>,
-    _agent_gemini_key_sub: Subscription,
-    agent_openai_key_input: Entity<InputState>,
-    _agent_openai_key_sub: Subscription,
-    agent_anthropic_key_input: Entity<InputState>,
-    _agent_anthropic_key_sub: Subscription,
-    agent_openrouter_key_input: Entity<InputState>,
-    _agent_openrouter_key_sub: Subscription,
-    agent_connection_status: Option<String>,
-    acp_registry_filter_input: Entity<InputState>,
-    _acp_filter_sub: Subscription,
-    lsp_registry: Vec<LspRegistryPackage>,
-    installed_lsp_names: BTreeSet<String>,
-    lsp_filter_input: Entity<InputState>,
-    lsp_filter: String,
-    _lsp_filter_sub: Subscription,
-    lsp_only_installed: Option<bool>,
-    lsp_registry_status: Option<String>,
-    lsp_refreshing: bool,
-    installing_lsp_names: BTreeSet<String>,
-    lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
-    lsp_anim_task: Option<Task<()>>,
-    icon_theme_registry: Vec<ZedIconThemeExtension>,
-    installed_icon_theme_ids: BTreeSet<String>,
-    installed_icon_variants: Vec<InstalledIconThemeVariant>,
-    active_icon_theme: Option<LoadedIconTheme>,
-    icon_theme_filter_input: Entity<InputState>,
-    icon_theme_filter: String,
-    _icon_theme_filter_sub: Subscription,
-    icon_theme_only_installed: Option<bool>,
-    icon_theme_refreshing: bool,
-    installing_icon_theme_ids: BTreeSet<String>,
-    icon_theme_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
-    icon_theme_status: Option<String>,
-    pending_icon_theme_preview: Option<(Option<String>, Option<String>)>,
-    pending_icon_theme_locked: bool,
-    lsp_clients: HashMap<String, LspClientHandle>,
-    lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
-    lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,
-    lsp_diagnostics: HashMap<PathBuf, Vec<(String, LspDiagnosticItem)>>,
-    lsp_doc_versions: HashMap<PathBuf, i32>,
-    acp_mcp_name_input: Entity<InputState>,
-    acp_mcp_target_input: Entity<InputState>,
-    custom_cli_name_input: Entity<InputState>,
-    custom_cli_cmd_input: Entity<InputState>,
-    voice_recorder: Option<crate::agent::audio::VoiceRecorderHandle>,
-    voice_player: Option<crate::agent::audio::VoicePlayerHandle>,
-    acp_registry_filter: String,
-    acp_registry_only_installed: Option<bool>,
-    acp_registry_status: Option<String>,
-    acp_refreshing: bool,
-    installing_acp_ids: BTreeSet<String>,
-    acp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
-    agent_settings_tab: AgentSettingsTab,
-    agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
-    agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
-    agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) sidebar_open: bool,
+    pub(crate) sidebar_mode: SidebarMode,
+    pub(crate) preview_open: bool,
+    pub(crate) diagnostics_open: bool,
+    pub(crate) new_project_open: bool,
+    pub(crate) template_registry: TemplateRegistry,
+    pub(crate) new_project_name_input: Entity<InputState>,
+    pub(crate) new_project_parent_dir: PathBuf,
+    pub(crate) new_project_template_id: String,
+    pub(crate) new_project_init_git: bool,
+    pub(crate) new_project_error: Option<String>,
+    pub(crate) terminal_open: bool,
+    pub(crate) terminal_zoomed: bool,
+    pub(crate) bottom_terminals: Vec<BottomTerminalTab>,
+    pub(crate) active_bottom_terminal: usize,
+    pub(crate) next_terminal_seq: usize,
+    pub(crate) pdf_studio: PdfStudioState,
+    pub(crate) agent_panel: AgentPanelState,
+    pub(crate) pty_sessions: HashMap<String, PtyTerminalSession>,
+    pub(crate) acp_sessions: HashMap<String, AcpSessionHandle>,
+    pub(crate) agent_prompt_input: Entity<TextareaState>,
+    pub(crate) _agent_prompt_sub: Subscription,
+    pub(crate) _keystroke_sub: Subscription,
+    pub(crate) agent_gemini_key_input: Entity<InputState>,
+    pub(crate) _agent_gemini_key_sub: Subscription,
+    pub(crate) agent_openai_key_input: Entity<InputState>,
+    pub(crate) _agent_openai_key_sub: Subscription,
+    pub(crate) agent_anthropic_key_input: Entity<InputState>,
+    pub(crate) _agent_anthropic_key_sub: Subscription,
+    pub(crate) agent_openrouter_key_input: Entity<InputState>,
+    pub(crate) _agent_openrouter_key_sub: Subscription,
+    pub(crate) agent_connection_status: Option<String>,
+    pub(crate) acp_registry_filter_input: Entity<InputState>,
+    pub(crate) _acp_filter_sub: Subscription,
+    pub(crate) lsp_registry: Vec<LspRegistryPackage>,
+    pub(crate) installed_lsp_names: BTreeSet<String>,
+    pub(crate) lsp_filter_input: Entity<InputState>,
+    pub(crate) lsp_filter: String,
+    pub(crate) _lsp_filter_sub: Subscription,
+    pub(crate) lsp_only_installed: Option<bool>,
+    pub(crate) lsp_registry_status: Option<String>,
+    pub(crate) lsp_refreshing: bool,
+    pub(crate) installing_lsp_names: BTreeSet<String>,
+    pub(crate) lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    pub(crate) lsp_anim_task: Option<Task<()>>,
+    pub(crate) icon_theme_registry: Vec<ZedIconThemeExtension>,
+    pub(crate) installed_icon_theme_ids: BTreeSet<String>,
+    pub(crate) installed_icon_variants: Vec<InstalledIconThemeVariant>,
+    pub(crate) active_icon_theme: Option<LoadedIconTheme>,
+    pub(crate) icon_theme_filter_input: Entity<InputState>,
+    pub(crate) icon_theme_filter: String,
+    pub(crate) _icon_theme_filter_sub: Subscription,
+    pub(crate) icon_theme_only_installed: Option<bool>,
+    pub(crate) icon_theme_refreshing: bool,
+    pub(crate) installing_icon_theme_ids: BTreeSet<String>,
+    pub(crate) icon_theme_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    pub(crate) icon_theme_status: Option<String>,
+    pub(crate) pending_icon_theme_preview: Option<(Option<String>, Option<String>)>,
+    pub(crate) pending_icon_theme_locked: bool,
+    pub(crate) lsp_clients: HashMap<String, LspClientHandle>,
+    pub(crate) lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
+    pub(crate) lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,
+    pub(crate) lsp_diagnostics: HashMap<PathBuf, Vec<(String, LspDiagnosticItem)>>,
+    pub(crate) lsp_doc_versions: HashMap<PathBuf, i32>,
+    pub(crate) acp_mcp_name_input: Entity<InputState>,
+    pub(crate) acp_mcp_target_input: Entity<InputState>,
+    pub(crate) custom_cli_name_input: Entity<InputState>,
+    pub(crate) custom_cli_cmd_input: Entity<InputState>,
+    pub(crate) voice_recorder: Option<crate::agent::audio::VoiceRecorderHandle>,
+    pub(crate) voice_player: Option<crate::agent::audio::VoicePlayerHandle>,
+    pub(crate) acp_registry_filter: String,
+    pub(crate) acp_registry_only_installed: Option<bool>,
+    pub(crate) acp_registry_status: Option<String>,
+    pub(crate) acp_refreshing: bool,
+    pub(crate) installing_acp_ids: BTreeSet<String>,
+    pub(crate) acp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    pub(crate) agent_settings_tab: AgentSettingsTab,
+    pub(crate) agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
+    pub(crate) agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
+    pub(crate) agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[allow(dead_code)]
-    agent_poll_task: Option<Task<()>>,
-    migration_banner_visible: bool,
-    pdf_color_hex_input: Entity<InputState>,
-    _pdf_color_hex_sub: Subscription,
-    syncing_color_hex: bool,
-    font_picker_target: Option<FontPickerTarget>,
-    font_picker_anchor: Option<Point<Pixels>>,
-    preview_image_path: Option<PathBuf>,
-    font_filter_input: Entity<InputState>,
-    font_filter_query: String,
-    _font_filter_sub: Subscription,
-    palette_open: bool,
-    app_menu_open: bool,
-    file_find_open: bool,
-    file_find_input: Entity<InputState>,
-    file_find_query: String,
-    settings_open: bool,
-    branch_switcher_open: bool,
-    branch_input: Entity<InputState>,
-    branch_query: String,
-    branches: Vec<BranchInfo>,
-    settings_category: SettingsCategory,
-    appearance_sub: AppearanceSubSection,
-    theme_mode_filter: Option<ThemeMode>,
-    pending_theme_preview: Option<String>,
-    pending_theme_locked: bool,
-    config: FolioConfig,
-    palette_input: Entity<InputState>,
-    palette_query: String,
-    locale: UiLocale,
-    english_catalog: InMemoryCatalog,
-    active_catalog: InMemoryCatalog,
-    workspace: Option<Workspace>,
-    workspace_watcher: Option<WorkspaceWatcher>,
+    pub(crate) agent_poll_task: Option<Task<()>>,
+    pub(crate) migration_banner_visible: bool,
+    pub(crate) pdf_color_hex_input: Entity<InputState>,
+    pub(crate) _pdf_color_hex_sub: Subscription,
+    pub(crate) syncing_color_hex: bool,
+    pub(crate) font_picker_target: Option<FontPickerTarget>,
+    pub(crate) font_picker_anchor: Option<Point<Pixels>>,
+    pub(crate) preview_image_path: Option<PathBuf>,
+    pub(crate) font_filter_input: Entity<InputState>,
+    pub(crate) font_filter_query: String,
+    pub(crate) _font_filter_sub: Subscription,
+    pub(crate) palette_open: bool,
+    pub(crate) app_menu_open: bool,
+    pub(crate) file_find_open: bool,
+    pub(crate) file_find_input: Entity<InputState>,
+    pub(crate) file_find_query: String,
+    pub(crate) settings_open: bool,
+    pub(crate) branch_switcher_open: bool,
+    pub(crate) branch_input: Entity<InputState>,
+    pub(crate) branch_query: String,
+    pub(crate) branches: Vec<BranchInfo>,
+    pub(crate) settings_category: SettingsCategory,
+    pub(crate) appearance_sub: AppearanceSubSection,
+    pub(crate) theme_mode_filter: Option<ThemeMode>,
+    pub(crate) pending_theme_preview: Option<String>,
+    pub(crate) pending_theme_locked: bool,
+    pub(crate) config: FolioConfig,
+    pub(crate) palette_input: Entity<InputState>,
+    pub(crate) palette_query: String,
+    pub(crate) locale: UiLocale,
+    pub(crate) english_catalog: InMemoryCatalog,
+    pub(crate) active_catalog: InMemoryCatalog,
+    pub(crate) workspace: Option<Workspace>,
+    pub(crate) workspace_watcher: Option<WorkspaceWatcher>,
     #[allow(dead_code)]
-    watcher_task: Option<Task<()>>,
-    pending_editor_reloads: BTreeSet<DocumentId>,
-    file_tree: FileTree,
-    expanded_dirs: BTreeSet<PathBuf>,
-    git_branch: Option<String>,
-    git_status: Option<RepoStatus>,
-    git_tab: GitSidebarTab,
-    commit_graph: Vec<GraphRow>,
-    selected_commit: Option<CommitDetail>,
-    selected_commit_file: Option<String>,
-    commit_files_collapsed: bool,
-    commit_diff_status: CommitDiffStatus,
-    commit_load_generation: u64,
-    pending_large_patch: Option<String>,
-    avatar_cache: HashMap<String, AvatarEntry>,
-    markdown_image_cache: HashMap<String, AvatarEntry>,
-    markdown_remote_images: Arc<HashMap<String, Arc<Image>>>,
-    typst_block_cache: Arc<HashMap<String, TypstBlockRender>>,
-    preview_debounce_task: Option<Task<()>>,
-    autosave_task: Option<Task<()>>,
-    was_window_active: bool,
-    active_diff: Option<ActiveDiff>,
-    diff_state: Entity<DiffState>,
-    commit_input: Entity<InputState>,
-    search_input: Entity<InputState>,
-    search_query: String,
-    search_results: Vec<SearchMatch>,
-    pane_tree: PaneTree,
-    pane_editors: HashMap<PaneId, PaneEditor>,
-    pane_preview_scrolls: HashMap<PaneId, ScrollHandle>,
-    doc_previews: HashMap<DocumentId, PreviewContent>,
-    drag_split_target: Option<(PaneId, DropPlacement)>,
-    syncing_editor: bool,
-    preview: PreviewContent,
-    preview_scroll: ScrollHandle,
-    last_editor_scroll_ratio: f64,
-    last_preview_scroll_ratio: f64,
-    ignore_editor_sync_until: Option<std::time::Instant>,
-    ignore_preview_sync_until: Option<std::time::Instant>,
-    diagnostics: Vec<Diagnostic>,
-    status_error: Option<String>,
-    _tokio_runtime: Arc<tokio::runtime::Runtime>,
-    runtime_handle: FolioRuntimeHandle,
-    _palette_sub: Subscription,
-    _branch_sub: Subscription,
-    _search_sub: Subscription,
-    _file_find_sub: Subscription,
+    pub(crate) watcher_task: Option<Task<()>>,
+    pub(crate) pending_editor_reloads: BTreeSet<DocumentId>,
+    pub(crate) file_tree: FileTree,
+    pub(crate) expanded_dirs: BTreeSet<PathBuf>,
+    pub(crate) git_branch: Option<String>,
+    pub(crate) git_status: Option<RepoStatus>,
+    pub(crate) git_tab: GitSidebarTab,
+    pub(crate) commit_graph: Vec<GraphRow>,
+    pub(crate) selected_commit: Option<CommitDetail>,
+    pub(crate) selected_commit_file: Option<String>,
+    pub(crate) commit_files_collapsed: bool,
+    pub(crate) commit_diff_status: CommitDiffStatus,
+    pub(crate) commit_load_generation: u64,
+    pub(crate) pending_large_patch: Option<String>,
+    pub(crate) avatar_cache: HashMap<String, AvatarEntry>,
+    pub(crate) markdown_image_cache: HashMap<String, AvatarEntry>,
+    pub(crate) markdown_remote_images: Arc<HashMap<String, Arc<Image>>>,
+    pub(crate) typst_block_cache: Arc<HashMap<String, TypstBlockRender>>,
+    pub(crate) preview_debounce_task: Option<Task<()>>,
+    pub(crate) autosave_task: Option<Task<()>>,
+    pub(crate) was_window_active: bool,
+    pub(crate) active_diff: Option<ActiveDiff>,
+    pub(crate) diff_state: Entity<DiffState>,
+    pub(crate) commit_input: Entity<InputState>,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) search_query: String,
+    pub(crate) search_results: Vec<SearchMatch>,
+    pub(crate) pane_tree: PaneTree,
+    pub(crate) pane_editors: HashMap<PaneId, PaneEditor>,
+    pub(crate) pane_preview_scrolls: HashMap<PaneId, ScrollHandle>,
+    pub(crate) doc_previews: HashMap<DocumentId, PreviewContent>,
+    pub(crate) drag_split_target: Option<(PaneId, DropPlacement)>,
+    pub(crate) syncing_editor: bool,
+    pub(crate) preview: PreviewContent,
+    pub(crate) preview_scroll: ScrollHandle,
+    pub(crate) last_editor_scroll_ratio: f64,
+    pub(crate) last_preview_scroll_ratio: f64,
+    pub(crate) ignore_editor_sync_until: Option<std::time::Instant>,
+    pub(crate) ignore_preview_sync_until: Option<std::time::Instant>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) status_error: Option<String>,
+    pub(crate) _tokio_runtime: Arc<tokio::runtime::Runtime>,
+    pub(crate) runtime_handle: FolioRuntimeHandle,
+    pub(crate) _palette_sub: Subscription,
+    pub(crate) _branch_sub: Subscription,
+    pub(crate) _search_sub: Subscription,
+    pub(crate) _file_find_sub: Subscription,
 }
 
 impl FolioShell {
@@ -928,7 +918,7 @@ impl FolioShell {
         shell
     }
 
-    fn t(&self, message: &LocalizedMessage) -> SharedString {
+    pub(crate) fn t(&self, message: &LocalizedMessage) -> SharedString {
         let fallback = (self.locale != UiLocale::English).then_some(&self.english_catalog as _);
         Translator::new(&self.active_catalog, fallback)
             .format(message)
@@ -1422,610 +1412,12 @@ impl FolioShell {
         }
     }
 
-    fn toggle_terminal(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_open = !self.terminal_open;
-        if self.terminal_open {
-            self.diagnostics_open = false;
-            if self.bottom_terminals.is_empty() {
-                self.spawn_bottom_terminal_tab(Some(window), cx);
-            } else if let Some(tab) = self.bottom_terminals.get(self.active_bottom_terminal)
-                && let Some(session) = self.pty_sessions.get(&tab.id)
-            {
-                session.focus_handle.focus(window, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn spawn_bottom_terminal_tab(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.next_terminal_seq += 1;
-        let seq = self.next_terminal_seq;
-        let id = format!("__bottom_terminal_{seq}__");
-        let title = format!("Terminal {seq}");
-        let ws_root = self
-            .workspace
-            .as_ref()
-            .map(|ws| ws.root().to_path_buf())
-            .unwrap_or_default();
-        self.ensure_pty_session_for_thread(&id, &title, &ThreadKind::Terminal, ws_root, window, cx);
-        self.bottom_terminals.push(BottomTerminalTab {
-            id,
-            title,
-            splits: Vec::new(),
-        });
-        self.active_bottom_terminal = self.bottom_terminals.len().saturating_sub(1);
-        self.terminal_open = true;
-        self.diagnostics_open = false;
-        cx.notify();
-    }
-
-    fn close_bottom_terminal_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx >= self.bottom_terminals.len() {
-            return;
-        }
-        let removed = self.bottom_terminals.remove(idx);
-        self.pty_sessions.remove(&removed.id);
-        for split_id in removed.splits {
-            self.pty_sessions.remove(&split_id);
-        }
-        if self.bottom_terminals.is_empty() {
-            self.active_bottom_terminal = 0;
-            self.terminal_open = false;
-            self.terminal_zoomed = false;
-        } else {
-            self.active_bottom_terminal = self
-                .active_bottom_terminal
-                .min(self.bottom_terminals.len() - 1);
-        }
-        cx.notify();
-    }
-
-    fn split_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self
-            .bottom_terminals
-            .get(self.active_bottom_terminal)
-            .cloned()
-        else {
-            return;
-        };
-        if tab.splits.len() >= 3 {
-            for split_id in tab.splits {
-                self.pty_sessions.remove(&split_id);
-            }
-            if let Some(entry) = self.bottom_terminals.get_mut(self.active_bottom_terminal) {
-                entry.splits.clear();
-            }
-        } else {
-            self.next_terminal_seq += 1;
-            let split_id = format!("{}_split_{}", tab.id, self.next_terminal_seq);
-            let split_title = format!("{} (Split)", tab.title);
-            let ws_root = self
-                .workspace
-                .as_ref()
-                .map(|ws| ws.root().to_path_buf())
-                .unwrap_or_default();
-            self.ensure_pty_session_for_thread(
-                &split_id,
-                &split_title,
-                &ThreadKind::Terminal,
-                ws_root,
-                Some(window),
-                cx,
-            );
-            if let Some(entry) = self.bottom_terminals.get_mut(self.active_bottom_terminal) {
-                entry.splits.push(split_id);
-            }
-        }
-        cx.notify();
-    }
-
-    fn open_center_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.next_terminal_seq += 1;
-        let seq = self.next_terminal_seq;
-        let id = format!("__center_terminal_{seq}__");
-        let title = format!("Terminal {seq}");
-        let ws_root = self
-            .workspace
-            .as_ref()
-            .map(|ws| ws.root().to_path_buf())
-            .unwrap_or_default();
-        self.ensure_pty_session_for_thread(
-            &id,
-            &title,
-            &ThreadKind::Terminal,
-            ws_root,
-            Some(window),
-            cx,
-        );
-        self.pane_tree
-            .open_tab(PaneTab::Terminal(DocumentId::new(id)));
-        self.sync_pane_editors(window, cx);
-        cx.notify();
-    }
-
-    #[expect(clippy::too_many_lines)]
-    fn render_bottom_terminal_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let active_tab = self
-            .bottom_terminals
-            .get(self.active_bottom_terminal)
-            .cloned()?;
-        let has_split = !active_tab.splits.is_empty();
-
-        let mut tabs_row = div().h_flex().items_center().gap_1().overflow_hidden();
-        for (idx, tab) in self.bottom_terminals.iter().enumerate() {
-            let is_active = idx == self.active_bottom_terminal;
-            let tab_id = tab.id.clone();
-            tabs_row = tabs_row.child(
-                div()
-                    .id(ElementId::Name(format!("bottom-term-tab-{idx}").into()))
-                    .h_flex()
-                    .items_center()
-                    .gap_1p5()
-                    .px_2p5()
-                    .py_1()
-                    .rounded_t(cx.theme().radius)
-                    .border_b_2()
-                    .border_color(if is_active {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().background
-                    })
-                    .bg(if is_active {
-                        cx.theme().secondary.opacity(0.28)
-                    } else {
-                        cx.theme().background
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().secondary.opacity(0.4)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.active_bottom_terminal = idx;
-                        if let Some(session) = this.pty_sessions.get(&tab_id) {
-                            session.focus_handle.focus(window, cx);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        Icon::new(LucideIcon::Terminal)
-                            .xsmall()
-                            .text_color(if is_active {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().muted_foreground
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(if is_active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if is_active {
-                                cx.theme().foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(tab.title.clone()),
-                    )
-                    .child(
-                        Button::new(ElementId::Name(format!("bottom-term-close-{idx}").into()))
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::X)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_bottom_terminal_tab(idx, cx);
-                            })),
-                    ),
-            );
-        }
-
-        let active_id_ctrlc = active_tab.id.clone();
-        let active_id_restart = active_tab.id.clone();
-        let header = div()
-            .w_full()
-            .h_flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_2()
-            .pt_0p5()
-            .border_t_1()
-            .border_b_1()
-            .border_color(cx.theme().border.opacity(0.55))
-            .bg(cx.theme().background)
-            .child(tabs_row)
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_0p5()
-                    .pb_0p5()
-                    .child(
-                        Button::new("bottom-term-ctrlc")
-                            .ghost()
-                            .xsmall()
-                            .label("^C")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(s) = this.pty_sessions.get_mut(&active_id_ctrlc) {
-                                    s.write_bytes(b"\x03");
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("bottom-term-restart")
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::RefreshCw)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.restart_pty_session(&active_id_restart, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("bottom-term-new")
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::Plus)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.spawn_bottom_terminal_tab(Some(window), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("bottom-term-split-btn")
-                            .ghost()
-                            .xsmall()
-                            .selected(has_split)
-                            .icon(LucideIcon::Columns2)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.split_active_terminal(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("bottom-term-center-btn")
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::PanelTop)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_center_terminal(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("bottom-term-zoom-btn")
-                            .ghost()
-                            .xsmall()
-                            .selected(self.terminal_zoomed)
-                            .icon(if self.terminal_zoomed {
-                                LucideIcon::Minimize2
-                            } else {
-                                LucideIcon::Maximize2
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.terminal_zoomed = !this.terminal_zoomed;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("bottom-term-close-panel")
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::X)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.terminal_open = false;
-                                this.terminal_zoomed = false;
-                                cx.notify();
-                            })),
-                    ),
-            );
-
-        let left_el =
-            self.render_pty_session_element_with_header(&active_tab.id, false, window, cx)?;
-        let body = if active_tab.splits.is_empty() {
-            left_el
-        } else {
-            let mut split = h_resizable("bottom-term-split")
-                .child(resizable_panel().child(div().size_full().overflow_hidden().child(left_el)));
-            for split_id in &active_tab.splits {
-                if let Some(el) =
-                    self.render_pty_session_element_with_header(split_id, false, window, cx)
-                {
-                    split = split.child(
-                        resizable_panel().child(div().size_full().overflow_hidden().child(el)),
-                    );
-                }
-            }
-            split.into_any_element()
-        };
-
-        Some(
-            div()
-                .size_full()
-                .v_flex()
-                .overflow_hidden()
-                .child(header)
-                .child(div().flex_1().min_h_0().overflow_hidden().child(body))
-                .into_any_element(),
-        )
-    }
-
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.diagnostics_open = !self.diagnostics_open;
         if self.diagnostics_open {
             self.terminal_open = false;
         }
         cx.notify();
-    }
-
-    fn open_branch_switcher(
-        &mut self,
-        _: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let placeholder = self.t(&LocalizedMessage::new(keys::GIT_BRANCH_PLACEHOLDER));
-        self.branches = GitCliProvider::new()
-            .list_branches(workspace.root())
-            .unwrap_or_default();
-        self.branch_switcher_open = true;
-        self.palette_open = false;
-        self.branch_query.clear();
-        self.branch_input.update(cx, |state, cx| {
-            state.set_placeholder(placeholder, window, cx);
-            state.set_value("", window, cx);
-            state.focus_handle(cx).focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn close_branch_switcher(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.branch_switcher_open = false;
-        self.branch_query.clear();
-        cx.notify();
-    }
-
-    fn on_branch_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key.eq_ignore_ascii_case("escape") {
-            self.branch_switcher_open = false;
-            self.branch_query.clear();
-            cx.notify();
-        }
-    }
-
-    fn switch_to_branch(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        if GitCliProvider::new()
-            .checkout_branch(workspace.root(), name)
-            .is_ok()
-        {
-            self.branch_switcher_open = false;
-            self.branch_query.clear();
-            self.refresh_git_status(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn create_new_branch(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        if GitCliProvider::new()
-            .create_branch(workspace.root(), name)
-            .is_ok()
-        {
-            self.branch_switcher_open = false;
-            self.branch_query.clear();
-            self.refresh_git_status(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn toggle_git_view(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_open && self.sidebar_mode == SidebarMode::SourceControl {
-            self.sidebar_mode = SidebarMode::Explorer;
-        } else {
-            self.sidebar_open = true;
-            self.sidebar_mode = SidebarMode::SourceControl;
-            self.refresh_git_status(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn refresh_git_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = self.t(&LocalizedMessage::new(keys::GIT_COMMIT_PLACEHOLDER));
-        self.commit_input.update(cx, |state, cx| {
-            state.set_placeholder(placeholder, window, cx);
-        });
-        self.refresh_git_data(cx);
-    }
-
-    fn refresh_git_data(&mut self, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            self.git_status = None;
-            self.git_branch = None;
-            self.commit_graph.clear();
-            return;
-        };
-        let provider = GitCliProvider::new();
-        let status = provider.status(workspace.root()).ok();
-        self.git_branch = status
-            .as_ref()
-            .and_then(|s| s.branch().map(ToOwned::to_owned));
-        self.git_status = status;
-        let commits = provider
-            .commit_log(workspace.root(), 100)
-            .unwrap_or_default();
-        self.commit_graph = layout_graph(commits);
-        let authors: Vec<(String, String)> = self
-            .commit_graph
-            .iter()
-            .take(40)
-            .map(|row| {
-                (
-                    row.commit.author_name.clone(),
-                    row.commit.author_email.clone(),
-                )
-            })
-            .collect();
-        for (name, email) in authors {
-            self.ensure_avatar_loaded(&name, &email, cx);
-        }
-    }
-
-    fn select_commit(&mut self, hash: &str, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let repo_root = workspace.root().to_path_buf();
-        let hash = hash.to_owned();
-        self.commit_load_generation = self.commit_load_generation.wrapping_add(1);
-        let generation = self.commit_load_generation;
-        self.commit_diff_status = CommitDiffStatus::Loading;
-        self.pending_large_patch = None;
-        self.active_diff = None;
-        self.settings_open = false;
-        self.selected_commit_file = None;
-        self.diff_state.update(cx, |state, cx| {
-            state.set_files(Vec::new(), cx);
-        });
-        cx.notify();
-
-        let task = cx
-            .background_executor()
-            .spawn(async move { GitCliProvider::new().commit_metadata(&repo_root, &hash) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |shell, cx| {
-                if shell.commit_load_generation != generation {
-                    return;
-                }
-                let Ok(detail) = result else {
-                    shell.commit_diff_status = CommitDiffStatus::Ready;
-                    cx.notify();
-                    return;
-                };
-                let first_file = detail.file_stats.first().map(|s| s.path.clone());
-                let author_name = detail.summary.author_name.clone();
-                let author_email = detail.summary.author_email.clone();
-                shell.selected_commit = Some(detail);
-                shell.ensure_avatar_loaded(&author_name, &author_email, cx);
-                if let Some(first) = first_file {
-                    shell.load_commit_patch_async(Some(first), false, cx);
-                } else {
-                    shell.commit_diff_status = CommitDiffStatus::Ready;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn select_commit_file(&mut self, file: Option<String>, cx: &mut Context<Self>) {
-        self.load_commit_patch_async(file, false, cx);
-    }
-
-    fn load_large_commit_diff(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(patch) = self.pending_large_patch.take() else {
-            return;
-        };
-        self.commit_diff_status = CommitDiffStatus::Loading;
-        let generation = self.commit_load_generation;
-        cx.notify();
-
-        let parse_task = cx
-            .background_executor()
-            .spawn(async move { DiffFile::parse(&patch).unwrap_or_default() });
-        cx.spawn(async move |this, cx| {
-            let files = parse_task.await;
-            let _ = this.update(cx, |shell, cx| {
-                if shell.commit_load_generation != generation {
-                    return;
-                }
-                shell.diff_state.update(cx, |state, cx| {
-                    state.set_files(files, cx);
-                });
-                shell.commit_diff_status = CommitDiffStatus::Ready;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn load_commit_patch_async(
-        &mut self,
-        file: Option<String>,
-        allow_large: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let max_auto_patch_bytes = (self.config.git.large_patch_limit_kb.max(64) as usize) * 1024;
-
-        let Some(detail) = self.selected_commit.clone() else {
-            return;
-        };
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let repo_root = workspace.root().to_path_buf();
-        let hash = detail.summary.hash;
-        self.commit_load_generation = self.commit_load_generation.wrapping_add(1);
-        let generation = self.commit_load_generation;
-        self.selected_commit_file.clone_from(&file);
-        self.commit_diff_status = CommitDiffStatus::Loading;
-        self.pending_large_patch = None;
-        cx.notify();
-
-        let task = cx.background_executor().spawn(async move {
-            let patch = if let Some(target) = file {
-                GitCliProvider::new()
-                    .commit_file_patch(&repo_root, &hash, &target)
-                    .unwrap_or_default()
-            } else {
-                GitCliProvider::new()
-                    .commit_detail(&repo_root, &hash)
-                    .map(|d| d.patch)
-                    .unwrap_or_default()
-            };
-            if !allow_large && patch.len() > max_auto_patch_bytes {
-                return Err(patch);
-            }
-            Ok(DiffFile::parse(&patch).unwrap_or_default())
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |shell, cx| {
-                if shell.commit_load_generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(files) => {
-                        shell.diff_state.update(cx, |state, cx| {
-                            state.set_files(files, cx);
-                        });
-                        shell.commit_diff_status = CommitDiffStatus::Ready;
-                    }
-                    Err(large_patch) => {
-                        let kb = large_patch.len() / 1024;
-                        let size_label = SharedString::from(format!("{kb} KB"));
-                        shell.pending_large_patch = Some(large_patch);
-                        shell.diff_state.update(cx, |state, cx| {
-                            state.set_files(Vec::new(), cx);
-                        });
-                        shell.commit_diff_status = CommitDiffStatus::LargeSkipped { size_label };
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn ensure_typst_block_compiled(&mut self, key: String, source: &str, cx: &mut Context<Self>) {
@@ -2135,125 +1527,6 @@ impl FolioShell {
             });
         })
         .detach();
-    }
-
-    fn ensure_avatar_loaded(&mut self, author_name: &str, email: &str, cx: &mut Context<Self>) {
-        if !self.config.git.fetch_remote_avatars {
-            return;
-        }
-        let key = normalize_email(email);
-        if key.is_empty() || self.avatar_cache.contains_key(&key) {
-            return;
-        }
-        self.avatar_cache.insert(key.clone(), AvatarEntry::Loading);
-        let name_owned = author_name.to_owned();
-        let fetch_key = key.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { fetch_avatar_image(&name_owned, &fetch_key) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |shell, cx| {
-                let entry = result.map_or(AvatarEntry::Missing, AvatarEntry::Loaded);
-                shell.avatar_cache.insert(key, entry);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn toggle_commit_files_collapsed(
-        &mut self,
-        _: &ClickEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.commit_files_collapsed = !self.commit_files_collapsed;
-        cx.notify();
-    }
-
-    fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
-        self.diff_state.update(cx, |state, cx| {
-            state.set_mode(mode, cx);
-        });
-        cx.notify();
-    }
-
-    fn close_commit_detail(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.commit_load_generation = self.commit_load_generation.wrapping_add(1);
-        self.selected_commit = None;
-        self.selected_commit_file = None;
-        self.commit_diff_status = CommitDiffStatus::Ready;
-        self.pending_large_patch = None;
-        cx.notify();
-    }
-
-    fn open_git_diff(&mut self, relative_path: &Path, staged: bool, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let diff = GitCliProvider::new()
-            .diff_file(workspace.root(), relative_path, staged)
-            .ok();
-        let files = diff
-            .as_ref()
-            .and_then(|d| DiffFile::parse(d.patch()).ok())
-            .unwrap_or_default();
-        self.diff_state.update(cx, |state, cx| {
-            state.set_files(files, cx);
-        });
-        self.selected_commit = None;
-        self.settings_open = false;
-        self.active_diff = Some(ActiveDiff {
-            path: relative_path.to_path_buf(),
-            staged,
-            label: relative_path.to_string_lossy().into_owned().into(),
-        });
-        cx.notify();
-    }
-
-    fn close_git_diff(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.active_diff = None;
-        cx.notify();
-    }
-
-    fn stage_git_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let _ = GitCliProvider::new().stage_file(workspace.root(), path);
-        self.refresh_git_status(window, cx);
-        cx.notify();
-    }
-
-    fn unstage_git_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let _ = GitCliProvider::new().unstage_file(workspace.root(), path);
-        self.refresh_git_status(window, cx);
-        cx.notify();
-    }
-
-    fn commit_git_changes(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let message = self.commit_input.read(cx).value().trim().to_owned();
-        if message.is_empty() {
-            return;
-        }
-        if GitCliProvider::new()
-            .commit(workspace.root(), &message)
-            .is_ok()
-        {
-            self.commit_input.update(cx, |state, cx| {
-                state.set_value("", window, cx);
-            });
-            self.active_diff = None;
-            self.refresh_git_status(window, cx);
-            cx.notify();
-        }
     }
 
     fn open_palette(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3712,7 +2985,7 @@ impl FolioShell {
         cx.notify();
     }
 
-    fn sync_pane_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sync_pane_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let valid_ids: BTreeSet<PaneId> = self.pane_tree.pane_ids().into_iter().collect();
         self.pane_editors.retain(|id, _| valid_ids.contains(id));
         self.pane_preview_scrolls
@@ -3921,179 +3194,6 @@ impl FolioShell {
             messages,
         };
         self.agent_panel.thread_store.upsert_thread(persisted);
-    }
-
-    fn ensure_pty_session_for_thread(
-        &mut self,
-        thread_id: &str,
-        title: &str,
-        kind: &ThreadKind,
-        ws_root: PathBuf,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
-        let command = match kind {
-            ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. } => return,
-            ThreadKind::Terminal => None,
-            ThreadKind::ExternalAgent { command, .. } => Some(command.clone()),
-        };
-
-        if !self.pty_sessions.contains_key(thread_id) {
-            let cwd = if ws_root.as_os_str().is_empty() {
-                std::env::current_dir()
-                    .or_else(|_| dirs::home_dir().ok_or(()))
-                    .unwrap_or_else(|()| PathBuf::from("."))
-            } else {
-                ws_root
-            };
-            if let Ok(session) = PtyTerminalSession::spawn(thread_id, title, command, cwd, cx) {
-                self.pty_sessions.insert(thread_id.to_owned(), session);
-            }
-        }
-
-        if let Some(window) = window
-            && let Some(session) = self.pty_sessions.get(thread_id)
-        {
-            session.focus_handle.focus(window, cx);
-        }
-    }
-
-    fn restart_pty_session(
-        &mut self,
-        thread_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if thread_id.starts_with("__bottom_terminal_")
-            || thread_id.starts_with("__center_terminal_")
-        {
-            let ws_root = self
-                .workspace
-                .as_ref()
-                .map(|ws| ws.root().to_path_buf())
-                .unwrap_or_default();
-            self.pty_sessions.remove(thread_id);
-            self.ensure_pty_session_for_thread(
-                thread_id,
-                "Terminal",
-                &ThreadKind::Terminal,
-                ws_root,
-                Some(window),
-                cx,
-            );
-            cx.notify();
-            return;
-        }
-        let Some(thread) = self
-            .agent_panel
-            .threads
-            .iter()
-            .find(|t| t.id == thread_id)
-            .cloned()
-        else {
-            return;
-        };
-        self.pty_sessions.remove(thread_id);
-        self.ensure_pty_session_for_thread(
-            &thread.id,
-            &thread.title,
-            &thread.kind,
-            thread.workspace_root,
-            Some(window),
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn render_pty_session_element(
-        &self,
-        session_id: &str,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.render_pty_session_element_with_header(session_id, true, window, cx)
-    }
-
-    fn render_pty_session_element_with_header(
-        &self,
-        session_id: &str,
-        show_header: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let tid_restart = session_id.to_owned();
-        let tid_ctrl_c = tid_restart.clone();
-        let tid_key = tid_restart.clone();
-        let tid_down = tid_restart.clone();
-        let tid_move = tid_restart.clone();
-        let tid_up = tid_restart.clone();
-        let tid_scroll = tid_restart.clone();
-
-        let font_style = TerminalFontStyle {
-            font_family: self
-                .config
-                .terminal
-                .font_family
-                .clone()
-                .or_else(|| self.config.editor.font_family.clone())
-                .map(Into::into),
-            font_size_px: f32::from(self.config.terminal.font_size_px),
-            font_weight: self.config.terminal.font_weight,
-        };
-
-        self.pty_sessions.get(session_id).map(|session| {
-            session
-                .render(
-                    window,
-                    show_header,
-                    font_style,
-                    move |this: &mut Self, win, cx| {
-                        this.restart_pty_session(&tid_restart, win, cx);
-                    },
-                    move |this: &mut Self, _, cx| {
-                        if let Some(s) = this.pty_sessions.get_mut(&tid_ctrl_c) {
-                            s.write_bytes(b"\x03");
-                            cx.notify();
-                        }
-                    },
-                    move |this: &mut Self, event, _, cx| {
-                        if let Some(s) = this.pty_sessions.get_mut(&tid_key)
-                            && s.handle_key_down(event, cx)
-                        {
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    },
-                    move |this: &mut Self, event, win, cx| {
-                        if let Some(s) = this.pty_sessions.get_mut(&tid_down) {
-                            s.focus_handle.focus(win, cx);
-                            s.start_selection(event);
-                            cx.notify();
-                        }
-                    },
-                    move |this: &mut Self, event, _, cx| {
-                        if let Some(s) = this.pty_sessions.get_mut(&tid_move) {
-                            s.update_selection(event);
-                            cx.notify();
-                        }
-                    },
-                    move |this: &mut Self, _, _cx| {
-                        if let Some(s) = this.pty_sessions.get_mut(&tid_up) {
-                            s.end_selection();
-                        }
-                    },
-                    move |this: &mut Self, event, _, cx| {
-                        let delta_y: f32 = event.delta.pixel_delta(px(18.0)).y.into();
-                        let lines = if delta_y > 0.0 { 3 } else { -3 };
-                        if let Some(s) = this.pty_sessions.get_mut(&tid_scroll) {
-                            s.scroll_by(lines);
-                            cx.notify();
-                        }
-                    },
-                    cx,
-                )
-                .into_any_element()
-        })
     }
 
     fn start_new_agent_thread_kind(
@@ -7509,461 +6609,6 @@ impl FolioShell {
         )
     }
 
-    fn render_git_file_row(
-        &self,
-        path: std::path::PathBuf,
-        status: FileStatus,
-        staged: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let label: SharedString = path.to_string_lossy().into_owned().into();
-        let row_id = ElementId::Name(format!("git-row:{staged}:{label}").into());
-        let action_id = ElementId::Name(format!("git-act:{staged}:{label}").into());
-        let diff_path = path.clone();
-        let act_path = path;
-        let badge_color = match status {
-            FileStatus::Added | FileStatus::Untracked => cx.theme().success,
-            FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
-            FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
-        };
-        let (action_icon, action_tooltip) = if staged {
-            (
-                IconName::Minus,
-                self.t(&LocalizedMessage::new(keys::GIT_ACTION_UNSTAGE)),
-            )
-        } else {
-            (
-                IconName::Plus,
-                self.t(&LocalizedMessage::new(keys::GIT_ACTION_STAGE)),
-            )
-        };
-
-        div()
-            .id(row_id)
-            .w_full()
-            .h_flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .hover(|style| style.bg(cx.theme().secondary))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_git_diff(&diff_path, staged, cx);
-            }))
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(badge_color)
-                            .child(status_letter(status)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().foreground)
-                            .truncate()
-                            .child(label),
-                    ),
-            )
-            .child(
-                Button::new(action_id)
-                    .ghost()
-                    .xsmall()
-                    .icon(action_icon)
-                    .tooltip(action_tooltip)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if staged {
-                            this.unstage_git_file(&act_path, window, cx);
-                        } else {
-                            this.stage_git_file(&act_path, window, cx);
-                        }
-                    })),
-            )
-    }
-
-    fn render_git_section(
-        &self,
-        heading: SharedString,
-        items: Vec<(std::path::PathBuf, FileStatus)>,
-        staged: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut group = div().v_flex().gap_1().child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(cx.theme().muted_foreground)
-                .child(heading),
-        );
-        for (path, st) in items {
-            group = group.child(self.render_git_file_row(path, st, staged, cx));
-        }
-        group
-    }
-
-    /// Renders the commits-only history list without branch tree lanes or ref badges.
-    #[expect(clippy::too_many_lines)]
-    fn render_git_history_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.commit_graph.is_empty() {
-            return div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.t(&LocalizedMessage::new(keys::GIT_HISTORY_EMPTY)))
-                .into_any_element();
-        }
-
-        let mut list = div().v_flex().gap_1().w_full();
-        for row in &self.commit_graph {
-            let hash = row.commit.hash.clone();
-            let short_hash: SharedString = row.commit.short_hash.clone().into();
-            let is_selected = self
-                .selected_commit
-                .as_ref()
-                .is_some_and(|d| d.summary.hash == hash);
-            let bg = if is_selected {
-                cx.theme().secondary
-            } else {
-                cx.theme().sidebar
-            };
-            let subject: SharedString = row.commit.subject.clone().into();
-            let meta: SharedString = format!(
-                "{} · {} · {}",
-                short_hash, row.commit.author_name, row.commit.relative_date
-            )
-            .into();
-            let row_id = ElementId::Name(format!("git-history-commit:{hash}").into());
-            let author_avatar = self
-                .avatar_cache
-                .get(&normalize_email(&row.commit.author_email))
-                .and_then(|entry| match entry {
-                    AvatarEntry::Loaded(avatar) => Some(Arc::clone(avatar)),
-                    AvatarEntry::Loading | AvatarEntry::Missing => None,
-                });
-            let avatar_bg = lane_color(row.commit.author_email.len(), cx);
-            let initials = row.commit.author_initials();
-            let avatar_el = if let Some(avatar) = author_avatar {
-                img(ImageSource::Image(avatar))
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .into_any_element()
-            } else {
-                div()
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(avatar_bg.opacity(0.2))
-                    .border_1()
-                    .border_color(avatar_bg)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().foreground)
-                    .child(initials)
-                    .into_any_element()
-            };
-
-            list = list.child(
-                div()
-                    .id(row_id)
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .bg(bg)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().secondary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_commit(&hash, cx);
-                    }))
-                    .child(avatar_el)
-                    .child(
-                        div()
-                            .v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(subject),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(meta),
-                            ),
-                    ),
-            );
-        }
-
-        list.into_any_element()
-    }
-
-    /// Renders the visual branch graph tree with lanes and ref badges.
-    fn render_git_graph_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.commit_graph.is_empty() {
-            return div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.t(&LocalizedMessage::new(keys::GIT_HISTORY_EMPTY)))
-                .into_any_element();
-        }
-
-        let mut list = div().v_flex().w_full();
-        for row in &self.commit_graph {
-            let hash = row.commit.hash.clone();
-            let is_selected = self
-                .selected_commit
-                .as_ref()
-                .is_some_and(|d| d.summary.hash == hash);
-            let bg = if is_selected {
-                cx.theme().secondary
-            } else {
-                cx.theme().sidebar
-            };
-            let lanes = render_graph_lanes(row, cx);
-            let subject: SharedString = row.commit.subject.clone().into();
-            let meta: SharedString =
-                format!("{} · {}", row.commit.author_name, row.commit.relative_date).into();
-            let row_id = ElementId::Name(format!("git-commit:{hash}").into());
-
-            let mut refs_strip = div().h_flex().items_center().gap_1().flex_wrap();
-            for r in row.commit.refs.iter().take(2) {
-                refs_strip = refs_strip.child(
-                    div()
-                        .px_1()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().secondary)
-                        .text_xs()
-                        .text_color(cx.theme().foreground)
-                        .child(SharedString::from(r.clone())),
-                );
-            }
-
-            list = list.child(
-                div()
-                    .id(row_id)
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_1()
-                    .rounded(cx.theme().radius)
-                    .bg(bg)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().secondary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_commit(&hash, cx);
-                    }))
-                    .child(lanes)
-                    .child(
-                        div()
-                            .v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .py_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(subject),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(meta),
-                            )
-                            .children((!row.commit.refs.is_empty()).then_some(refs_strip)),
-                    ),
-            );
-        }
-
-        list.into_any_element()
-    }
-
-    fn render_git_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let changes_active = self.git_tab == GitSidebarTab::Changes;
-        let history_active = self.git_tab == GitSidebarTab::History;
-        let graph_active = self.git_tab == GitSidebarTab::Graph;
-        let changes_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_CHANGES));
-        let history_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_HISTORY));
-        let graph_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_GRAPH));
-
-        div()
-            .w_full()
-            .h_flex()
-            .gap_1()
-            .child(
-                Button::new("git-tab-changes")
-                    .ghost()
-                    .xsmall()
-                    .selected(changes_active)
-                    .label(changes_label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.git_tab = GitSidebarTab::Changes;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("git-tab-history")
-                    .ghost()
-                    .xsmall()
-                    .selected(history_active)
-                    .label(history_label)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.git_tab = GitSidebarTab::History;
-                        this.refresh_git_status(window, cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("git-tab-graph")
-                    .ghost()
-                    .xsmall()
-                    .selected(graph_active)
-                    .label(graph_label)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.git_tab = GitSidebarTab::Graph;
-                        this.refresh_git_status(window, cx);
-                        cx.notify();
-                    })),
-            )
-    }
-
-    fn render_source_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.t(&LocalizedMessage::new(keys::GIT_TITLE));
-        let commit_label = self.t(&LocalizedMessage::new(keys::GIT_ACTION_COMMIT));
-        let refresh_tooltip = self.t(&LocalizedMessage::new(keys::GIT_ACTION_REFRESH));
-        let tabs = self.render_git_tabs(cx);
-
-        let body = match self.git_tab {
-            GitSidebarTab::History => self.render_git_history_list(cx).into_any_element(),
-            GitSidebarTab::Graph => self.render_git_graph_list(cx).into_any_element(),
-            GitSidebarTab::Changes => match &self.git_status {
-                None => div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.t(&LocalizedMessage::new(keys::SHELL_STATUS_NO_BRANCH)))
-                    .into_any_element(),
-                Some(status) if status.is_clean() => div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.t(&LocalizedMessage::new(keys::GIT_CLEAN)))
-                    .into_any_element(),
-                Some(status) => {
-                    let mut list = div().v_flex().gap_2().w_full();
-                    let staged: Vec<_> = status
-                        .entries()
-                        .iter()
-                        .filter_map(|e| e.staged().map(|s| (e.path().to_path_buf(), s)))
-                        .collect();
-                    let unstaged: Vec<_> = status
-                        .entries()
-                        .iter()
-                        .filter_map(|e| e.unstaged().map(|s| (e.path().to_path_buf(), s)))
-                        .collect();
-
-                    if !staged.is_empty() {
-                        let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_STAGED));
-                        list = list.child(self.render_git_section(heading, staged, true, cx));
-                    }
-                    if !unstaged.is_empty() {
-                        let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_CHANGES));
-                        list = list.child(self.render_git_section(heading, unstaged, false, cx));
-                    }
-                    list.into_any_element()
-                }
-            },
-        };
-
-        let commit_box = (self.git_tab == GitSidebarTab::Changes).then(|| {
-            div()
-                .v_flex()
-                .gap_2()
-                .child(Input::new(&self.commit_input))
-                .child(
-                    Button::new("git-commit-button")
-                        .primary()
-                        .small()
-                        .label(commit_label)
-                        .on_click(cx.listener(Self::commit_git_changes)),
-                )
-        });
-
-        div()
-            .size_full()
-            .v_flex()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().border)
-            .px_3()
-            .py_3()
-            .gap_3()
-            .overflow_hidden()
-            .child(
-                div()
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(title),
-                    )
-                    .child(
-                        Button::new("git-refresh-status")
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::RefreshCw)
-                            .tooltip(refresh_tooltip)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.refresh_git_status(window, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(tabs)
-            .children(commit_box)
-            .child(
-                div()
-                    .id("git-status-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-    }
-
     fn run_project_search(&mut self) {
         let Some(workspace) = &self.workspace else {
             self.search_results.clear();
@@ -8003,22 +6648,6 @@ impl FolioShell {
             self.sidebar_mode = SidebarMode::Explorer;
         }
         cx.notify();
-    }
-
-    fn git_status_for_path(&self, rel_path: &Path) -> Option<FileStatus> {
-        self.git_status.as_ref().and_then(|status| {
-            status
-                .entries()
-                .iter()
-                .find(|entry| entry.path() == rel_path)
-                .and_then(|entry| entry.unstaged().or_else(|| entry.staged()))
-        })
-    }
-
-    fn git_change_count(&self) -> usize {
-        self.git_status
-            .as_ref()
-            .map_or(0, |status| status.entries().len())
     }
 
     #[allow(dead_code)]
@@ -9073,113 +7702,6 @@ impl FolioShell {
                     .xsmall()
                     .icon(IconName::Close)
                     .on_click(cx.listener(Self::close_file_find)),
-            )
-    }
-
-    // Declarative diff pane with working-tree/staged metadata header.
-    #[expect(clippy::too_many_lines)]
-    fn render_diff_pane(&self, active: &ActiveDiff, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = active.label.clone();
-        let diff_kind = if active.staged {
-            self.t(&LocalizedMessage::new(keys::GIT_DIFF_STAGED))
-        } else {
-            self.t(&LocalizedMessage::new(keys::GIT_DIFF_WORKING_TREE))
-        };
-        let last_commit_meta: Option<SharedString> = self.commit_graph.first().map(|row| {
-            SharedString::from(format!(
-                "{} · {} · {}",
-                row.commit.author_name, row.commit.relative_date, row.commit.short_hash
-            ))
-        });
-        let has_files = !self.diff_state.read(cx).files().is_empty();
-        let body = if has_files {
-            div()
-                .size_full()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .child(
-                    Diff::new(&self.diff_state)
-                        .size_full()
-                        .soft_wrap(true)
-                        .sticky_header(false),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .size_full()
-                .v_flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.t(&LocalizedMessage::new(keys::GIT_DIFF_EMPTY)))
-                .into_any_element()
-        };
-
-        div()
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .overflow_hidden()
-            .v_flex()
-            .bg(cx.theme().background)
-            .child(
-                div()
-                    .w_full()
-                    .h(px(36.0))
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Icon::new(LucideIcon::GitBranch).xsmall())
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().foreground)
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded(cx.theme().radius)
-                                    .bg(cx.theme().secondary)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(diff_kind),
-                            )
-                            .children(last_commit_meta.map(|meta| {
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(meta)
-                            })),
-                    )
-                    .child(
-                        Button::new("git-diff-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(Self::close_git_diff)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(body),
             )
     }
 
@@ -12051,127 +10573,7 @@ impl FolioShell {
     }
 
     // Declarative overlay combining filter input, create row, and branch list.
-    #[expect(clippy::too_many_lines)]
-    fn render_branch_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.branch_query.trim().to_owned();
-        let query_lower = query.to_lowercase();
-        let empty_label = self.t(&LocalizedMessage::new(keys::GIT_BRANCH_EMPTY));
-
-        let matches: Vec<BranchInfo> = self
-            .branches
-            .iter()
-            .filter(|b| query_lower.is_empty() || b.name.to_lowercase().contains(&query_lower))
-            .cloned()
-            .collect();
-        let exact_exists = self.branches.iter().any(|b| b.name == query);
-
-        let mut list = div().v_flex().gap_1().w_full().py_1();
-        if !query.is_empty() && !exact_exists {
-            let create_name = query.clone();
-            let create_label = self
-                .t(&LocalizedMessage::new(keys::GIT_BRANCH_CREATE).with_arg("name", query.clone()));
-            list = list.child(
-                div()
-                    .id("branch-create-new")
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded(cx.theme().radius)
-                    .text_sm()
-                    .text_color(cx.theme().primary)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().secondary))
-                    .child(Icon::new(IconName::Plus).xsmall())
-                    .child(create_label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.create_new_branch(&create_name, window, cx);
-                    })),
-            );
-        }
-
-        if matches.is_empty() && query.is_empty() {
-            list = list.child(
-                div()
-                    .px_3()
-                    .py_3()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(empty_label),
-            );
-        } else {
-            for branch in matches {
-                let name = branch.name.clone();
-                let row_id = ElementId::Name(format!("branch-item:{name}").into());
-                list = list.child(
-                    div()
-                        .id(row_id)
-                        .w_full()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_2()
-                        .rounded(cx.theme().radius)
-                        .text_sm()
-                        .text_color(cx.theme().foreground)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(cx.theme().secondary))
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(Icon::new(LucideIcon::GitBranch).xsmall())
-                                .child(SharedString::from(branch.name)),
-                        )
-                        .children(
-                            branch
-                                .is_current
-                                .then(|| Icon::new(IconName::Check).xsmall()),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.switch_to_branch(&name, window, cx);
-                        })),
-                );
-            }
-        }
-
-        div()
-            .id("branch-switcher-backdrop")
-            .size_full()
-            .absolute()
-            .top_0()
-            .left_0()
-            .on_key_down(cx.listener(Self::on_branch_key_down))
-            .on_click(cx.listener(Self::close_branch_switcher))
-            .child(
-                div()
-                    .id("branch-switcher-surface")
-                    .absolute()
-                    .top(px(36.0))
-                    .left(px(140.0))
-                    .w(px(320.0))
-                    .v_flex()
-                    .bg(cx.theme().popover)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius_lg)
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .p_2()
-                    .gap_1()
-                    .on_click(|_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(Input::new(&self.branch_input))
-                    .child(list),
-            )
-    }
-
-    fn open_global_settings_file(
+    pub(crate) fn open_global_settings_file(
         &mut self,
         _: &ClickEvent,
         window: &mut Window,

@@ -1,5 +1,7 @@
-//! Presentation layer for the Integrated Terminal (`folio-terminal`) Bounded Context.
+//! Terminal bounded context UI components, state, and views.
 
-pub mod pty;
+pub(crate) mod pty;
+pub(crate) mod state;
+pub(crate) mod views;
 
-pub use pty::{PtyTerminalSession, TerminalFontStyle};
+pub(crate) use state::BottomTerminalTab;
