@@ -1,7 +1,7 @@
 //! Integration tests for `folio-i18n` message resolution and fallback behavior.
 
-use folio_i18n::locales::{self, keys};
-use folio_i18n::{InMemoryCatalog, LocaleId, LocalizedMessage, Translator};
+use folio_settings::i18n::locales::{self, keys};
+use folio_settings::i18n::{InMemoryCatalog, LocaleId, LocalizedMessage, Translator};
 
 #[test]
 fn format_should_resolve_english_and_spanish_messages_with_arguments() {

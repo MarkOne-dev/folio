@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use folio_config::ExternalAgentConfig;
+use folio_settings::config::ExternalAgentConfig;
 use serde::{Deserialize, Serialize};
 
 /// Execution backend for an agent panel thread.

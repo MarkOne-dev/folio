@@ -1,10 +1,10 @@
 //! Built-in baseline locale catalogs and well-known semantic keys.
 
-use crate::{InMemoryCatalog, LocaleId};
+use super::{InMemoryCatalog, LocaleId};
 
 /// Built-in semantic localization keys shared across Folio crates.
 pub mod keys {
-    use crate::MessageKey;
+    use crate::i18n::MessageKey;
 
     /// Application display name.
     pub const APP_NAME: MessageKey = MessageKey::from_static("app.name");

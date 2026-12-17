@@ -16,10 +16,6 @@ use folio_agent::infrastructure::threads::{
 };
 use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
 use folio_analyzer::default_analyzer;
-use folio_config::{
-    AutoSaveMode, DockSide, ExternalAgentConfig, FolioConfig, LocalePreference, McpServerConfig,
-    PdfProjectConfig, PreviewModePreference, ThemePreference,
-};
 use folio_core::{
     Analyzer as _, Diagnostic, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
     Severity, WorkspaceFileResolver,
@@ -45,12 +41,16 @@ use folio_extensions::infrastructure::lsp_registry::{
     install_lsp_package, load_cached_lsp_registry, preferred_lsp_names_for_extension,
     resolve_lsp_command, uninstall_lsp_package,
 };
-use folio_i18n::locales::{self, keys};
-use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
 use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
 use folio_runtime::{
     EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, spawn_runtime,
 };
+use folio_settings::config::{
+    AutoSaveMode, DockSide, ExternalAgentConfig, FolioConfig, LocalePreference, McpServerConfig,
+    PdfProjectConfig, PreviewModePreference, ThemePreference,
+};
+use folio_settings::i18n::locales::{self, keys};
+use folio_settings::i18n::{InMemoryCatalog, LocalizedMessage, Translator};
 use folio_vcs::{
     BranchInfo, CommitDetail, FileStatus, GitCliProvider, GraphRow, RepoStatus, VcsProvider,
     layout_graph,

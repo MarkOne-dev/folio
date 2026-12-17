@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 dirs.workspace = true
 folio-core.workspace = true
-folio-config.workspace = true
+folio-settings.workspace = true
 folio-engine-typst.workspace = true
 folio-extensions.workspace = true
 folio-kernel.workspace = true

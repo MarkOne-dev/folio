@@ -2295,11 +2295,11 @@ name = "folio-agent"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
- "folio-config",
  "folio-core",
  "folio-engine-typst",
  "folio-extensions",
  "folio-kernel",
+ "folio-settings",
  "folio-workspace",
  "reqwest",
  "serde",
@@ -2312,7 +2312,7 @@ name = "folio-analyzer"
 version = "0.1.0"
 dependencies = [
  "folio-core",
- "folio-i18n",
+ "folio-settings",
 ]
 
 [[package]]
@@ -2328,20 +2328,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "folio-config"
-version = "0.1.0"
-dependencies = [
- "dirs 7.0.0",
- "serde",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
-]
-
-[[package]]
 name = "folio-core"
 version = "0.1.0"
 dependencies = [
- "folio-i18n",
+ "folio-settings",
  "thiserror 2.0.21",
 ]
 
@@ -2356,11 +2346,9 @@ dependencies = [
  "folio-agent",
  "folio-analyzer",
  "folio-authoring",
- "folio-config",
  "folio-core",
  "folio-engine-typst",
  "folio-extensions",
- "folio-i18n",
  "folio-intelligence",
  "folio-kernel",
  "folio-runtime",
@@ -2384,7 +2372,7 @@ name = "folio-engine-typst"
 version = "0.1.0"
 dependencies = [
  "folio-core",
- "folio-i18n",
+ "folio-settings",
  "fontdb 0.23.0",
  "typst",
  "typst-assets",
@@ -2404,10 +2392,6 @@ dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "folio-i18n"
-version = "0.1.0"
 
 [[package]]
 name = "folio-intelligence"
@@ -2445,10 +2429,11 @@ dependencies = [
 name = "folio-settings"
 version = "0.1.0"
 dependencies = [
- "folio-config",
- "folio-i18n",
+ "dirs 7.0.0",
  "folio-kernel",
  "serde",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

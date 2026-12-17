@@ -2,13 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use folio_core::folio_i18n::locales::{self, keys};
-use folio_core::folio_i18n::{LocalizedMessage, Translator};
 use folio_core::{
     CompiledDocument, CoreError, Diagnostic, DiagnosticCode, DiagnosticSource, DocumentEngine,
     DocumentFormat, DocumentId, DocumentSnapshot, EngineCapabilities, EngineId, ExportFormat,
     PreviewPage, RenderedContent, Severity, SourcePosition, SourceSpan, WorkspaceFileResolver,
 };
+use folio_settings::i18n::locales::{self, keys};
+use folio_settings::i18n::{LocalizedMessage, Translator};
 
 struct EmptyResolver;
 

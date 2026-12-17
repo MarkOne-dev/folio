@@ -1,6 +1,6 @@
 //! Presentation layer for `folio-settings`: DTOs, syntactic validation, and [`SettingsController`].
 
-use folio_config::FolioConfig;
+use crate::infrastructure::config::FolioConfig;
 use folio_kernel::DomainError;
 use serde::{Deserialize, Serialize};
 

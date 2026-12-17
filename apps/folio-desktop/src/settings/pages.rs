@@ -3,7 +3,7 @@ use super::super::{
     PreviewModePreference, SettingsCategory, ThemeMode, ThemePreference, UiLocale,
     apply_folio_highlight_theme, available_font_families, keys,
 };
-use folio_config::DiffModePreference;
+use folio_settings::config::DiffModePreference;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

@@ -7,10 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-folio-config.workspace = true
-folio-i18n.workspace = true
+dirs.workspace = true
 folio-kernel.workspace = true
 serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

@@ -6,8 +6,8 @@ use folio_core::{
     Diagnostic, DiagnosticCode, DiagnosticRule, DiagnosticSource, DocumentFormat, DocumentSnapshot,
     Severity, SourceSpan, WorkspaceFileResolver,
 };
-use folio_i18n::LocalizedMessage;
-use folio_i18n::locales::keys;
+use folio_settings::i18n::LocalizedMessage;
+use folio_settings::i18n::locales::keys;
 
 const BROKEN_LINK_ID: &str = "folio.broken_link";
 const MISSING_ASSET_ID: &str = "folio.missing_asset";

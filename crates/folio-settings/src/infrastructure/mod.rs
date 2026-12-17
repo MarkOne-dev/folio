@@ -1,13 +1,13 @@
 //! Infrastructure layer: TOML config & i18n catalog adapters for `folio-settings`.
 
+pub mod config;
+pub mod i18n;
+
 use std::path::PathBuf;
 
-use folio_config::FolioConfig;
 use folio_kernel::{DomainError, DomainResult};
 
-pub use folio_config as config;
-pub use folio_i18n as i18n;
-
+use self::config::FolioConfig;
 use crate::domain::SettingsRepositoryPort;
 
 /// TOML file adapter implementing [`SettingsRepositoryPort`].

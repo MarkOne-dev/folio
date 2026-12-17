@@ -1,7 +1,7 @@
 //! Minimalist command palette identifiers and filtering helpers.
 
-use folio_i18n::MessageKey;
-use folio_i18n::locales::keys;
+use folio_settings::i18n::MessageKey;
+use folio_settings::i18n::locales::keys;
 
 /// Actions exposed through Folio's command palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

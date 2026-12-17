@@ -1,6 +1,6 @@
 //! Application layer: Use cases for `folio-settings`.
 
-use folio_config::FolioConfig;
+use crate::infrastructure::config::FolioConfig;
 use folio_kernel::DomainResult;
 
 use crate::domain::SettingsRepositoryPort;

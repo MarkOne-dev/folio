@@ -3,8 +3,8 @@ use folio_core::{
     DocumentFormat, DocumentId, DocumentSnapshot, EngineCapabilities, EngineId, ExportFormat,
     PreviewPage, RenderedContent, Severity, SourceSpan, WorkspaceFileResolver,
 };
-use folio_i18n::LocalizedMessage;
-use folio_i18n::locales::keys;
+use folio_settings::i18n::LocalizedMessage;
+use folio_settings::i18n::locales::keys;
 use typst::WorldExt;
 use typst::diag::{Severity as TypstSeverity, SourceDiagnostic};
 use typst_layout::PagedDocument;
