@@ -161,6 +161,8 @@ pub struct FolioShell {
     pub(crate) theme_registry_status: Option<String>,
     pub(crate) design_catalog: Vec<DesignLibraryPackage>,
     pub(crate) design_refreshing: bool,
+    pub(crate) design_filter_input: Entity<InputState>,
+    pub(crate) _design_filter_sub: Subscription,
     pub(crate) lsp_clients: HashMap<String, LspClientHandle>,
     pub(crate) lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
     pub(crate) lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,

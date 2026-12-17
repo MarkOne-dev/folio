@@ -4,7 +4,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use folio_extensions::infrastructure::design_registry::DesignLibraryPackage;
+use folio_extensions::infrastructure::design_registry::{
+    DesignLibraryPackage, DesignPackageCategory,
+};
 
 use folio_authoring::typst::{
     CalloutStyle, CompiledPdfDocument, HeadingStyle,
@@ -25,6 +27,8 @@ pub enum PdfStudioTab {
     Files,
     /// Paper size, orientation, margins, font family, and font size.
     Layout,
+    /// Heading/callout presets and Typst Universe design libraries catalog.
+    Design,
 }
 
 /// Reserved path sentinel representing the draggable Table of Contents entry.
@@ -53,6 +57,7 @@ pub enum PdfLayoutSection {
     /// Accent and body text colors.
     Colors,
     /// Heading and callout box visual presets.
+    #[expect(dead_code)]
     Design,
 }
 
@@ -148,6 +153,12 @@ pub struct PdfStudioState {
     pub design_catalog: Vec<DesignLibraryPackage>,
     /// Whether design catalog refresh is in progress.
     pub design_refreshing: bool,
+    /// Search filter query in Design tab.
+    pub design_filter: String,
+    /// Category filter in Design tab (`None` = All).
+    pub design_category_filter: Option<DesignPackageCategory>,
+    /// Show only active design libraries in Design tab.
+    pub design_only_active: bool,
 }
 
 impl PdfStudioState {
@@ -281,6 +292,10 @@ pub struct PdfLayoutCallbacks {
     pub toggle_design_lib: PdfActionCb<String>,
     /// Refresh Typst Universe design libraries catalog.
     pub refresh_design_catalog: PdfClickCb,
+    /// Set category filter in Design tab (`None` = All).
+    pub set_design_category: PdfActionCb<Option<DesignPackageCategory>>,
+    /// Toggle "Active only" filter in Design tab.
+    pub toggle_design_only_active: PdfClickCb,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.

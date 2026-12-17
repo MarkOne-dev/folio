@@ -311,6 +311,15 @@ impl FolioShell {
             folio_extensions::infrastructure::theme_registry::load_cached_theme_registry();
         let design_catalog =
             folio_extensions::infrastructure::design_registry::load_cached_design_catalog();
+        let design_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search Typst Universe…"));
+        let design_filter_sub =
+            cx.subscribe(&design_filter_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.pdf_studio.design_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
         let installed_theme_ids =
             folio_extensions::infrastructure::theme_registry::discover_installed_theme_ids(
                 &crate::extensions::themes::user_themes_dir(),
@@ -560,6 +569,8 @@ impl FolioShell {
             theme_registry_status: None,
             design_catalog,
             design_refreshing: false,
+            design_filter_input,
+            _design_filter_sub: design_filter_sub,
             lsp_clients: HashMap::new(),
             lsp_event_tx,
             lsp_event_rx,
