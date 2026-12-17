@@ -235,6 +235,41 @@ pub fn design_preview_cache_path(engine_id: &str, pkg_id: &str, version: &str) -
         .join(format!("{pkg_id}-{version}.png"))
 }
 
+/// Extracts the first runnable `typ`/`typst` fenced example from a package `README.md`.
+#[must_use]
+pub fn extract_typst_example_from_readme(
+    readme: &str,
+    pkg_id: &str,
+    version: &str,
+) -> Option<String> {
+    let mut in_block = false;
+    let mut lines = Vec::new();
+    for line in readme.lines() {
+        let trimmed = line.trim();
+        if !in_block {
+            if trimmed.starts_with("```typst") || trimmed == "```typ" || trimmed.starts_with("```typ ") {
+                in_block = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            break;
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let body = lines.join("\n");
+    let mut out = String::from("#set page(width: 240pt, height: auto, margin: 8pt)\n");
+    if !body.contains("@preview/") {
+        use std::fmt::Write as _;
+        let _ = writeln!(out, "#import \"@preview/{pkg_id}:{version}\": *");
+    }
+    out.push_str(&body);
+    Some(out)
+}
+
 /// Saves the design catalog to `~/.folio/cache/design_packages.json`.
 pub fn save_design_catalog(packages: &[DesignLibraryPackage]) {
     let path = design_catalog_cache_path();
@@ -398,5 +433,12 @@ mod tests {
         assert_eq!(codly.version, "1.3.0");
         assert!(parsed.iter().any(|p| p.id == "touying"));
         Ok(())
+    }
+
+    #[test]
+    fn extracts_typst_example_from_readme() {
+        let md = "# Baler\n\n```typst\n#import \"@preview/baler:0.1.0\": *\n[Hello]\n```\n";
+        let ex = extract_typst_example_from_readme(md, "baler", "0.1.0");
+        assert!(ex.as_deref().is_some_and(|s| s.contains("#set page") && s.contains("[Hello]")));
     }
 }
