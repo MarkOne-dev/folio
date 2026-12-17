@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
-use crate::acp_registry::{
-    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpServerCapabilities,
-    AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
-};
 use crate::provider::{AgentTurnMessage, ProviderRequestConfig, request_provider_step_streaming};
 use crate::skills::{AgentSkill, load_workspace_instructions};
 use crate::tools::{AgentMode, CheckpointSnapshot, execute_tool};
+use folio_extensions::infrastructure::acp_registry::{
+    AcpAuthMethod, AcpConfigOption, AcpModeInfo, AcpModelInfo, AcpPlanEntry, AcpServerCapabilities,
+    AcpSessionSummary, AcpSlashCommand, AcpTierInfo,
+};
 
 /// Events emitted by a running agent turn to the UI thread.
 #[derive(Debug, Clone)]

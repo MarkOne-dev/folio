@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::lsp_registry::LspResolvedCommand;
+use folio_extensions::infrastructure::lsp_registry::LspResolvedCommand;
 
 /// Single diagnostic emitted by an LSP server via `textDocument/publishDiagnostics`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -2,8 +2,6 @@
 //! safe file tools with checkpoints, and project migration detection for Folio.
 
 pub mod acp;
-pub use folio_extensions::infrastructure::{acp_registry, icon_theme_registry, lsp_registry};
-pub mod lsp;
 pub mod migration;
 pub mod provider;
 pub mod runtime;

@@ -13,6 +13,7 @@ publish = false
 folio-kernel = { path = "crates/folio-kernel" }
 folio-extensions = { path = "crates/folio-extensions" }
 folio-i18n = { path = "crates/folio-i18n" }
+folio-intelligence = { path = "crates/folio-intelligence" }
 folio-agent = { path = "crates/folio-agent" }
 folio-config = { path = "crates/folio-config" }
 folio-core = { path = "crates/folio-core" }

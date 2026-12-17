@@ -5,22 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use folio_agent::acp::{AcpSessionHandle, AcpSessionOptions};
-use folio_agent::acp_registry::{
-    AcpCompatibility, AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry,
-    fetch_antigravity_usage, install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
-};
-use folio_agent::icon_theme_registry::{
-    InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
-    discover_installed_icon_theme_ids, fetch_icon_theme_registry, install_icon_theme_package,
-    list_installed_icon_theme_variants, load_cached_icon_theme_registry, load_installed_icon_theme,
-    uninstall_icon_theme_package,
-};
-use folio_agent::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
-use folio_agent::lsp_registry::{
-    LspCompatibility, LspRegistryPackage, discover_installed_lsp_names, fetch_lsp_registry,
-    install_lsp_package, load_cached_lsp_registry, preferred_lsp_names_for_extension,
-    resolve_lsp_command, uninstall_lsp_package,
-};
 use folio_agent::migration::inspect_workspace_structure;
 use folio_agent::provider::{AgentProviderKind, ProviderRequestConfig, discover_provider_models};
 use folio_agent::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
@@ -42,8 +26,24 @@ use folio_engine_typst::{
     compile_bundle_items, discover_entry_typ, discover_style_template, export_bundle_items_pdf,
     inspect_style_typ, parse_entry_typ, parse_style_typ, update_entry_typ, update_style_typ,
 };
+use folio_extensions::infrastructure::acp_registry::{
+    AcpCompatibility, AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry,
+    fetch_antigravity_usage, install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
+};
+use folio_extensions::infrastructure::icon_theme_registry::{
+    InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
+    discover_installed_icon_theme_ids, fetch_icon_theme_registry, install_icon_theme_package,
+    list_installed_icon_theme_variants, load_cached_icon_theme_registry, load_installed_icon_theme,
+    uninstall_icon_theme_package,
+};
+use folio_extensions::infrastructure::lsp_registry::{
+    LspCompatibility, LspRegistryPackage, discover_installed_lsp_names, fetch_lsp_registry,
+    install_lsp_package, load_cached_lsp_registry, preferred_lsp_names_for_extension,
+    resolve_lsp_command, uninstall_lsp_package,
+};
 use folio_i18n::locales::{self, keys};
 use folio_i18n::{InMemoryCatalog, LocalizedMessage, Translator};
+use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
 use folio_runtime::{
     EngineRegistry, FolioRuntimeHandle, RuntimeCommand, RuntimeEvent, spawn_runtime,
 };

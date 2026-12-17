@@ -1,4 +1,4 @@
-//! Bridges `folio_agent::lsp::LspClientHandle` into `gpui_kit::component::input`'s
+//! Bridges `folio_intelligence::infrastructure::lsp::LspClientHandle` into `gpui_kit::component::input`'s
 //! native `CompletionProvider`, `HoverProvider`, `DefinitionProvider`, and inline `DiagnosticSet`.
 
 use std::ops::Range as ByteRange;
@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::diagnostics::UnifiedDiagnostic;
-use folio_agent::lsp::LspClientHandle;
 use folio_core::Severity;
+use folio_intelligence::infrastructure::lsp::LspClientHandle;
 use gpui_kit::component::input::{
     CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, EditorState,
     HoverProvider, Rope, RopeExt as _,
