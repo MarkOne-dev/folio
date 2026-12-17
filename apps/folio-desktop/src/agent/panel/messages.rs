@@ -1,0 +1,403 @@
+//! Zed-inspired right-docked Agent Panel with threads, tool-call cards, permissions,
+//! `@file` context mentions, workspace skills, and checkpoint restore.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use folio_agent::infrastructure::threads::now_epoch_secs;
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::{
+    Animation, AnimationExt as _, Context, ElementId,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, ease_in_out, px,
+};
+
+use super::types::{AgentChatEntry, AgentDiffCb, AgentArgCb};
+
+fn render_markdown_prose<V: 'static>(text: &str, cx: &Context<V>) -> impl IntoElement {
+    let mono_font = cx.theme().mono_font_family.clone();
+    let mut blocks = div().w_full().v_flex().gap_1p5();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x_1()
+            .text_xs()
+            .line_height(px(18.0))
+            .text_color(cx.theme().foreground);
+
+        for token in parse_inline_tokens(trimmed) {
+            match token {
+                InlineToken::Code(code) => {
+                    row = row.child(
+                        div()
+                            .px_1()
+                            .rounded(px(4.0))
+                            .bg(cx.theme().secondary)
+                            .font_family(mono_font.clone())
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(code),
+                    );
+                }
+                InlineToken::Bold(bold) => {
+                    for word in bold.split_whitespace() {
+                        row = row.child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(word.to_owned()),
+                        );
+                    }
+                }
+                InlineToken::Plain(plain) => {
+                    for word in plain.split_whitespace() {
+                        row = row.child(word.to_owned());
+                    }
+                }
+            }
+        }
+        blocks = blocks.child(row);
+    }
+
+    blocks
+}
+
+enum InlineToken {
+    Plain(String),
+    Bold(String),
+    Code(String),
+}
+
+fn parse_inline_tokens(input: &str) -> Vec<InlineToken> {
+    let mut tokens = Vec::new();
+    let mut rest = input;
+    while !rest.is_empty() {
+        let next_code = rest.find('`');
+        let next_bold = rest.find("**");
+        match (next_code, next_bold) {
+            (Some(c), Some(b)) if c < b => {
+                if c > 0 {
+                    tokens.push(InlineToken::Plain(rest[..c].to_owned()));
+                }
+                let after = &rest[c + 1..];
+                if let Some(end) = after.find('`') {
+                    tokens.push(InlineToken::Code(after[..end].to_owned()));
+                    rest = &after[end + 1..];
+                } else {
+                    tokens.push(InlineToken::Plain(rest[c..].to_owned()));
+                    break;
+                }
+            }
+            (Some(c), None) => {
+                if c > 0 {
+                    tokens.push(InlineToken::Plain(rest[..c].to_owned()));
+                }
+                let after = &rest[c + 1..];
+                if let Some(end) = after.find('`') {
+                    tokens.push(InlineToken::Code(after[..end].to_owned()));
+                    rest = &after[end + 1..];
+                } else {
+                    tokens.push(InlineToken::Plain(rest[c..].to_owned()));
+                    break;
+                }
+            }
+            (_, Some(b)) => {
+                if b > 0 {
+                    tokens.push(InlineToken::Plain(rest[..b].to_owned()));
+                }
+                let after = &rest[b + 2..];
+                if let Some(end) = after.find("**") {
+                    tokens.push(InlineToken::Bold(after[..end].to_owned()));
+                    rest = &after[end + 2..];
+                } else {
+                    tokens.push(InlineToken::Plain(rest[b..].to_owned()));
+                    break;
+                }
+            }
+            (None, None) => {
+                tokens.push(InlineToken::Plain(rest.to_owned()));
+                break;
+            }
+        }
+    }
+    tokens
+}
+
+#[expect(clippy::too_many_lines)]
+pub(super) fn render_chat_entry<V: 'static>(
+    idx: usize,
+    entry: &AgentChatEntry,
+    on_open_diff: &Rc<AgentDiffCb>,
+    on_toggle_expand: &Rc<AgentArgCb<usize>>,
+    on_copy: &Rc<AgentArgCb<String>>,
+    cx: &Context<V>,
+) -> gpui_kit::AnyElement {
+    match entry {
+        AgentChatEntry::User { text, files } => div()
+            .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+            .w_full()
+            .h_flex()
+            .justify_end()
+            .child(
+                div()
+                    .max_w(px(280.0))
+                    .v_flex()
+                    .gap_1()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(px(14.0))
+                    .bg(cx.theme().secondary)
+                    .children((!files.is_empty()).then(|| {
+                        div().text_xs().text_color(cx.theme().primary).child(
+                            files
+                                .iter()
+                                .map(|p| format!("@{}", p.display()))
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(text.clone()),
+                    ),
+            )
+            .into_any_element(),
+        AgentChatEntry::Assistant(text) => {
+            let cb_copy = Rc::clone(on_copy);
+            let text_owned = text.clone();
+            div()
+                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+                .w_full()
+                .v_flex()
+                .gap_1()
+                .py_0p5()
+                .child(render_markdown_prose(text, cx))
+                .child(
+                    div().w_full().h_flex().items_center().gap_1().child(
+                        Button::new(ElementId::Name(format!("agent-copy-{idx}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::Copy)
+                            .on_click(move |_, win, app| {
+                                cb_copy(text_owned.clone(), win, app);
+                            }),
+                    ),
+                )
+                .into_any_element()
+        }
+        AgentChatEntry::Thought { text, collapsed } => {
+            let cb = Rc::clone(on_toggle_expand);
+            let line_count = text.lines().count().max(1);
+            div()
+                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+                .w_full()
+                .v_flex()
+                .gap_1()
+                .py_0p5()
+                .cursor_pointer()
+                .on_click(move |_, win, app| cb(idx, win, app))
+                .child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(Icon::new(LucideIcon::Sparkles).xsmall())
+                                .child(format!("Thought · {line_count} line(s)")),
+                        )
+                        .child(
+                            Icon::new(if *collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                        ),
+                )
+                .children((!*collapsed).then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text.clone())
+                }))
+                .into_any_element()
+        }
+        AgentChatEntry::ToolCall {
+            name,
+            summary,
+            ok,
+            output,
+            expanded,
+            diff,
+            ..
+        } => {
+            let (status_label, status_color) = match ok {
+                None => ("Running", cx.theme().primary),
+                Some(true) => ("Done", cx.theme().success),
+                Some(false) => ("Error", cx.theme().danger),
+            };
+            let expand_cb = Rc::clone(on_toggle_expand);
+            let diff_btn = diff.clone().map(|(rel, before, after)| {
+                let cb = Rc::clone(on_open_diff);
+                Button::new(ElementId::Name(format!("agent-diff-{idx}").into()))
+                    .ghost()
+                    .xsmall()
+                    .label("Diff")
+                    .on_click(move |_, win, app| {
+                        cb(rel.clone(), before.clone(), after.clone(), win, app);
+                    })
+            });
+            div()
+                .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+                .w_full()
+                .v_flex()
+                .gap_1()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .cursor_pointer()
+                .on_click(move |_, win, app| expand_cb(idx, win, app))
+                .child(
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(cx.theme().foreground)
+                                .child(div().size(px(6.0)).rounded_full().bg(status_color))
+                                .child(div().truncate().child(if summary.is_empty() {
+                                    name.clone()
+                                } else {
+                                    format!("{name} · {summary}")
+                                })),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .children(diff_btn)
+                                .child(
+                                    div().text_xs().text_color(status_color).child(status_label),
+                                ),
+                        ),
+                )
+                .children((*expanded && !output.is_empty()).then(|| {
+                    div()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(output.clone())
+                }))
+                .into_any_element()
+        }
+        AgentChatEntry::Error(err) => div()
+            .id(ElementId::Name(format!("agent-msg-{idx}").into()))
+            .w_full()
+            .p_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().danger)
+            .text_xs()
+            .text_color(cx.theme().danger)
+            .child(err.clone())
+            .into_any_element(),
+    }
+}
+
+pub(super) fn render_running_indicator<V: 'static>(
+    pulse_tick: u64,
+    started_epoch: Option<u64>,
+    active_tool: Option<&str>,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let dots = match pulse_tick % 4 {
+        0 => "",
+        1 => ".",
+        2 => "..",
+        _ => "...",
+    };
+    let elapsed = started_epoch.map_or(0, |s| now_epoch_secs().saturating_sub(s));
+    let label = match active_tool {
+        Some(tool) => format!("Running {tool}{dots}"),
+        None => format!("Thinking{dots}"),
+    };
+
+    div()
+        .w_full()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .py_1()
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(Spinner::new().xsmall().color(cx.theme().primary))
+                .child(
+                    Icon::new(LucideIcon::Sparkles)
+                        .xsmall()
+                        .text_color(cx.theme().primary)
+                        .with_animation(
+                            "agent-thinking-sparkles",
+                            Animation::new(Duration::from_secs_f32(1.4))
+                                .repeat()
+                                .with_easing(ease_in_out),
+                            |this, delta| {
+                                let pulse = 1.0 - (delta - 0.5).abs() * 1.1;
+                                this.opacity(pulse.clamp(0.4, 1.0))
+                            },
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label),
+                ),
+        )
+        .children((elapsed > 0).then(|| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("{elapsed}s"))
+        }))
+}
+
