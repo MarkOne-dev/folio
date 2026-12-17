@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
@@ -343,19 +344,46 @@ impl FolioShell {
 
         let mut list = div().w_full().v_flex().gap_2();
         if total == 0 {
-            list = list.child(
-                div()
-                    .p_4()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Click Refresh to fetch Language Servers from mason-org/mason-registry.",
-                    ),
-            );
+            if self.lsp_refreshing {
+                for _ in 0..4 {
+                    list = list.child(
+                        div()
+                            .w_full()
+                            .p_3()
+                            .rounded(cx.theme().radius_lg)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().secondary)
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .v_flex()
+                                    .gap_2()
+                                    .child(Skeleton::new().w(px(180.0)).h(px(14.0)).rounded(cx.theme().radius))
+                                    .child(Skeleton::new().secondary().w_3_4().h(px(11.0)).rounded(cx.theme().radius)),
+                            )
+                            .child(Skeleton::new().w(px(64.0)).h(px(24.0)).rounded(cx.theme().radius)),
+                    );
+                }
+            } else {
+                list = list.child(
+                    div()
+                        .p_4()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            "Click Refresh to fetch Language Servers from mason-org/mason-registry.",
+                        ),
+                );
+            }
         } else {
             for (idx, pkg) in self
                 .lsp_registry

@@ -76,11 +76,19 @@ impl FolioShell {
             )
             .children(self.workspace.is_some().then(|| {
                 Button::new("shell-open-pdf-studio")
-                    .ghost()
+                    .outline()
                     .xsmall()
-                    .icon(LucideIcon::FileDown)
+                    .selected(self.pdf_studio.open)
+                    .icon(LucideIcon::BookOpen)
+                    .label("PDF Studio")
                     .tooltip(self.t(&LocalizedMessage::new(keys::PDF_ACTION_OPEN)))
-                    .on_click(cx.listener(Self::open_pdf_studio))
+                    .on_click(cx.listener(|this, ev, window, cx| {
+                        if this.pdf_studio.open {
+                            this.close_pdf_studio(ev, window, cx);
+                        } else {
+                            this.open_pdf_studio(ev, window, cx);
+                        }
+                    }))
             }))
             .child(
                 Button::new("shell-toggle-locale")
