@@ -122,6 +122,10 @@ pub struct FolioShell {
     pub(crate) lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
     pub(crate) lsp_anim_task: Option<Task<()>>,
     pub(crate) engine_catalog: Vec<EngineRegistryPackage>,
+    pub(crate) engine_filter_input: Entity<InputState>,
+    pub(crate) engine_filter: String,
+    pub(crate) _engine_filter_sub: Subscription,
+    pub(crate) engine_only_installed: Option<bool>,
     pub(crate) engine_refreshing: bool,
     pub(crate) engine_installing: BTreeSet<String>,
     pub(crate) engine_install_progress: HashMap<String, EngineInstallProgress>,
@@ -552,10 +556,17 @@ impl Render for FolioShell {
                         .into_iter()
                         .map(|m| m.version)
                         .collect();
+                    let available_versions = self
+                        .engine_catalog
+                        .iter()
+                        .find(|p| p.id == engine_id)
+                        .map(|p| p.releases.iter().map(|r| r.version.clone()).collect())
+                        .unwrap_or_default();
                     RequiredEngineStatus {
                         engine_id,
                         active_version,
                         installed_versions,
+                        available_versions,
                         dropdown_open: self.new_project_engine_dropdown.as_deref()
                             == Some(engine_id),
                         installing: self.engine_installing.contains(engine_id),
@@ -577,6 +588,7 @@ impl Render for FolioShell {
             let this_for_dd = cx.entity();
             let this_for_ver = cx.entity();
             let this_for_eng = cx.entity();
+            let this_for_eng_ver = cx.entity();
             let this_for_browse = cx.entity();
             let actions = NewProjectActions {
                 select_template: move |id: String, _: &mut Window, cx: &mut App| {
@@ -630,6 +642,18 @@ impl Render for FolioShell {
                             this_for_eng.update(cx, |shell, cx| {
                                 shell.new_project_engine_dropdown = None;
                                 shell.install_engine_toolchain_action(engine_id, None, cx);
+                            });
+                        },
+                    ),
+                    install_version: Box::new(
+                        move |engine_id: String, version: String, _: &mut Window, cx: &mut App| {
+                            this_for_eng_ver.update(cx, |shell, cx| {
+                                shell.new_project_engine_dropdown = None;
+                                shell.install_engine_toolchain_action(
+                                    engine_id,
+                                    Some(version),
+                                    cx,
+                                );
                             });
                         },
                     ),
