@@ -1,0 +1,654 @@
+//! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use folio_agent::application::runtime::AgentEvent;
+use folio_agent::infrastructure::acp::AcpSessionHandle;
+use folio_authoring::runtime::{FolioRuntimeHandle, RuntimeEvent};
+use folio_authoring::workspace::{TemplateRegistry, Workspace, WorkspaceWatcher};
+use folio_extensions::infrastructure::icon_theme_registry::{
+    InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
+};
+use folio_extensions::infrastructure::lsp_registry::LspRegistryPackage;
+use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspDiagnosticItem, LspEvent};
+use folio_kernel::{Diagnostic, DocumentId};
+use folio_settings::config::{
+    AutoSaveMode, DockSide, FolioConfig,
+};
+use folio_settings::i18n::locales::keys;
+use folio_settings::i18n::{InMemoryCatalog, LocalizedMessage, Translator};
+use folio_vcs::{BranchInfo, CommitDetail, GraphRow, RepoStatus};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::DiffState;
+use gpui_kit::component::input::{EditorState, InputState, TextareaState};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, ThemeMode,
+};
+use gpui_kit::{
+    App, Context, Entity, FontWeight,
+    Image, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
+    div, img, px,
+};
+
+use crate::agent::AgentSettingsTab;
+use crate::agent::panel::AgentPanelState;
+use crate::authoring::PaneEditor;
+use crate::authoring::file_tree::FileTree;
+use crate::authoring::new_project_modal::{
+    NewProjectActions, NewProjectLabels, NewProjectViewState, render_new_project_modal,
+};
+use crate::authoring::pane_tree::{DropPlacement, PaneId, PaneTab, PaneTree};
+use crate::authoring::pdf_studio::PdfStudioState;
+use crate::authoring::preview::{PreviewContent, TypstBlockRender};
+use crate::avatars::AvatarEntry;
+use crate::intelligence::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
+use crate::vcs::{ActiveDiff, CommitDiffStatus, GitSidebarTab};
+
+#[path = "../settings/mod.rs"]
+pub(crate) mod settings;
+use settings::{FontPickerTarget, UiLocale};
+use crate::authoring::project_search::SearchMatch;
+use crate::settings_view::{AppearanceSubSection, SettingsCategory};
+use crate::terminal::BottomTerminalTab;
+use crate::terminal::pty::PtyTerminalSession;
+
+/// Active view shown inside the left sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarMode {
+    Explorer,
+    Search,
+    SourceControl,
+}
+
+#[expect(clippy::struct_excessive_bools)]
+pub struct FolioShell {
+    pub(crate) sidebar_open: bool,
+    pub(crate) sidebar_mode: SidebarMode,
+    pub(crate) preview_open: bool,
+    pub(crate) diagnostics_open: bool,
+    pub(crate) new_project_open: bool,
+    pub(crate) template_registry: TemplateRegistry,
+    pub(crate) new_project_name_input: Entity<InputState>,
+    pub(crate) new_project_parent_dir: PathBuf,
+    pub(crate) new_project_template_id: String,
+    pub(crate) new_project_init_git: bool,
+    pub(crate) new_project_error: Option<String>,
+    pub(crate) terminal_open: bool,
+    pub(crate) terminal_zoomed: bool,
+    pub(crate) bottom_terminals: Vec<BottomTerminalTab>,
+    pub(crate) active_bottom_terminal: usize,
+    pub(crate) next_terminal_seq: usize,
+    pub(crate) pdf_studio: PdfStudioState,
+    pub(crate) agent_panel: AgentPanelState,
+    pub(crate) pty_sessions: HashMap<String, PtyTerminalSession>,
+    pub(crate) acp_sessions: HashMap<String, AcpSessionHandle>,
+    pub(crate) agent_prompt_input: Entity<TextareaState>,
+    pub(crate) _agent_prompt_sub: Subscription,
+    pub(crate) _keystroke_sub: Subscription,
+    pub(crate) agent_gemini_key_input: Entity<InputState>,
+    pub(crate) _agent_gemini_key_sub: Subscription,
+    pub(crate) agent_openai_key_input: Entity<InputState>,
+    pub(crate) _agent_openai_key_sub: Subscription,
+    pub(crate) agent_anthropic_key_input: Entity<InputState>,
+    pub(crate) _agent_anthropic_key_sub: Subscription,
+    pub(crate) agent_openrouter_key_input: Entity<InputState>,
+    pub(crate) _agent_openrouter_key_sub: Subscription,
+    pub(crate) agent_connection_status: Option<String>,
+    pub(crate) acp_registry_filter_input: Entity<InputState>,
+    pub(crate) _acp_filter_sub: Subscription,
+    pub(crate) lsp_registry: Vec<LspRegistryPackage>,
+    pub(crate) installed_lsp_names: BTreeSet<String>,
+    pub(crate) lsp_filter_input: Entity<InputState>,
+    pub(crate) lsp_filter: String,
+    pub(crate) _lsp_filter_sub: Subscription,
+    pub(crate) lsp_only_installed: Option<bool>,
+    pub(crate) lsp_registry_status: Option<String>,
+    pub(crate) lsp_refreshing: bool,
+    pub(crate) installing_lsp_names: BTreeSet<String>,
+    pub(crate) lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    pub(crate) lsp_anim_task: Option<Task<()>>,
+    pub(crate) icon_theme_registry: Vec<ZedIconThemeExtension>,
+    pub(crate) installed_icon_theme_ids: BTreeSet<String>,
+    pub(crate) installed_icon_variants: Vec<InstalledIconThemeVariant>,
+    pub(crate) active_icon_theme: Option<LoadedIconTheme>,
+    pub(crate) icon_theme_filter_input: Entity<InputState>,
+    pub(crate) icon_theme_filter: String,
+    pub(crate) _icon_theme_filter_sub: Subscription,
+    pub(crate) icon_theme_only_installed: Option<bool>,
+    pub(crate) icon_theme_refreshing: bool,
+    pub(crate) installing_icon_theme_ids: BTreeSet<String>,
+    pub(crate) icon_theme_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    pub(crate) icon_theme_status: Option<String>,
+    pub(crate) pending_icon_theme_preview: Option<(Option<String>, Option<String>)>,
+    pub(crate) pending_icon_theme_locked: bool,
+    pub(crate) lsp_clients: HashMap<String, LspClientHandle>,
+    pub(crate) lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
+    pub(crate) lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,
+    pub(crate) lsp_diagnostics: HashMap<PathBuf, Vec<(String, LspDiagnosticItem)>>,
+    pub(crate) lsp_doc_versions: HashMap<PathBuf, i32>,
+    pub(crate) acp_mcp_name_input: Entity<InputState>,
+    pub(crate) acp_mcp_target_input: Entity<InputState>,
+    pub(crate) custom_cli_name_input: Entity<InputState>,
+    pub(crate) custom_cli_cmd_input: Entity<InputState>,
+    pub(crate) voice_recorder: Option<crate::agent::audio::VoiceRecorderHandle>,
+    pub(crate) voice_player: Option<crate::agent::audio::VoicePlayerHandle>,
+    pub(crate) acp_registry_filter: String,
+    pub(crate) acp_registry_only_installed: Option<bool>,
+    pub(crate) acp_registry_status: Option<String>,
+    pub(crate) acp_refreshing: bool,
+    pub(crate) installing_acp_ids: BTreeSet<String>,
+    pub(crate) acp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
+    pub(crate) agent_settings_tab: AgentSettingsTab,
+    pub(crate) agent_event_rx: Option<std::sync::mpsc::Receiver<AgentEvent>>,
+    pub(crate) agent_perm_tx: Option<std::sync::mpsc::Sender<bool>>,
+    pub(crate) agent_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[allow(dead_code)]
+    pub(crate) agent_poll_task: Option<Task<()>>,
+    pub(crate) migration_banner_visible: bool,
+    pub(crate) pdf_color_hex_input: Entity<InputState>,
+    pub(crate) _pdf_color_hex_sub: Subscription,
+    pub(crate) syncing_color_hex: bool,
+    pub(crate) font_picker_target: Option<FontPickerTarget>,
+    pub(crate) font_picker_anchor: Option<Point<Pixels>>,
+    pub(crate) preview_image_path: Option<PathBuf>,
+    pub(crate) font_filter_input: Entity<InputState>,
+    pub(crate) font_filter_query: String,
+    pub(crate) _font_filter_sub: Subscription,
+    pub(crate) palette_open: bool,
+    pub(crate) app_menu_open: bool,
+    pub(crate) file_find_open: bool,
+    pub(crate) file_find_input: Entity<InputState>,
+    pub(crate) file_find_query: String,
+    pub(crate) settings_open: bool,
+    pub(crate) branch_switcher_open: bool,
+    pub(crate) branch_input: Entity<InputState>,
+    pub(crate) branch_query: String,
+    pub(crate) branches: Vec<BranchInfo>,
+    pub(crate) settings_category: SettingsCategory,
+    pub(crate) appearance_sub: AppearanceSubSection,
+    pub(crate) theme_mode_filter: Option<ThemeMode>,
+    pub(crate) pending_theme_preview: Option<String>,
+    pub(crate) pending_theme_locked: bool,
+    pub(crate) config: FolioConfig,
+    pub(crate) palette_input: Entity<InputState>,
+    pub(crate) palette_query: String,
+    pub(crate) locale: UiLocale,
+    pub(crate) english_catalog: InMemoryCatalog,
+    pub(crate) active_catalog: InMemoryCatalog,
+    pub(crate) workspace: Option<Workspace>,
+    pub(crate) workspace_watcher: Option<WorkspaceWatcher>,
+    #[allow(dead_code)]
+    pub(crate) watcher_task: Option<Task<()>>,
+    pub(crate) pending_editor_reloads: BTreeSet<DocumentId>,
+    pub(crate) file_tree: FileTree,
+    pub(crate) expanded_dirs: BTreeSet<PathBuf>,
+    pub(crate) git_branch: Option<String>,
+    pub(crate) git_status: Option<RepoStatus>,
+    pub(crate) git_tab: GitSidebarTab,
+    pub(crate) commit_graph: Vec<GraphRow>,
+    pub(crate) selected_commit: Option<CommitDetail>,
+    pub(crate) selected_commit_file: Option<String>,
+    pub(crate) commit_files_collapsed: bool,
+    pub(crate) commit_diff_status: CommitDiffStatus,
+    pub(crate) commit_load_generation: u64,
+    pub(crate) pending_large_patch: Option<String>,
+    pub(crate) avatar_cache: HashMap<String, AvatarEntry>,
+    pub(crate) markdown_image_cache: HashMap<String, AvatarEntry>,
+    pub(crate) markdown_remote_images: Arc<HashMap<String, Arc<Image>>>,
+    pub(crate) typst_block_cache: Arc<HashMap<String, TypstBlockRender>>,
+    pub(crate) preview_debounce_task: Option<Task<()>>,
+    pub(crate) autosave_task: Option<Task<()>>,
+    pub(crate) was_window_active: bool,
+    pub(crate) active_diff: Option<ActiveDiff>,
+    pub(crate) diff_state: Entity<DiffState>,
+    pub(crate) commit_input: Entity<InputState>,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) search_query: String,
+    pub(crate) search_results: Vec<SearchMatch>,
+    pub(crate) pane_tree: PaneTree,
+    pub(crate) pane_editors: HashMap<PaneId, PaneEditor>,
+    pub(crate) pane_preview_scrolls: HashMap<PaneId, ScrollHandle>,
+    pub(crate) doc_previews: HashMap<DocumentId, PreviewContent>,
+    pub(crate) drag_split_target: Option<(PaneId, DropPlacement)>,
+    pub(crate) syncing_editor: bool,
+    pub(crate) preview: PreviewContent,
+    pub(crate) preview_scroll: ScrollHandle,
+    pub(crate) last_editor_scroll_ratio: f64,
+    pub(crate) last_preview_scroll_ratio: f64,
+    pub(crate) ignore_editor_sync_until: Option<std::time::Instant>,
+    pub(crate) ignore_preview_sync_until: Option<std::time::Instant>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) status_error: Option<String>,
+    pub(crate) _tokio_runtime: Arc<tokio::runtime::Runtime>,
+    pub(crate) runtime_handle: FolioRuntimeHandle,
+    pub(crate) _palette_sub: Subscription,
+    pub(crate) _branch_sub: Subscription,
+    pub(crate) _search_sub: Subscription,
+    pub(crate) _file_find_sub: Subscription,
+}
+
+mod chrome;
+mod init;
+mod menus;
+
+impl FolioShell {
+    pub(crate) fn t(&self, message: &LocalizedMessage) -> SharedString {
+        let fallback = (self.locale != UiLocale::English).then_some(&self.english_catalog as _);
+        Translator::new(&self.active_catalog, fallback)
+            .format(message)
+            .into()
+    }
+
+    pub(crate) fn active_doc(&self) -> Option<DocumentId> {
+        self.pane_tree.active_document()
+    }
+
+    pub(crate) fn focused_editor(&self) -> Option<&Entity<EditorState>> {
+        let focused = self.pane_tree.focused()?;
+        let active_is_doc = self
+            .pane_tree
+            .active_tab_of(focused)
+            .is_some_and(PaneTab::is_document);
+        if active_is_doc {
+            self.pane_editors.get(&focused).map(|pe| &pe.editor)
+        } else {
+            None
+        }
+    }
+
+    fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
+        let active = self.active_doc();
+        match event {
+            RuntimeEvent::DocumentCompiled {
+                document_id,
+                compiled,
+                diagnostics,
+                ..
+            } => {
+                let content = PreviewContent::from_pages(compiled.pages());
+                self.doc_previews
+                    .insert(document_id.clone(), content.clone());
+                if active.as_ref() == Some(&document_id) {
+                    self.preview = content;
+                    self.diagnostics = diagnostics;
+                    self.sync_all_editor_diagnostics(cx);
+                    cx.notify();
+                } else {
+                    cx.notify();
+                }
+            }
+            RuntimeEvent::UnsupportedFormat { document_id, .. } => {
+                self.doc_previews
+                    .insert(document_id.clone(), PreviewContent::Unsupported);
+                if active.as_ref() == Some(&document_id) {
+                    self.preview = PreviewContent::Unsupported;
+                }
+                cx.notify();
+            }
+            RuntimeEvent::CompileFailed {
+                document_id, error, ..
+            } => {
+                if active.as_ref() == Some(&document_id) {
+                    self.status_error = Some(error);
+                    cx.notify();
+                }
+            }
+            RuntimeEvent::DocumentClosed { document_id } => {
+                self.doc_previews.remove(&document_id);
+                if active.as_ref() == Some(&document_id) {
+                    self.diagnostics.clear();
+                    self.preview = PreviewContent::Empty;
+                    self.sync_all_editor_diagnostics(cx);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+}
+
+impl Render for FolioShell {
+    #[expect(clippy::too_many_lines)]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(px(f32::from(
+            self.config.general.ui_font_size_px.clamp(11, 24),
+        )));
+        self.flush_pending_editor_reloads(window, cx);
+        self.drain_lsp_events(cx);
+        let window_active = window.is_window_active();
+        if self.was_window_active
+            && !window_active
+            && matches!(
+                self.config.editor.effective_auto_save_mode(),
+                AutoSaveMode::OnWindowChange
+                    | AutoSaveMode::OnFocusChange
+                    | AutoSaveMode::AfterDelay
+            )
+        {
+            self.save_all_dirty_buffers(cx);
+        }
+        self.was_window_active = window_active;
+        let center_with_banner = if self.migration_banner_visible && self.workspace.is_some() {
+            div()
+                .size_full()
+                .v_flex()
+                .child(self.render_migration_banner(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_editor_area(window, cx)),
+                )
+                .into_any_element()
+        } else {
+            self.render_editor_area(window, cx).into_any_element()
+        };
+
+        let diagnostics_panel = (self.diagnostics_open && !self.terminal_open).then(|| {
+            let rows: Vec<DiagnosticRow> = self
+                .unified_diagnostics()
+                .iter()
+                .map(DiagnosticRow::from_unified)
+                .collect();
+            render_diagnostics_panel(
+                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
+                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
+                rows,
+                cx.listener(Self::toggle_diagnostics),
+                cx,
+            )
+            .into_any_element()
+        });
+
+        let terminal_panel = if self.terminal_open {
+            if self.bottom_terminals.is_empty() {
+                self.spawn_bottom_terminal_tab(None, cx);
+            }
+            self.render_bottom_terminal_panel(window, cx)
+        } else {
+            None
+        };
+
+        let center_with_bottom = if self.terminal_open && self.terminal_zoomed {
+            if let Some(term) = terminal_panel {
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(term)
+                    .into_any_element()
+            } else {
+                center_with_banner
+            }
+        } else if let Some(term) = terminal_panel {
+            v_resizable("shell-bottom-split")
+                .child(
+                    resizable_panel().child(
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(center_with_banner),
+                    ),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(230.0))
+                        .size_range(px(120.0)..px(520.0))
+                        .child(term),
+                )
+                .into_any_element()
+        } else if let Some(diag) = diagnostics_panel {
+            v_resizable("shell-bottom-split")
+                .child(
+                    resizable_panel().child(
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(center_with_banner),
+                    ),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(180.0))
+                        .size_range(px(100.0)..px(420.0))
+                        .child(diag),
+                )
+                .into_any_element()
+        } else {
+            center_with_banner
+        };
+
+        let agent_dock_side = self.config.agent.dock_side;
+        let show_threads = self.workspace.is_some() && self.agent_panel.threads_open;
+        let center_and_agent = if self.agent_panel.open || show_threads {
+            let center_res = resizable_panel().child(center_with_bottom);
+            let threads_res = show_threads.then(|| {
+                resizable_panel()
+                    .size(px(230.0))
+                    .size_range(px(180.0)..px(360.0))
+                    .child(self.render_threads_dock(cx))
+            });
+            let agent_res = self.agent_panel.open.then(|| {
+                resizable_panel()
+                    .size(px(360.0))
+                    .size_range(px(280.0)..px(560.0))
+                    .child(self.render_agent_dock(window, cx))
+            });
+            let split_id = match (self.agent_panel.open, show_threads) {
+                (true, true) => "shell-agent-and-threads-split",
+                (true, false) => "shell-agent-split",
+                (false, true) => "shell-threads-split",
+                (false, false) => unreachable!(),
+            };
+            let mut split = h_resizable(split_id);
+            match agent_dock_side {
+                DockSide::Right => {
+                    split = split.child(center_res);
+                    if let Some(t) = threads_res {
+                        split = split.child(t);
+                    }
+                    if let Some(a) = agent_res {
+                        split = split.child(a);
+                    }
+                }
+                DockSide::Left => {
+                    if let Some(t) = threads_res {
+                        split = split.child(t);
+                    }
+                    if let Some(a) = agent_res {
+                        split = split.child(a);
+                    }
+                    split = split.child(center_res);
+                }
+            }
+            split.into_any_element()
+        } else {
+            center_with_bottom
+        };
+
+        let workspace = if self.sidebar_open {
+            let sidebar_res = resizable_panel()
+                .size(px(240.0))
+                .size_range(px(180.0)..px(420.0))
+                .child(self.render_sidebar(cx));
+            let main_res = resizable_panel().child(center_and_agent);
+            match agent_dock_side.opposite() {
+                DockSide::Left => h_resizable("shell-workspace-split")
+                    .child(sidebar_res)
+                    .child(main_res)
+                    .into_any_element(),
+                DockSide::Right => h_resizable("shell-workspace-split")
+                    .child(main_res)
+                    .child(sidebar_res)
+                    .into_any_element(),
+            }
+        } else {
+            center_and_agent
+        };
+
+        let title_bar = self.render_title_bar(cx).into_any_element();
+        let status_bar = self.render_status_bar(cx).into_any_element();
+        let app_menu = self
+            .app_menu_open
+            .then(|| self.render_app_menu(cx).into_any_element());
+        let palette = self
+            .palette_open
+            .then(|| self.render_command_palette(cx).into_any_element());
+        let branch_switcher = self
+            .branch_switcher_open
+            .then(|| self.render_branch_switcher(cx).into_any_element());
+        let center = workspace;
+
+        let new_project_modal = self.new_project_open.then(|| {
+            let name_value = self.new_project_name_input.read(cx).value().to_string();
+            let labels = NewProjectLabels {
+                title: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TITLE)),
+                name_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_NAME)),
+                location_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_LOCATION)),
+                browse_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_BROWSE)),
+                template_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TEMPLATE)),
+                preview_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_PREVIEW)),
+                init_git_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_INIT_GIT)),
+                create_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CREATE)),
+                cancel_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CANCEL)),
+            };
+            let view_state = NewProjectViewState {
+                name_input: &self.new_project_name_input,
+                name_value: &name_value,
+                parent_dir: &self.new_project_parent_dir,
+                selected_template_id: &self.new_project_template_id,
+                init_git: self.new_project_init_git,
+                error: self.new_project_error.as_deref(),
+            };
+            let this_for_tpl = cx.entity();
+            let actions = NewProjectActions {
+                select_template: move |id: String, _: &mut Window, cx: &mut App| {
+                    this_for_tpl.update(cx, |shell, cx| {
+                        shell.new_project_template_id = id;
+                        shell.new_project_error = None;
+                        cx.notify();
+                    });
+                },
+                browse_location: cx.listener(Self::browse_new_project_dir),
+                create: cx.listener(Self::create_new_project),
+                close: cx.listener(Self::close_new_project_modal),
+                on_key_down: cx.listener(Self::on_new_project_key_down),
+                toggle_git: cx.listener(|this, checked: &bool, _, cx| {
+                    this.new_project_init_git = *checked;
+                    cx.notify();
+                }),
+            };
+            render_new_project_modal(&self.template_registry, &view_state, &labels, actions, cx)
+                .into_any_element()
+        });
+
+        let font_picker_modal = self.font_picker_target.map(|target| {
+            self.render_font_picker_modal(target, window, cx)
+                .into_any_element()
+        });
+
+        let image_lightbox_modal = self.preview_image_path.as_ref().map(|path| {
+            let name = path.file_name().map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            div()
+                .id("agent-image-lightbox-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(cx.theme().background.opacity(0.82))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.preview_image_path = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("agent-image-lightbox-card")
+                        .max_w(px(860.0))
+                        .max_h(px(680.0))
+                        .v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .shadow_lg()
+                        .on_click(|_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .child(
+                                    Button::new("agent-image-lightbox-close")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.preview_image_path = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(820.0))
+                                .max_h(px(600.0))
+                                .rounded(cx.theme().radius)
+                                .overflow_hidden()
+                                .child(
+                                    img(path.clone())
+                                        .max_w(px(820.0))
+                                        .max_h(px(600.0))
+                                        .object_fit(ObjectFit::Contain),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        let mut root = div()
+            .size_full()
+            .relative()
+            .v_flex()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(title_bar)
+            .child(div().flex_1().min_h_0().overflow_hidden().child(center))
+            .child(status_bar)
+            .children(app_menu)
+            .children(palette)
+            .children(branch_switcher)
+            .children(new_project_modal)
+            .children(font_picker_modal)
+            .children(image_lightbox_modal);
+        if let Some(ref ui_font) = self.config.general.ui_font_family {
+            root = root.font_family(ui_font.clone());
+        }
+        root
+    }
+}
+
