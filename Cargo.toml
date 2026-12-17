@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+folio-authoring = { path = "crates/folio-authoring" }
 folio-kernel = { path = "crates/folio-kernel" }
 folio-terminal = { path = "crates/folio-terminal" }
 folio-extensions = { path = "crates/folio-extensions" }

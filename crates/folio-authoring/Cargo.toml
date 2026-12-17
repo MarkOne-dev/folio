@@ -1,0 +1,18 @@
+[package]
+name = "folio-authoring"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+folio-core.workspace = true
+folio-engine-typst.workspace = true
+folio-kernel.workspace = true
+folio-runtime.workspace = true
+folio-workspace.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

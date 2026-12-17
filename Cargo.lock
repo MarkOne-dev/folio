@@ -2316,6 +2316,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-authoring"
+version = "0.1.0"
+dependencies = [
+ "folio-core",
+ "folio-engine-typst",
+ "folio-kernel",
+ "folio-runtime",
+ "folio-workspace",
+ "serde",
+]
+
+[[package]]
 name = "folio-config"
 version = "0.1.0"
 dependencies = [
@@ -2343,6 +2355,7 @@ dependencies = [
  "dirs 7.0.0",
  "folio-agent",
  "folio-analyzer",
+ "folio-authoring",
  "folio-config",
  "folio-core",
  "folio-engine-typst",
