@@ -589,6 +589,13 @@ impl FolioShell {
                         } else {
                             shell.pdf_studio.error = None;
                             shell.pdf_studio.page_count = count;
+                            let zoom_pct = shell.pdf_studio.zoom_pct;
+                            for idx in 0..count.min(24) {
+                                if let Some(svg) = doc.render_page_svg(idx) {
+                                    let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg));
+                                    shell.pdf_studio.cache_page(idx, zoom_pct, image);
+                                }
+                            }
                             shell.pdf_studio.document = Some(Arc::new(doc));
                         }
                     }
@@ -618,9 +625,12 @@ impl FolioShell {
 
         for idx in start..end {
             let key = (idx, zoom_pct);
-            if self.pdf_studio.page_cache.contains_key(&key)
-                || self.pdf_studio.in_flight_pages.contains(&key)
-            {
+            let already_cached_any_zoom = self
+                .pdf_studio
+                .page_cache
+                .keys()
+                .any(|(p, _)| *p == idx);
+            if already_cached_any_zoom || self.pdf_studio.in_flight_pages.contains(&key) {
                 continue;
             }
             self.pdf_studio.in_flight_pages.insert(key);

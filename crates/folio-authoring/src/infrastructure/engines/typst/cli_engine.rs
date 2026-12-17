@@ -4,8 +4,9 @@
 //! embedded compiler fallback.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -95,20 +96,14 @@ impl DocumentEngine for TypstCliEngine {
         let binary_path = self.resolve_binary()?;
         let ws_root = self.workspace_root.read().ok().and_then(|g| g.clone());
         let work = TempCompileDir::new()?;
-        let staged = stage_input(&work.path, document, ws_root.as_deref())?;
         let out_pattern = work.path.join("page-{p}.svg");
-
-        let mut cmd = Command::new(&binary_path);
-        cmd.arg("compile").arg("--format").arg("svg");
-        if let Some(root) = &staged.root {
-            cmd.arg("--root").arg(root);
-        }
-        cmd.arg(&staged.input_path).arg(&out_pattern);
-
-        let output = cmd.output().map_err(|err| CoreError::EngineFailure {
-            engine: "typst".to_owned(),
-            reason: format!("Failed to execute '{}': {err}", binary_path.display()),
-        })?;
+        let output = run_typst_compile(
+            &binary_path,
+            "svg",
+            document,
+            ws_root.as_deref(),
+            &out_pattern,
+        )?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -189,7 +184,6 @@ impl DocumentEngine for TypstCliEngine {
         let binary_path = self.resolve_binary()?;
         let ws_root = self.workspace_root.read().ok().and_then(|g| g.clone());
         let work = TempCompileDir::new()?;
-        let staged = stage_input(&work.path, document, ws_root.as_deref())?;
         let (fmt_arg, out_name) = match format {
             ExportFormat::Pdf => ("pdf", "output.pdf"),
             ExportFormat::Svg => ("svg", "output.svg"),
@@ -201,18 +195,13 @@ impl DocumentEngine for TypstCliEngine {
             }
         };
         let out_path = work.path.join(out_name);
-
-        let mut cmd = Command::new(&binary_path);
-        cmd.arg("compile").arg("--format").arg(fmt_arg);
-        if let Some(root) = &staged.root {
-            cmd.arg("--root").arg(root);
-        }
-        cmd.arg(&staged.input_path).arg(&out_path);
-
-        let output = cmd.output().map_err(|err| CoreError::EngineFailure {
-            engine: "typst".to_owned(),
-            reason: format!("Failed to execute '{}': {err}", binary_path.display()),
-        })?;
+        let output = run_typst_compile(
+            &binary_path,
+            fmt_arg,
+            document,
+            ws_root.as_deref(),
+            &out_path,
+        )?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -255,65 +244,55 @@ impl Drop for TempCompileDir {
     }
 }
 
-struct StagedInput {
-    input_path: PathBuf,
-    root: Option<PathBuf>,
-    cleanup_file: Option<PathBuf>,
-}
-
-impl Drop for StagedInput {
-    fn drop(&mut self) {
-        if let Some(path) = &self.cleanup_file {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-fn stage_input(
-    temp_dir: &Path,
+fn run_typst_compile(
+    binary_path: &Path,
+    format: &str,
     document: &DocumentSnapshot,
     ws_root: Option<&Path>,
-) -> Result<StagedInput, CoreError> {
+    out_path: &Path,
+) -> Result<std::process::Output, CoreError> {
     let doc_path = document.path();
-    if let Some(root) = ws_root {
-        if doc_path.starts_with(root)
+    let use_disk_file = ws_root.is_some_and(|root| {
+        doc_path.starts_with(root)
             && doc_path.is_file()
             && fs::read_to_string(doc_path).ok().as_deref() == Some(document.text())
-        {
-            return Ok(StagedInput {
-                input_path: doc_path.to_path_buf(),
-                root: Some(root.to_path_buf()),
-                cleanup_file: None,
-            });
-        }
+    });
 
-        let target_dir = doc_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty() && p.starts_with(root) && p.is_dir())
-            .unwrap_or(root);
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staged = target_dir.join(format!(".folio-tmp-typst-{}-{seq}.typ", std::process::id()));
-        fs::write(&staged, document.text()).map_err(|err| CoreError::EngineFailure {
+    let mut cmd = Command::new(binary_path);
+    cmd.arg("compile").arg("--format").arg(format);
+    if let Some(root) = ws_root {
+        cmd.arg("--root").arg(root);
+    }
+
+    if use_disk_file {
+        cmd.arg(doc_path).arg(out_path);
+        return cmd.output().map_err(|err| CoreError::EngineFailure {
             engine: "typst".to_owned(),
-            reason: format!("Failed to stage Typst source: {err}"),
-        })?;
-        return Ok(StagedInput {
-            input_path: staged.clone(),
-            root: Some(root.to_path_buf()),
-            cleanup_file: Some(staged),
+            reason: format!("Failed to execute '{}': {err}", binary_path.display()),
         });
     }
 
-    let staged = temp_dir.join("input.typ");
-    fs::write(&staged, document.text()).map_err(|err| CoreError::EngineFailure {
+    cmd.arg("-").arg(out_path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|err| CoreError::EngineFailure {
         engine: "typst".to_owned(),
-        reason: format!("Failed to stage Typst source: {err}"),
+        reason: format!("Failed to execute '{}': {err}", binary_path.display()),
     })?;
-    Ok(StagedInput {
-        input_path: staged,
-        root: None,
-        cleanup_file: None,
-    })
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(document.text().as_bytes())
+            .map_err(|err| CoreError::EngineFailure {
+                engine: "typst".to_owned(),
+                reason: format!("Failed to write Typst source to stdin: {err}"),
+            })?;
+    }
+
+    child
+        .wait_with_output()
+        .map_err(|err| CoreError::EngineFailure {
+            engine: "typst".to_owned(),
+            reason: format!("Failed waiting for '{}': {err}", binary_path.display()),
+        })
 }
 
 fn parse_svg_pt_dimensions(svg: &str) -> Option<(f64, f64)> {
