@@ -8,7 +8,9 @@ use crate::authoring::preview::{
 use crate::avatars::{AvatarEntry, fetch_remote_image_cached};
 use crate::shell::FolioShell;
 use folio_authoring::runtime::RuntimeCommand;
-use folio_authoring::typst::TypstCliEngine;
+use folio_authoring::typst::{
+    TypstCliEngine, discover_style_template, wrap_chapter_with_style,
+};
 use folio_intelligence::analyzer::default_analyzer;
 use folio_kernel::{
     Analyzer as _, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
@@ -135,8 +137,31 @@ impl FolioShell {
             let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
             let resolver: Arc<dyn WorkspaceFileResolver> =
                 Arc::new(build_typst_resolver(workspace, doc_dir));
+            let compiled_snapshot = if let Some(style_rel) =
+                discover_style_template(workspace.root(), None) && let Ok(style_src) = std::fs::read_to_string(workspace.root().join(&style_rel))
+            {
+                let doc_rel = snapshot
+                    .path()
+                    .strip_prefix(workspace.root())
+                    .unwrap_or_else(|_| snapshot.path());
+                let wrapped =
+                    wrap_chapter_with_style(doc_rel, snapshot.text(), &style_rel, &style_src);
+                if wrapped == snapshot.text() {
+                    snapshot
+                } else {
+                    DocumentSnapshot::new(
+                        snapshot.id().clone(),
+                        snapshot.path().to_path_buf(),
+                        snapshot.format().clone(),
+                        snapshot.revision(),
+                        wrapped,
+                    )
+                }
+            } else {
+                snapshot
+            };
             let _ = self.runtime_handle.try_send(RuntimeCommand::Compile {
-                document: snapshot,
+                document: compiled_snapshot,
                 resolver,
             });
             return;

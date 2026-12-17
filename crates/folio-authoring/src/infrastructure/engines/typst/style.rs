@@ -219,6 +219,40 @@ pub fn discover_style_template(workspace_root: &Path, configured: Option<&str>) 
     None
 }
 
+/// Wraps a standalone Typst chapter/file with the project's `style.typ` template
+/// if it does not already import a style or declare page setup.
+#[must_use]
+pub fn wrap_chapter_with_style(
+    doc_rel: &Path,
+    source: &str,
+    style_rel: &Path,
+    style_src: &str,
+) -> String {
+    if doc_rel == style_rel {
+        return source.to_owned();
+    }
+    let has_own_layout = source.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with("#import") || t.starts_with("#show:") || t.starts_with("#set page(")
+    });
+    if has_own_layout {
+        return source.to_owned();
+    }
+
+    let style_posix = style_rel
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_owned();
+    if style_src.contains("let project(") {
+        format!("#import \"/{style_posix}\": project\n#show: project.with()\n\n{source}")
+    } else if style_src.trim().is_empty() {
+        source.to_owned()
+    } else {
+        format!("{style_src}\n\n{source}")
+    }
+}
+
 /// Parses `set page(...)` and `set text(...)` directives from `style.typ` into `config`.
 ///
 /// Returns `true` if at least one directive was recognized.
@@ -880,5 +914,21 @@ mod tests {
         );
         assert!(reparsed.include_toc);
         assert_eq!(reparsed.toc_position, 1);
+    }
+
+    #[test]
+    fn wrap_chapter_with_style_applies_project_wrapper_when_absent() {
+        let style_rel = Path::new("typst/templates/style.typ");
+        let chapter_rel = Path::new("typst/chapters/01-intro.typ");
+        let style_src = "#let project(body) = {\n  set page(paper: \"a4\")\n  body\n}\n";
+        let wrapped = wrap_chapter_with_style(chapter_rel, "= Intro\nHello", style_rel, style_src);
+        assert!(wrapped.starts_with("#import \"/typst/templates/style.typ\": project\n#show: project.with()\n\n= Intro"));
+
+        // Does not double-wrap when file already imports a style.
+        let already = "#import \"../templates/style.typ\": project\n= Intro";
+        assert_eq!(
+            wrap_chapter_with_style(chapter_rel, already, style_rel, style_src),
+            already
+        );
     }
 }
