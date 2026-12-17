@@ -8,7 +8,7 @@ use folio_core::{
     ExportFormat, RenderedContent, Severity, WorkspaceFileResolver,
 };
 use folio_engine_typst::TypstEngine;
-use folio_i18n::{Translator, locales};
+use folio_settings::i18n::{Translator, locales};
 
 struct InMemoryFiles {
     files: BTreeMap<PathBuf, Vec<u8>>,

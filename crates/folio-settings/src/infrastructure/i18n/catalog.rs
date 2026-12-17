@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use crate::{LocalizedMessage, MessageArgs, MessageKey};
+use super::{LocalizedMessage, MessageArgs, MessageKey};
 
 /// A BCP 47-style locale identifier (for example `en`, `es`, or `en-US`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

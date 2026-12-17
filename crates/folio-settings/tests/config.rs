@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use folio_config::{FolioConfig, LocalePreference, ThemePreference};
+use folio_settings::config::{FolioConfig, LocalePreference, ThemePreference};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 

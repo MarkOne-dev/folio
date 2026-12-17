@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use folio_i18n::LocalizedMessage;
+use folio_settings::i18n::LocalizedMessage;
 
 use crate::{DocumentId, SourceSpan};
 

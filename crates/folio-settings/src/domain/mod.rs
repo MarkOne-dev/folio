@@ -1,6 +1,6 @@
 //! Domain layer for Settings & Localization (`folio-settings`, zero I/O).
 
-use folio_config::FolioConfig;
+use crate::infrastructure::config::FolioConfig;
 use folio_kernel::DomainResult;
 
 /// Domain port for loading and persisting user settings.

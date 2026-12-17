@@ -8,7 +8,7 @@ use folio_core::{
     Analyzer, CoreError, Diagnostic, DiagnosticCode, DiagnosticSource, DocumentFormat, DocumentId,
     DocumentSnapshot, Severity, SourceSpan, WorkspaceFileResolver,
 };
-use folio_i18n::{LocalizedMessage, Translator, locales};
+use folio_settings::i18n::{LocalizedMessage, Translator, locales};
 
 struct MemoryResolver {
     files: BTreeSet<PathBuf>,

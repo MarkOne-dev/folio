@@ -20,4 +20,4 @@ pub use engine::{
     RenderedContent, WorkspaceFileResolver,
 };
 pub use error::CoreError;
-pub use folio_i18n;
+pub use folio_settings::i18n;
