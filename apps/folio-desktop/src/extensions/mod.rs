@@ -1,4 +1,6 @@
-//! Presentation layer for Extensions, Themes & Syntax Highlighting (`folio-extensions`).
+//! Extensions bounded context UI components, state, and views.
 
-pub mod syntax_theme;
-pub mod themes;
+pub(crate) mod state;
+pub(crate) mod syntax_theme;
+pub(crate) mod themes;
+pub(crate) mod views;
