@@ -508,7 +508,7 @@ pub fn export_bundle_pdf(
 ///
 /// Returns [`CoreError`] if Typst compilation or PDF generation fails.
 pub fn export_bundle_items_pdf(
-    engine: &TypstEngine,
+    engine: &dyn folio_kernel::DocumentEngine,
     items: &[BundleItem],
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,

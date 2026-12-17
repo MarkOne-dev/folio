@@ -237,6 +237,7 @@ impl FolioShell {
         self.agent_panel.thread_store.save_default();
         self.agent_panel.attached_files.clear();
         self.workspace = Some(workspace);
+        self.sync_active_engine_paths();
         if let Some(ws) = &self.workspace {
             let entries = ws
                 .entries()

@@ -1,5 +1,6 @@
 //! Typed TOML configuration for Folio with global and project-level overrides.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -437,6 +438,16 @@ impl Default for AgentConfig {
     }
 }
 
+/// Per-engine toolchain preference (active managed version or custom binary path).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineToolchainConfig {
+    /// Active Folio-managed version (e.g. `"v0.13.1"`).
+    pub active_version: Option<String>,
+    /// Optional explicit path to a local binary on disk.
+    pub custom_binary: Option<PathBuf>,
+}
+
 /// Complete typed Folio configuration document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -455,6 +466,8 @@ pub struct FolioConfig {
     pub terminal: TerminalConfig,
     /// AI Agent panel settings.
     pub agent: AgentConfig,
+    /// Document engine toolchains keyed by engine ID (`"typst"`, `"tectonic"`, `"pandoc"`).
+    pub engines: BTreeMap<String, EngineToolchainConfig>,
 }
 
 impl FolioConfig {

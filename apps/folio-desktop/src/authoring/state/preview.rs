@@ -8,7 +8,7 @@ use crate::authoring::preview::{
 use crate::avatars::{AvatarEntry, fetch_remote_image_cached};
 use crate::shell::FolioShell;
 use folio_authoring::runtime::RuntimeCommand;
-use folio_authoring::typst::TypstEngine;
+use folio_authoring::typst::TypstCliEngine;
 use folio_intelligence::analyzer::default_analyzer;
 use folio_kernel::{
     Analyzer as _, DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnapshot,
@@ -35,6 +35,7 @@ impl FolioShell {
         self.refresh_preview_for_doc(&doc_id, cx);
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn refresh_preview_for_doc(&mut self, doc_id: &DocumentId, cx: &mut Context<Self>) {
         let is_active = self.active_doc().as_ref() == Some(doc_id);
         let Some(workspace) = &self.workspace else {
@@ -109,6 +110,17 @@ impl FolioShell {
         }
 
         if snapshot.format() == &DocumentFormat::TYPST {
+            if self.resolved_engine("typst").is_none() {
+                let missing = PreviewContent::MissingEngine {
+                    engine_id: "typst".to_owned(),
+                    engine_name: "Typst".to_owned(),
+                };
+                self.doc_previews.insert(doc_id.clone(), missing.clone());
+                if is_active {
+                    self.preview = missing;
+                }
+                return;
+            }
             let existing_pages = self
                 .doc_previews
                 .get(doc_id)
@@ -343,8 +355,10 @@ impl FolioShell {
 
         Arc::make_mut(&mut self.typst_block_cache).insert(key.clone(), TypstBlockRender::Loading);
 
+        let typst_bin = Arc::clone(&self.active_typst_binary);
+        let ws_root_shared = Arc::clone(&self.active_workspace_root);
         let task = cx.background_executor().spawn(async move {
-            let engine = TypstEngine::new();
+            let engine = TypstCliEngine::from_shared(typst_bin, ws_root_shared);
             match engine.compile(&snapshot, &resolver) {
                 Ok(compiled) => {
                     if let Some(page) = compiled.pages().first()

@@ -428,16 +428,24 @@ impl FolioShell {
                         ]),
                 );
 
-        let languages_page = SettingPage::new("Languages & LSP")
+        let languages_page = SettingPage::new("Engines & LSP")
             .icon(Icon::new(SettingsCategory::Languages.icon()))
-            .group(
+            .groups([
+                SettingGroup::new().item(
+                    custom_item(&shell, |this, cx| {
+                        this.render_engines_settings(cx).into_any_element()
+                    })
+                    .keywords([
+                        "engine", "toolchain", "typst", "tectonic", "latex", "pandoc", "sdk",
+                    ]),
+                ),
                 SettingGroup::new().item(
                     custom_item(&shell, |this, cx| {
                         this.render_languages_lsp_settings(cx).into_any_element()
                     })
                     .keywords(["lsp", "language", "server", "tinymist", "typst", "rust"]),
                 ),
-            );
+            ]);
 
         (editor_page, preview_page, analyzer_page, languages_page)
     }

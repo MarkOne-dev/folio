@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use folio_agent::application::runtime::AgentEvent;
 use folio_agent::infrastructure::acp::AcpSessionHandle;
 use folio_authoring::runtime::{FolioRuntimeHandle, RuntimeEvent};
 use folio_authoring::workspace::{TemplateRegistry, Workspace, WorkspaceWatcher};
+use folio_extensions::infrastructure::engine_registry::EngineRegistryPackage;
 use folio_extensions::infrastructure::icon_theme_registry::{
     InstalledIconThemeVariant, LoadedIconTheme, ZedIconThemeExtension,
 };
@@ -115,6 +116,12 @@ pub struct FolioShell {
     pub(crate) installing_lsp_names: BTreeSet<String>,
     pub(crate) lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
     pub(crate) lsp_anim_task: Option<Task<()>>,
+    pub(crate) engine_catalog: Vec<EngineRegistryPackage>,
+    pub(crate) engine_refreshing: bool,
+    pub(crate) engine_installing: BTreeSet<String>,
+    pub(crate) engine_status: Option<String>,
+    pub(crate) active_typst_binary: Arc<RwLock<Option<PathBuf>>>,
+    pub(crate) active_workspace_root: Arc<RwLock<Option<PathBuf>>>,
     pub(crate) icon_theme_registry: Vec<ZedIconThemeExtension>,
     pub(crate) installed_icon_theme_ids: BTreeSet<String>,
     pub(crate) installed_icon_variants: Vec<InstalledIconThemeVariant>,
@@ -520,6 +527,14 @@ impl Render for FolioShell {
                 create_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CREATE)),
                 cancel_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CANCEL)),
             };
+            let needs_typst = self.new_project_template_id.contains("typst");
+            let required_engine_id = needs_typst.then_some("typst");
+            let resolved_engine_ver = required_engine_id
+                .and_then(|id| self.resolved_engine(id))
+                .map(|r| r.version);
+            let engine_installing = required_engine_id
+                .is_some_and(|id| self.engine_installing.contains(id));
+
             let view_state = NewProjectViewState {
                 name_input: &self.new_project_name_input,
                 name_value: &name_value,
@@ -527,6 +542,9 @@ impl Render for FolioShell {
                 selected_template_id: &self.new_project_template_id,
                 init_git: self.new_project_init_git,
                 error: self.new_project_error.as_deref(),
+                required_engine_id,
+                engine_version: resolved_engine_ver.as_deref(),
+                engine_installing,
             };
             let this_for_tpl = cx.entity();
             let actions = NewProjectActions {
@@ -544,6 +562,9 @@ impl Render for FolioShell {
                 toggle_git: cx.listener(|this, checked: &bool, _, cx| {
                     this.new_project_init_git = *checked;
                     cx.notify();
+                }),
+                install_engine: cx.listener(|this, _, _, cx| {
+                    this.install_engine_toolchain_action("typst".to_owned(), None, cx);
                 }),
             };
             render_new_project_modal(&self.template_registry, &view_state, &labels, actions, cx)

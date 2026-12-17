@@ -2,6 +2,7 @@
 
 pub mod acp_registry;
 pub mod adapters;
+pub mod engine_registry;
 pub mod icon_theme_registry;
 pub mod lsp_registry;
 
