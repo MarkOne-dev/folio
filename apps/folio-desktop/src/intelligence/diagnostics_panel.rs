@@ -1,6 +1,6 @@
 //! Collapsible diagnostics panel displaying normalized engine and analyzer issues.
 
-use crate::diagnostics::UnifiedDiagnostic;
+use super::diagnostics::UnifiedDiagnostic;
 use folio_kernel::Severity;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;

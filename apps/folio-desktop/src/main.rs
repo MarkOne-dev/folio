@@ -4,11 +4,10 @@ mod agent_panel;
 mod audio;
 mod avatars;
 mod command_palette;
-mod diagnostics;
-mod diagnostics_panel;
+mod extensions;
 mod file_tree;
 mod icons;
-mod lsp_editor;
+mod intelligence;
 mod new_project_modal;
 mod pane_tree;
 mod pdf_studio;
@@ -16,9 +15,7 @@ mod preview;
 mod project_search;
 mod settings_view;
 mod shell;
-mod syntax_theme;
 mod terminal;
-mod themes;
 mod vcs;
 
 use gpui_kit::{AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
@@ -29,7 +26,7 @@ fn main() {
         .with_assets(icons::FolioAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            syntax_theme::register_extra_languages();
+            extensions::syntax_theme::register_extra_languages();
 
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             let options = WindowOptions {

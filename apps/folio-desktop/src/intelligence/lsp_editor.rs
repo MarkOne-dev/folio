@@ -5,7 +5,7 @@ use std::ops::Range as ByteRange;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::diagnostics::UnifiedDiagnostic;
+use super::diagnostics::UnifiedDiagnostic;
 use folio_intelligence::infrastructure::lsp::LspClientHandle;
 use folio_kernel::Severity;
 use gpui_kit::component::input::{
