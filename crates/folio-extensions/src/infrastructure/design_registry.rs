@@ -21,6 +21,8 @@ pub enum DesignPackageCategory {
     Diagrams,
     /// Enhanced tables and data grids.
     Tables,
+    /// General Typst Universe packages (typography, layout, math, etc.).
+    Other,
 }
 
 impl DesignPackageCategory {
@@ -32,6 +34,7 @@ impl DesignPackageCategory {
             Self::CodeBlocks => "Code",
             Self::Diagrams => "Diagrams",
             Self::Tables => "Tables",
+            Self::Other => "Package",
         }
     }
 }
@@ -194,59 +197,123 @@ pub fn save_design_catalog(packages: &[DesignLibraryPackage]) {
 }
 
 #[derive(Debug, Deserialize)]
-struct GhContentDir {
+struct UniverseIndexEntry {
     name: String,
-    #[serde(rename = "type")]
-    kind: String,
+    version: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    categories: Vec<String>,
 }
 
-/// Fetches latest versions for curated design packages from `typst/packages` on GitHub.
+const TYPST_UNIVERSE_INDEX_URL: &str = "https://packages.typst.org/preview/index.json";
+
+/// Fetches all `@preview/*` packages from `https://packages.typst.org/preview/index.json`,
+/// keeping curated design libraries first with tested `#show` snippets.
 #[must_use]
 pub fn fetch_design_catalog() -> Vec<DesignLibraryPackage> {
     let client = reqwest::blocking::Client::builder()
         .user_agent("Folio-IDE/1.0")
-        .timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(15))
         .build()
         .ok();
 
-    let catalog: Vec<DesignLibraryPackage> = BUILTIN_DESIGN_SPECS
-        .iter()
-        .map(|spec| {
-            let ver = client
-                .as_ref()
-                .and_then(|c| fetch_latest_typst_package_version(c, spec.id))
-                .unwrap_or_else(|| spec.default_version.to_owned());
-            spec.to_package(ver)
-        })
-        .collect();
+    let universe_raw = client
+        .as_ref()
+        .and_then(|c| c.get(TYPST_UNIVERSE_INDEX_URL).send().ok())
+        .filter(|r| r.status().is_success())
+        .and_then(|r| r.text().ok());
+
+    let catalog = universe_raw
+        .as_deref()
+        .and_then(|raw| parse_typst_universe_index(raw).ok())
+        .unwrap_or_else(default_design_packages);
 
     save_design_catalog(&catalog);
     catalog
 }
 
-fn fetch_latest_typst_package_version(
-    client: &reqwest::blocking::Client,
-    pkg_id: &str,
-) -> Option<String> {
-    let url = format!("https://api.github.com/repos/typst/packages/contents/packages/preview/{pkg_id}");
-    let resp = client.get(&url).send().ok()?;
-    if !resp.status().is_success() {
-        return None;
+/// Parses `https://packages.typst.org/preview/index.json` into deduplicated latest-version packages.
+///
+/// # Errors
+/// Returns an error if the JSON payload is invalid.
+pub fn parse_typst_universe_index(raw: &str) -> Result<Vec<DesignLibraryPackage>, serde_json::Error> {
+    let entries: Vec<UniverseIndexEntry> = serde_json::from_str(raw)?;
+    let mut latest_by_name: std::collections::BTreeMap<String, UniverseIndexEntry> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        let replace = match latest_by_name.get(&entry.name) {
+            None => true,
+            Some(prev) => semver_tuple(&entry.version) > semver_tuple(&prev.version),
+        };
+        if replace {
+            latest_by_name.insert(entry.name.clone(), entry);
+        }
     }
-    let entries = resp.json::<Vec<GhContentDir>>().ok()?;
-    let mut versions: Vec<(u64, u64, u64, String)> = entries
-        .into_iter()
-        .filter(|e| e.kind == "dir")
-        .filter_map(|e| {
-            let mut parts = e.name.split('.');
-            let maj = parts.next()?.parse::<u64>().ok()?;
-            let min = parts.next()?.parse::<u64>().ok()?;
-            let pat = parts.next()?.parse::<u64>().ok()?;
-            Some((maj, min, pat, e.name))
+
+    let mut catalog: Vec<DesignLibraryPackage> = BUILTIN_DESIGN_SPECS
+        .iter()
+        .map(|spec| {
+            let ver = latest_by_name
+                .get(spec.id)
+                .map_or_else(|| spec.default_version.to_owned(), |e| e.version.clone());
+            spec.to_package(ver)
         })
         .collect();
-    versions.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    versions.pop().map(|v| v.3)
+
+    for (name, entry) in latest_by_name {
+        if BUILTIN_DESIGN_SPECS.iter().any(|s| s.id == name) {
+            continue;
+        }
+        let category = classify_universe_package(&name, entry.description.as_deref(), &entry.categories);
+        let style_snippet = format!("#import \"@preview/{name}:{}\": *", entry.version);
+        catalog.push(DesignLibraryPackage {
+            id: name.clone(),
+            name,
+            engine_id: "typst".to_owned(),
+            category,
+            version: entry.version,
+            description: entry
+                .description
+                .unwrap_or_else(|| "Typst Universe @preview package".to_owned()),
+            repo: "typst/packages".to_owned(),
+            style_snippet,
+        });
+    }
+
+    Ok(catalog)
+}
+
+fn semver_tuple(ver: &str) -> (u64, u64, u64) {
+    let mut parts = ver.split('.');
+    let maj = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let min = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let pat = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    (maj, min, pat)
+}
+
+fn classify_universe_package(
+    name: &str,
+    desc: Option<&str>,
+    categories: &[String],
+) -> DesignPackageCategory {
+    let text = format!(
+        "{} {} {}",
+        name.to_ascii_lowercase(),
+        desc.unwrap_or("").to_ascii_lowercase(),
+        categories.join(" ").to_ascii_lowercase()
+    );
+    if text.contains("visualization") || text.contains("diagram") || text.contains("plot") || text.contains("chart") {
+        DesignPackageCategory::Diagrams
+    } else if text.contains("code") || text.contains("syntax") || text.contains("listing") {
+        DesignPackageCategory::CodeBlocks
+    } else if text.contains("table") || text.contains("grid") {
+        DesignPackageCategory::Tables
+    } else if text.contains("box") || text.contains("callout") || text.contains("admonition") || text.contains("clue") {
+        DesignPackageCategory::Callouts
+    } else {
+        DesignPackageCategory::Other
+    }
 }
 
 #[cfg(test)]
@@ -261,5 +328,19 @@ mod tests {
         assert!(ids.contains(&"showybox"));
         assert!(ids.contains(&"cetz"));
         assert!(ids.contains(&"fletcher"));
+    }
+
+    #[test]
+    fn parses_typst_universe_index_json() -> Result<(), Box<dyn std::error::Error>> {
+        let raw = r#"[
+          {"name": "codly", "version": "1.2.0", "description": "Old", "categories": ["components"]},
+          {"name": "codly", "version": "1.3.0", "description": "New", "categories": ["components"]},
+          {"name": "touying", "version": "0.6.1", "description": "Slides for Typst", "categories": ["presentation"]}
+        ]"#;
+        let parsed = parse_typst_universe_index(raw)?;
+        let codly = parsed.iter().find(|p| p.id == "codly").ok_or("missing codly")?;
+        assert_eq!(codly.version, "1.3.0");
+        assert!(parsed.iter().any(|p| p.id == "touying"));
+        Ok(())
     }
 }

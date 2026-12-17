@@ -5,6 +5,7 @@ use crate::authoring::pdf_studio::{
     DraggedPdfEntry, PdfColorTarget, PdfLayoutCallbacks, PdfLayoutSection, PdfStudioLabels,
     PdfStudioTab, render_pdf_studio,
 };
+use folio_extensions::infrastructure::design_registry::DesignPackageCategory;
 use crate::authoring::preview::{PreviewImageContext, render_preview_pane};
 use crate::avatars::{AvatarEntry, normalize_email};
 use crate::shell::FolioShell;
@@ -216,6 +217,25 @@ impl FolioShell {
                         });
                     }
                 }),
+                set_design_category: Box::new({
+                    let ent_cat = cx.entity();
+                    move |cat: Option<DesignPackageCategory>, _, app| {
+                        ent_cat.update(app, |this, cx| {
+                            this.pdf_studio.design_category_filter = cat;
+                            cx.notify();
+                        });
+                    }
+                }),
+                toggle_design_only_active: Box::new({
+                    let ent_act = cx.entity();
+                    move |_, _, app| {
+                        ent_act.update(app, |this, cx| {
+                            this.pdf_studio.design_only_active =
+                                !this.pdf_studio.design_only_active;
+                            cx.notify();
+                        });
+                    }
+                }),
             };
             return render_pdf_studio(
                 &self.pdf_studio,
@@ -297,6 +317,7 @@ impl FolioShell {
                 },
                 cx.listener(Self::create_main_typ_for_pdf_studio),
                 &self.pdf_color_hex_input,
+                &self.design_filter_input,
                 layout_callbacks,
                 cx,
                 move |idx| {
