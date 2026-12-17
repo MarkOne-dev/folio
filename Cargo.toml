@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 folio-kernel = { path = "crates/folio-kernel" }
+folio-terminal = { path = "crates/folio-terminal" }
 folio-extensions = { path = "crates/folio-extensions" }
 folio-i18n = { path = "crates/folio-i18n" }
 folio-intelligence = { path = "crates/folio-intelligence" }
