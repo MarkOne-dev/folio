@@ -105,7 +105,7 @@ use crate::preview::{
     extract_remote_image_urls, parse_markdown_segments, render_preview_pane,
 };
 use crate::project_search::{SearchMatch, search_workspace};
-use crate::pty_terminal::PtyTerminalSession;
+use crate::pty_terminal::{PtyTerminalSession, TerminalFontStyle};
 use crate::settings_view::{
     AppearanceSubSection, SettingsCategory, render_action_row, render_settings_card,
     render_stepper_control, render_toggle_row, render_zed_section_header, render_zed_setting_row,
@@ -168,6 +168,7 @@ enum FontPickerTarget {
     AgentUiSettings,
     PreviewSettings,
     PreviewCodeSettings,
+    TerminalSettings,
     PdfStudio,
 }
 
@@ -223,6 +224,13 @@ impl Render for DragTabPreview {
     }
 }
 
+#[derive(Clone)]
+struct BottomTerminalTab {
+    id: String,
+    title: String,
+    splits: Vec<String>,
+}
+
 /// Top-level desktop workspace shell.
 // Panel visibility toggles and editor sync guard are independent booleans.
 #[expect(clippy::struct_excessive_bools)]
@@ -239,6 +247,10 @@ pub struct FolioShell {
     new_project_init_git: bool,
     new_project_error: Option<String>,
     terminal_open: bool,
+    terminal_zoomed: bool,
+    bottom_terminals: Vec<BottomTerminalTab>,
+    active_bottom_terminal: usize,
+    next_terminal_seq: usize,
     pdf_studio: PdfStudioState,
     agent_panel: AgentPanelState,
     pty_sessions: HashMap<String, PtyTerminalSession>,
@@ -753,6 +765,10 @@ impl FolioShell {
             new_project_init_git: true,
             new_project_error: None,
             terminal_open: false,
+            terminal_zoomed: false,
+            bottom_terminals: Vec::new(),
+            active_bottom_terminal: 0,
+            next_terminal_seq: 0,
             pdf_studio: PdfStudioState::new(),
             agent_panel: AgentPanelState::default(),
             pty_sessions: HashMap::new(),
@@ -1417,21 +1433,329 @@ impl FolioShell {
     fn toggle_terminal(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = !self.terminal_open;
         if self.terminal_open {
+            if self.bottom_terminals.is_empty() {
+                self.spawn_bottom_terminal_tab(Some(window), cx);
+            } else if let Some(tab) = self.bottom_terminals.get(self.active_bottom_terminal)
+                && let Some(session) = self.pty_sessions.get(&tab.id)
+            {
+                session.focus_handle.focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn spawn_bottom_terminal_tab(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.next_terminal_seq += 1;
+        let seq = self.next_terminal_seq;
+        let id = format!("__bottom_terminal_{seq}__");
+        let title = format!("Terminal {seq}");
+        let ws_root = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root().to_path_buf())
+            .unwrap_or_default();
+        self.ensure_pty_session_for_thread(&id, &title, &ThreadKind::Terminal, ws_root, window, cx);
+        self.bottom_terminals.push(BottomTerminalTab {
+            id,
+            title,
+            splits: Vec::new(),
+        });
+        self.active_bottom_terminal = self.bottom_terminals.len().saturating_sub(1);
+        self.terminal_open = true;
+        cx.notify();
+    }
+
+    fn close_bottom_terminal_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.bottom_terminals.len() {
+            return;
+        }
+        let removed = self.bottom_terminals.remove(idx);
+        self.pty_sessions.remove(&removed.id);
+        for split_id in removed.splits {
+            self.pty_sessions.remove(&split_id);
+        }
+        if self.bottom_terminals.is_empty() {
+            self.active_bottom_terminal = 0;
+            self.terminal_open = false;
+            self.terminal_zoomed = false;
+        } else {
+            self.active_bottom_terminal = self
+                .active_bottom_terminal
+                .min(self.bottom_terminals.len() - 1);
+        }
+        cx.notify();
+    }
+
+    fn split_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .bottom_terminals
+            .get(self.active_bottom_terminal)
+            .cloned()
+        else {
+            return;
+        };
+        if tab.splits.len() >= 3 {
+            for split_id in tab.splits {
+                self.pty_sessions.remove(&split_id);
+            }
+            if let Some(entry) = self.bottom_terminals.get_mut(self.active_bottom_terminal) {
+                entry.splits.clear();
+            }
+        } else {
+            self.next_terminal_seq += 1;
+            let split_id = format!("{}_split_{}", tab.id, self.next_terminal_seq);
+            let split_title = format!("{} (Split)", tab.title);
             let ws_root = self
                 .workspace
                 .as_ref()
                 .map(|ws| ws.root().to_path_buf())
                 .unwrap_or_default();
             self.ensure_pty_session_for_thread(
-                "__bottom_terminal__",
-                "Terminal",
+                &split_id,
+                &split_title,
                 &ThreadKind::Terminal,
                 ws_root,
                 Some(window),
                 cx,
             );
+            if let Some(entry) = self.bottom_terminals.get_mut(self.active_bottom_terminal) {
+                entry.splits.push(split_id);
+            }
         }
         cx.notify();
+    }
+
+    fn open_center_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.next_terminal_seq += 1;
+        let seq = self.next_terminal_seq;
+        let id = format!("__center_terminal_{seq}__");
+        let title = format!("Terminal {seq}");
+        let ws_root = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root().to_path_buf())
+            .unwrap_or_default();
+        self.ensure_pty_session_for_thread(
+            &id,
+            &title,
+            &ThreadKind::Terminal,
+            ws_root,
+            Some(window),
+            cx,
+        );
+        self.pane_tree
+            .open_tab(PaneTab::Terminal(DocumentId::new(id)));
+        self.sync_pane_editors(window, cx);
+        cx.notify();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn render_bottom_terminal_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let active_tab = self
+            .bottom_terminals
+            .get(self.active_bottom_terminal)
+            .cloned()?;
+        let has_split = !active_tab.splits.is_empty();
+
+        let mut tabs_row = div().h_flex().items_center().gap_1().overflow_hidden();
+        for (idx, tab) in self.bottom_terminals.iter().enumerate() {
+            let is_active = idx == self.active_bottom_terminal;
+            let tab_id = tab.id.clone();
+            tabs_row = tabs_row.child(
+                div()
+                    .id(ElementId::Name(format!("bottom-term-tab-{idx}").into()))
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_t(cx.theme().radius)
+                    .border_b_2()
+                    .border_color(if is_active {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().background
+                    })
+                    .bg(if is_active {
+                        cx.theme().secondary.opacity(0.28)
+                    } else {
+                        cx.theme().background
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary.opacity(0.4)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.active_bottom_terminal = idx;
+                        if let Some(session) = this.pty_sessions.get(&tab_id) {
+                            session.focus_handle.focus(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(LucideIcon::Terminal)
+                            .xsmall()
+                            .text_color(if is_active {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(if is_active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if is_active {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(tab.title.clone()),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("bottom-term-close-{idx}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::X)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_bottom_terminal_tab(idx, cx);
+                            })),
+                    ),
+            );
+        }
+
+        let active_id_ctrlc = active_tab.id.clone();
+        let active_id_restart = active_tab.id.clone();
+        let header = div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .pt_0p5()
+            .border_t_1()
+            .border_b_1()
+            .border_color(cx.theme().border.opacity(0.55))
+            .bg(cx.theme().background)
+            .child(tabs_row)
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_0p5()
+                    .pb_0p5()
+                    .child(
+                        Button::new("bottom-term-ctrlc")
+                            .ghost()
+                            .xsmall()
+                            .label("^C")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(s) = this.pty_sessions.get_mut(&active_id_ctrlc) {
+                                    s.write_bytes(b"\x03");
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("bottom-term-restart")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::RefreshCw)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.restart_pty_session(&active_id_restart, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("bottom-term-new")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::Plus)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.spawn_bottom_terminal_tab(Some(window), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("bottom-term-split-btn")
+                            .ghost()
+                            .xsmall()
+                            .selected(has_split)
+                            .icon(LucideIcon::Columns2)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.split_active_terminal(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("bottom-term-center-btn")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::PanelTop)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_center_terminal(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("bottom-term-zoom-btn")
+                            .ghost()
+                            .xsmall()
+                            .selected(self.terminal_zoomed)
+                            .icon(if self.terminal_zoomed {
+                                LucideIcon::Minimize2
+                            } else {
+                                LucideIcon::Maximize2
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.terminal_zoomed = !this.terminal_zoomed;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("bottom-term-close-panel")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::X)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.terminal_open = false;
+                                this.terminal_zoomed = false;
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let left_el =
+            self.render_pty_session_element_with_header(&active_tab.id, false, window, cx)?;
+        let body = if active_tab.splits.is_empty() {
+            left_el
+        } else {
+            let mut split = h_resizable("bottom-term-split")
+                .child(resizable_panel().child(div().size_full().overflow_hidden().child(left_el)));
+            for split_id in &active_tab.splits {
+                if let Some(el) =
+                    self.render_pty_session_element_with_header(split_id, false, window, cx)
+                {
+                    split = split.child(
+                        resizable_panel().child(div().size_full().overflow_hidden().child(el)),
+                    );
+                }
+            }
+            split.into_any_element()
+        };
+
+        Some(
+            div()
+                .size_full()
+                .v_flex()
+                .overflow_hidden()
+                .child(header)
+                .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+                .into_any_element(),
+        )
     }
 
     fn toggle_diagnostics(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -2072,6 +2396,10 @@ impl FolioShell {
                 self.persist_config();
                 self.refresh_preview_for_active(cx);
             }
+            FontPickerTarget::TerminalSettings => {
+                self.config.terminal.font_family = family;
+                self.persist_config();
+            }
             FontPickerTarget::PdfStudio => {
                 self.pdf_studio.config.font_family = family;
                 self.recompile_pdf_studio(cx);
@@ -2095,6 +2423,7 @@ impl FolioShell {
             FontPickerTarget::PreviewCodeSettings => {
                 self.config.preview.code_font_family.as_deref()
             }
+            FontPickerTarget::TerminalSettings => self.config.terminal.font_family.as_deref(),
             FontPickerTarget::PdfStudio => self.pdf_studio.config.font_family.as_deref(),
         };
         let default_label = self.t(&LocalizedMessage::new(keys::FONT_DEFAULT_OPTION));
@@ -3042,7 +3371,12 @@ impl FolioShell {
         self.diagnostics.clear();
         self.preview = PreviewContent::Empty;
         self.status_error = None;
-        self.pty_sessions.remove("__bottom_terminal__");
+        self.pty_sessions.retain(|k, _| {
+            !k.starts_with("__bottom_terminal_") && !k.starts_with("__center_terminal_")
+        });
+        self.bottom_terminals.clear();
+        self.active_bottom_terminal = 0;
+        self.terminal_zoomed = false;
         self.workspace_watcher = WorkspaceWatcher::watch(workspace.root()).ok();
         self.watcher_task = self.workspace_watcher.as_ref().map(|_| {
             cx.spawn(async move |this, cx| {
@@ -3275,6 +3609,9 @@ impl FolioShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if tab.is_terminal() {
+            self.pty_sessions.remove(tab.document_id().as_str());
+        }
         self.pane_tree.close_tab(pane_id, tab);
         self.sync_pane_editors(window, cx);
         if let Some(active) = self.active_doc() {
@@ -3627,7 +3964,9 @@ impl FolioShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if thread_id == "__bottom_terminal__" {
+        if thread_id.starts_with("__bottom_terminal_")
+            || thread_id.starts_with("__center_terminal_")
+        {
             let ws_root = self
                 .workspace
                 .as_ref()
@@ -3672,6 +4011,16 @@ impl FolioShell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.render_pty_session_element_with_header(session_id, true, window, cx)
+    }
+
+    fn render_pty_session_element_with_header(
+        &self,
+        session_id: &str,
+        show_header: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let tid_restart = session_id.to_owned();
         let tid_ctrl_c = tid_restart.clone();
         let tid_key = tid_restart.clone();
@@ -3680,10 +4029,24 @@ impl FolioShell {
         let tid_up = tid_restart.clone();
         let tid_scroll = tid_restart.clone();
 
+        let font_style = TerminalFontStyle {
+            font_family: self
+                .config
+                .terminal
+                .font_family
+                .clone()
+                .or_else(|| self.config.editor.font_family.clone())
+                .map(Into::into),
+            font_size_px: f32::from(self.config.terminal.font_size_px),
+            font_weight: self.config.terminal.font_weight,
+        };
+
         self.pty_sessions.get(session_id).map(|session| {
             session
                 .render(
                     window,
+                    show_header,
+                    font_style,
                     move |this: &mut Self, win, cx| {
                         this.restart_pty_session(&tid_restart, win, cx);
                     },
@@ -8194,7 +8557,12 @@ impl FolioShell {
                     .as_ref()
                     .and_then(|theme| theme.file_icon_asset(&file_name))
             };
-            let display: SharedString = if is_preview {
+            let is_terminal = tab.is_terminal();
+            let display: SharedString = if is_terminal {
+                self.pty_sessions
+                    .get(doc_id.as_str())
+                    .map_or_else(|| "Terminal".into(), |s| s.title.clone().into())
+            } else if is_preview {
                 self.t(&LocalizedMessage::new(keys::PREVIEW_TAB_TITLE).with_arg("name", file_name))
             } else if is_dirty {
                 format!("{file_name} •").into()
@@ -8216,7 +8584,15 @@ impl FolioShell {
             );
 
             let mut tab_item = Tab::new().label(display).selected(is_active);
-            if let Some(asset) = tab_icon_asset {
+            if is_terminal {
+                tab_item = tab_item.prefix(
+                    div().pr_1().h_flex().items_center().child(
+                        Icon::new(LucideIcon::Terminal)
+                            .xsmall()
+                            .text_color(cx.theme().primary),
+                    ),
+                );
+            } else if let Some(asset) = tab_icon_asset {
                 tab_item = tab_item.prefix(
                     div()
                         .pr_1()
@@ -8486,7 +8862,12 @@ impl FolioShell {
     }
 
     #[expect(clippy::too_many_lines)]
-    fn render_pane_node(&self, node: &PaneNode, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn render_pane_node(
+        &self,
+        node: &PaneNode,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         match node {
             PaneNode::Split { id, axis, children } => {
                 let split_id =
@@ -8495,16 +8876,18 @@ impl FolioShell {
                     SplitAxis::Horizontal => {
                         let mut group = h_resizable(split_id);
                         for child in children {
-                            group = group
-                                .child(resizable_panel().child(self.render_pane_node(child, cx)));
+                            group = group.child(
+                                resizable_panel().child(self.render_pane_node(child, window, cx)),
+                            );
                         }
                         group.into_any_element()
                     }
                     SplitAxis::Vertical => {
                         let mut group = v_resizable(split_id);
                         for child in children {
-                            group = group
-                                .child(resizable_panel().child(self.render_pane_node(child, cx)));
+                            group = group.child(
+                                resizable_panel().child(self.render_pane_node(child, window, cx)),
+                            );
                         }
                         group.into_any_element()
                     }
@@ -8571,6 +8954,9 @@ impl FolioShell {
                     Some(PaneTab::Image(doc_id)) => {
                         self.render_image_viewer_pane(doc_id, cx).into_any_element()
                     }
+                    Some(PaneTab::Terminal(doc_id)) => self
+                        .render_pty_session_element_with_header(doc_id.as_str(), false, window, cx)
+                        .unwrap_or_else(|| div().size_full().into_any_element()),
                     None => div().size_full().into_any_element(),
                 };
 
@@ -9510,6 +9896,14 @@ impl FolioShell {
                 let lines_label = self.config.terminal.max_output_lines.to_string();
                 let entries_label = self.config.terminal.max_entries.to_string();
                 let term_font_label = format!("{} px", self.config.terminal.font_size_px);
+                let term_font_family_label = self
+                    .config
+                    .terminal
+                    .font_family
+                    .clone()
+                    .or_else(|| self.config.editor.font_family.clone())
+                    .unwrap_or_else(|| "System Mono".to_owned());
+                let term_font_weight_label = format!("{}", self.config.terminal.font_weight);
                 let shell_label = self
                     .config
                     .terminal
@@ -9538,6 +9932,63 @@ impl FolioShell {
                             this.persist_config();
                             cx.notify();
                         })),
+                    cx,
+                ))
+                .child(render_action_row(
+                    "Font family".into(),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("settings-terminal-font-family")
+                                .outline()
+                                .xsmall()
+                                .label(term_font_family_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_font_picker(
+                                        FontPickerTarget::TerminalSettings,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .children(self.config.terminal.font_family.is_some().then(|| {
+                            Button::new("settings-terminal-font-family-reset")
+                                .ghost()
+                                .xsmall()
+                                .icon(LucideIcon::RotateCcw)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.terminal.font_family = None;
+                                    this.persist_config();
+                                    cx.notify();
+                                }))
+                        })),
+                    cx,
+                ))
+                .child(render_action_row(
+                    "Font weight".into(),
+                    render_stepper_control(
+                        "settings-terminal-weight",
+                        term_font_weight_label,
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.font_weight = this
+                                .config
+                                .terminal
+                                .font_weight
+                                .saturating_sub(100)
+                                .max(100);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.config.terminal.font_weight =
+                                (this.config.terminal.font_weight + 100).min(900);
+                            this.persist_config();
+                            cx.notify();
+                        }),
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(render_action_row(
@@ -12345,7 +12796,7 @@ impl FolioShell {
 
     // Declarative dispatch for settings, commit detail, active diff, or editor pane.
     #[expect(clippy::too_many_lines)]
-    fn render_editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_editor_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.settings_open {
             return self.render_settings_view(cx).into_any_element();
         }
@@ -12713,7 +13164,7 @@ impl FolioShell {
                 .into_any_element();
         };
 
-        let editor_pane = self.render_pane_node(root, cx);
+        let editor_pane = self.render_pane_node(root, window, cx);
         let focused_is_image = self
             .pane_tree
             .focused()
@@ -13454,11 +13905,11 @@ impl Render for FolioShell {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(self.render_editor_area(cx)),
+                        .child(self.render_editor_area(window, cx)),
                 )
                 .into_any_element()
         } else {
-            self.render_editor_area(cx).into_any_element()
+            self.render_editor_area(window, cx).into_any_element()
         };
 
         let agent_dock_side = self.config.agent.dock_side;
@@ -13557,25 +14008,25 @@ impl Render for FolioShell {
         });
 
         let terminal_panel = if self.terminal_open {
-            let ws_root = self
-                .workspace
-                .as_ref()
-                .map(|ws| ws.root().to_path_buf())
-                .unwrap_or_default();
-            self.ensure_pty_session_for_thread(
-                "__bottom_terminal__",
-                "Terminal",
-                &ThreadKind::Terminal,
-                ws_root,
-                None,
-                cx,
-            );
-            self.render_pty_session_element("__bottom_terminal__", window, cx)
+            if self.bottom_terminals.is_empty() {
+                self.spawn_bottom_terminal_tab(None, cx);
+            }
+            self.render_bottom_terminal_panel(window, cx)
         } else {
             None
         };
 
-        let center = if self.terminal_open || self.diagnostics_open {
+        let center = if self.terminal_open && self.terminal_zoomed {
+            if let Some(term) = terminal_panel {
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(term)
+                    .into_any_element()
+            } else {
+                workspace
+            }
+        } else if self.terminal_open || self.diagnostics_open {
             let mut split = v_resizable("shell-bottom-split").child(
                 resizable_panel().child(div().size_full().overflow_hidden().child(workspace)),
             );
