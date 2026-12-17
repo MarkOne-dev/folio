@@ -240,6 +240,14 @@ impl FolioShell {
                         });
                     }
                 }),
+                ensure_design_preview: Box::new({
+                    let ent_prev = cx.entity();
+                    move |pkg_id: String, _, app| {
+                        ent_prev.update(app, |this, cx| {
+                            this.ensure_design_preview(&pkg_id, cx);
+                        });
+                    }
+                }),
             };
             return render_pdf_studio(
                 &self.pdf_studio,

@@ -1,6 +1,8 @@
 //! Design tab for PDF Studio: Headings, Callout presets, and full Typst Universe catalog.
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use folio_authoring::typst::{CalloutStyle, HeadingStyle};
 use folio_extensions::infrastructure::design_registry::{
@@ -9,18 +11,23 @@ use folio_extensions::infrastructure::design_registry::{
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, div, px,
+    Anchor, AnyElement, App, Context, ElementId, Entity, FontWeight, ImageSource,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, SharedString, Styled as _,
+    StyledImage as _, div, img, px,
 };
 
 use super::layout_section::{
     hex_to_hsla, render_callout_preset_cards, render_heading_preset_cards,
 };
-use super::model::{PdfActionCb, PdfClickCb, PdfStudioLabels, PdfStudioState};
+use super::model::{
+    DesignPreviewEntry, PdfActionCb, PdfClickCb, PdfStudioLabels, PdfStudioState,
+};
 
 /// Renders the `Design` tab inside PDF Studio's left sidebar.
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -34,6 +41,7 @@ pub(super) fn render_design_tab<V: 'static>(
     on_refresh_catalog: PdfClickCb,
     on_set_category: &Rc<PdfActionCb<Option<DesignPackageCategory>>>,
     on_toggle_active: PdfClickCb,
+    on_ensure_preview: &Rc<PdfActionCb<String>>,
     cx: &Context<V>,
 ) -> AnyElement {
     let accent_hsla = hex_to_hsla(&state.config.accent_color);
@@ -102,7 +110,13 @@ pub(super) fn render_design_tab<V: 'static>(
         );
     } else {
         for pkg in filtered {
-            list = list.child(render_design_pkg_card(state, pkg, on_toggle_lib, cx));
+            list = list.child(render_design_pkg_card(
+                state,
+                pkg,
+                on_toggle_lib,
+                on_ensure_preview,
+                cx,
+            ));
         }
     }
 
@@ -212,17 +226,25 @@ pub(super) fn render_design_tab<V: 'static>(
         .into_any_element()
 }
 
+#[expect(clippy::too_many_lines)]
 fn render_design_pkg_card(
     state: &PdfStudioState,
     pkg: &DesignLibraryPackage,
     on_toggle: &Rc<PdfActionCb<String>>,
+    on_ensure_preview: &Rc<PdfActionCb<String>>,
     cx: &App,
 ) -> impl IntoElement {
     let is_active = state.active_design_libs.contains(&pkg.id);
     let id_click = pkg.id.clone();
+    let id_prev = pkg.id.clone();
     let cb = Rc::clone(on_toggle);
+    let prev_cb = Rc::clone(on_ensure_preview);
+    let preview_entry = state.design_previews.get(&pkg.id).cloned();
+    let pkg_name = pkg.name.clone();
+    let pkg_ver = pkg.version.clone();
+    let pkg_import = pkg.style_snippet.clone();
 
-    div()
+    let card = div()
         .id(ElementId::Name(format!("pdf-design-lib-{}", pkg.id).into()))
         .w_full()
         .p_2()
@@ -311,5 +333,114 @@ fn render_design_pkg_card(
                 .text_size(px(10.0))
                 .text_color(cx.theme().muted_foreground)
                 .child(SharedString::from(pkg.description.clone())),
+        );
+
+    HoverCard::new(ElementId::Name(format!("pdf-design-hover-{}", pkg.id).into()))
+        .anchor(Anchor::TopRight)
+        .open_delay(Duration::from_millis(250))
+        .close_delay(Duration::from_millis(120))
+        .on_open_change(move |open, win, app| {
+            if *open {
+                prev_cb(id_prev.clone(), win, app);
+            }
+        })
+        .trigger(card)
+        .content(move |_, _, cx| {
+            render_design_hover_content(preview_entry.as_ref(), &pkg_name, &pkg_ver, &pkg_import, cx)
+        })
+}
+
+fn render_design_hover_content(
+    preview_entry: Option<&DesignPreviewEntry>,
+    pkg_name: &str,
+    pkg_ver: &str,
+    pkg_import: &str,
+    cx: &App,
+) -> AnyElement {
+    let preview_body = match preview_entry {
+        Some(DesignPreviewEntry::Ready(image)) => div()
+            .w(px(236.0))
+            .max_h(px(190.0))
+            .p_1p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(gpui_kit::white())
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(ImageSource::Image(Arc::clone(image)))
+                    .w(px(224.0))
+                    .max_h(px(176.0))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .into_any_element(),
+        Some(DesignPreviewEntry::Loading) | None => div()
+            .w(px(236.0))
+            .v_flex()
+            .gap_1p5()
+            .child(
+                Skeleton::new()
+                    .w(px(236.0))
+                    .h(px(110.0))
+                    .rounded(cx.theme().radius),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Loading preview…"),
+            )
+            .into_any_element(),
+        Some(DesignPreviewEntry::Unavailable) => div()
+            .w(px(236.0))
+            .p_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .text_size(px(10.0))
+            .text_color(cx.theme().muted_foreground)
+            .child("No visual thumbnail published for this package.")
+            .into_any_element(),
+    };
+
+    div()
+        .w(px(244.0))
+        .v_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().popover_foreground)
+                        .child(SharedString::from(pkg_name.to_owned())),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("v{pkg_ver}")),
+                ),
         )
+        .child(preview_body)
+        .child(
+            div()
+                .w_full()
+                .p_1p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().secondary)
+                .text_size(px(10.0))
+                .text_color(cx.theme().foreground)
+                .child(SharedString::from(pkg_import.to_owned())),
+        )
+        .into_any_element()
 }

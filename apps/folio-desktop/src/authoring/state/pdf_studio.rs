@@ -1,7 +1,7 @@
 //! Presentation/application state for the Authoring bounded context.
 
 use crate::authoring::file_tree::FileTree;
-use crate::authoring::pdf_studio::{PDF_TOC_SENTINEL, PdfBundleEntry};
+use crate::authoring::pdf_studio::{DesignPreviewEntry, PDF_TOC_SENTINEL, PdfBundleEntry};
 use crate::shell::FolioShell;
 use folio_authoring::typst::{
     BundleInputFile, BundleItem, CalloutStyle, HeadingStyle, MarginPreset, PageOrientation,
@@ -10,7 +10,9 @@ use folio_authoring::typst::{
     parse_active_design_libraries, parse_entry_typ, parse_style_typ,
     toggle_design_library_in_style, update_entry_typ, update_style_typ,
 };
-use folio_extensions::infrastructure::design_registry::fetch_design_catalog;
+use folio_extensions::infrastructure::design_registry::{
+    design_preview_cache_path, fetch_design_catalog,
+};
 use folio_authoring::workspace::Workspace;
 use folio_kernel::{
     DocumentFormat, DocumentId, Severity,
@@ -870,4 +872,112 @@ impl FolioShell {
         self.recompile_pdf_studio(cx);
         cx.notify();
     }
+
+    pub(crate) fn ensure_design_preview(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
+        if self.pdf_studio.design_previews.contains_key(pkg_id) {
+            return;
+        }
+        let Some(pkg) = self
+            .design_catalog
+            .iter()
+            .find(|p| p.id == pkg_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.pdf_studio
+            .design_previews
+            .insert(pkg_id.to_owned(), DesignPreviewEntry::Loading);
+        cx.notify();
+
+        let typst_bin = self.engine_binary_slot("typst");
+        let id_key = pkg.id.clone();
+        cx.spawn(async move |this, cx| {
+            let bytes_opt = cx
+                .background_executor()
+                .spawn(async move {
+                    let cache_path =
+                        design_preview_cache_path(&pkg.engine_id, &pkg.id, &pkg.version);
+                    if let Ok(existing) = std::fs::read(&cache_path)
+                        && !existing.is_empty()
+                    {
+                        return Some(existing);
+                    }
+                    if let Some(parent) = cache_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+
+                    // 1. Prefer live micro-render of curated snippet when typst binary is available.
+                    if let Some(snippet) = pkg.example_snippet.as_deref()
+                        && let Some(bin) = typst_bin.read().ok().and_then(|g| g.clone())
+                        && let Some(rendered) =
+                            render_typst_snippet_to_png(&bin, snippet, &cache_path)
+                    {
+                        return Some(rendered);
+                    }
+
+                    // 2. Fallback to remote thumbnail.png from Typst Universe.
+                    if let Some(url) = pkg.preview_url.as_deref()
+                        && let Ok(client) = reqwest::blocking::Client::builder()
+                            .user_agent("Folio-IDE/1.0")
+                            .timeout(std::time::Duration::from_secs(6))
+                            .build()
+                        && let Ok(resp) = client.get(url).send()
+                        && resp.status().is_success()
+                        && let Ok(bytes) = resp.bytes()
+                        && !bytes.is_empty()
+                    {
+                        let vec = bytes.to_vec();
+                        let _ = std::fs::write(&cache_path, &vec);
+                        return Some(vec);
+                    }
+
+                    None
+                })
+                .await;
+
+            let _ = this.update(cx, |shell, cx| {
+                let entry = match bytes_opt {
+                    Some(bytes) => {
+                        let fmt = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                            ImageFormat::Png
+                        } else {
+                            ImageFormat::Jpeg
+                        };
+                        DesignPreviewEntry::Ready(Arc::new(Image::from_bytes(fmt, bytes)))
+                    }
+                    None => DesignPreviewEntry::Unavailable,
+                };
+                shell.pdf_studio.design_previews.insert(id_key, entry);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn render_typst_snippet_to_png(
+    typst_bin: &Path,
+    snippet: &str,
+    out_png: &Path,
+) -> Option<Vec<u8>> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(typst_bin)
+        .args(["compile", "--format", "png", "--ppi", "144", "-"])
+        .arg(out_png)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(snippet.as_bytes());
+    }
+    let status = child.wait().ok()?;
+    if !status.success() {
+        return None;
+    }
+    std::fs::read(out_png).ok().filter(|b| !b.is_empty())
 }
