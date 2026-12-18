@@ -8,7 +8,8 @@ use folio_authoring::typst::{
     PaperSize, PdfBundleConfig, StyleCapabilities, TypstCliEngine, apply_design_slot_in_style,
     compile_bundle_items, discover_entry_typ, discover_style_template, export_bundle_items_pdf,
     inspect_style_typ, parse_active_design_libraries, parse_entry_typ, parse_style_typ,
-    toggle_design_library_in_style, update_entry_typ, update_style_typ,
+    prune_missing_preset_imports, toggle_design_library_in_style, update_entry_typ,
+    update_style_typ,
 };
 use folio_extensions::infrastructure::design_registry::{
     DesignLibraryPackage, design_preview_cache_path, download_design_preset_source,
@@ -41,6 +42,16 @@ impl FolioShell {
         let (ordered, entry_typ, include_toc) =
             Self::build_pdf_studio_entries(ws, &manifest, style_template.as_ref());
 
+        if let Some(rel) = style_template.as_deref() {
+            let disk_path = ws.root().join(rel);
+            if let Ok(src) = std::fs::read_to_string(&disk_path) {
+                let style_dir = disk_path.parent().unwrap_or_else(|| ws.root());
+                let pruned = prune_missing_preset_imports(&src, style_dir);
+                if pruned != src {
+                    let _ = std::fs::write(&disk_path, &pruned);
+                }
+            }
+        }
         self.pdf_studio.entries = ordered;
         self.pdf_studio.style_template.clone_from(&style_template);
         self.pdf_studio.style_caps = style_template
@@ -854,7 +865,7 @@ impl FolioShell {
         else {
             return;
         };
-        let Some(ws) = &mut self.workspace else {
+        let Some(ws) = &self.workspace else {
             return;
         };
         let ws_root = ws.root().to_path_buf();
@@ -887,7 +898,9 @@ impl FolioShell {
             let style_dir = disk_path.parent().unwrap_or(&ws_root);
             let ext = if pkg.engine == "latex" { "sty" } else { "typ" };
             let _ = std::fs::remove_file(style_dir.join("presets").join(format!("{}.{ext}", pkg.id)));
-            let _ = ws.open_document(&style_rel);
+            if let Some(ws) = &mut self.workspace {
+                let _ = ws.open_document(&style_rel);
+            }
             self.pdf_studio.active_design_libs = parse_active_design_libraries(&updated);
             self.recompile_pdf_studio(cx);
             cx.notify();
@@ -942,6 +955,7 @@ impl FolioShell {
         }
         if pkg.engine == "typst" {
             let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
+            let current = prune_missing_preset_imports(&current, style_dir);
             let (updated, replaced_prev) = if pkg.is_slot() {
                 apply_design_slot_in_style(
                     &current,
