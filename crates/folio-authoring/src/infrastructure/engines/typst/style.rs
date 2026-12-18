@@ -820,7 +820,9 @@ pub fn parse_active_design_libraries(style_src: &str) -> BTreeSet<String> {
             && let Some(id) = rest.strip_suffix(":start")
         {
             active.insert(id.trim().to_owned());
-        } else if let Some(rest) = trimmed.strip_prefix("#import \"presets/")
+        } else if let Some(rest) = trimmed
+            .strip_prefix("#import \"presets/")
+            .or_else(|| trimmed.strip_prefix("import \"presets/"))
             && let Some((id, _)) = rest.split_once(".typ\"")
         {
             active.insert(id.trim().to_owned());
@@ -922,7 +924,7 @@ pub fn apply_design_slot_in_style(
             .collect();
         let alias = format!("_slot_{safe_cat}");
         let block = format!(
-            "  {slot_prefix}{pkg_id}\n  #import \"presets/{pkg_id}.typ\" as {alias}\n  #show: {alias}.{apply_fn}.with(theme: \"{theme}\", accent: rgb(\"{accent_hex}\"))\n  {end_marker}"
+            "  {slot_prefix}{pkg_id}\n  import \"presets/{pkg_id}.typ\" as {alias}\n  show: {alias}.{apply_fn}.with(theme: \"{theme}\", accent: rgb(\"{accent_hex}\"))\n  {end_marker}"
         );
         if let Some(body_idx) = cleaned.iter().rposition(|l| l.trim() == "body") {
             let mut result_lines: Vec<String> =
@@ -1092,7 +1094,10 @@ mod tests {
         );
         assert!(rep1.is_none());
         assert!(parse_active_design_libraries(&step1).contains("academic-table"));
-        assert!(step1.contains("#show: _slot_tables.apply.with("));
+        assert!(step1.contains("  import \"presets/academic-table.typ\" as _slot_tables"));
+        assert!(step1.contains("  show: _slot_tables.apply.with("));
+        assert!(!step1.contains("#import"));
+        assert!(!step1.contains("#show:"));
 
         let (step2, rep2) = apply_design_slot_in_style(
             &step1,
