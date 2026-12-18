@@ -53,6 +53,20 @@ impl FolioShell {
             }
         }
         self.pdf_studio.entries = ordered;
+        let has_tex = self.pdf_studio.entries.iter().any(|e| {
+            e.relative_path.extension().and_then(|x| x.to_str()) == Some("tex")
+        });
+        let has_typ = self.pdf_studio.entries.iter().any(|e| {
+            e.relative_path.extension().and_then(|x| x.to_str()) == Some("typ")
+        });
+        let is_latex_style = style_template.as_deref().is_some_and(|p| {
+            matches!(p.extension().and_then(|x| x.to_str()), Some("tex" | "sty"))
+        });
+        self.pdf_studio.active_engine = if is_latex_style || (has_tex && !has_typ) {
+            "latex".to_owned()
+        } else {
+            "typst".to_owned()
+        };
         self.pdf_studio.style_template.clone_from(&style_template);
         self.pdf_studio.style_caps = style_template
             .as_deref()

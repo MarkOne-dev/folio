@@ -38,7 +38,6 @@ pub(super) fn render_design_tab<V: 'static>(
     on_callout: &Rc<PdfActionCb<CalloutStyle>>,
     on_toggle_lib: &Rc<PdfActionCb<String>>,
     on_refresh_catalog: PdfClickCb,
-    on_set_engine: &Rc<PdfActionCb<Option<String>>>,
     on_set_category: &Rc<PdfActionCb<Option<String>>>,
     on_toggle_active: PdfClickCb,
     on_ensure_preview: &Rc<PdfActionCb<String>>,
@@ -46,28 +45,31 @@ pub(super) fn render_design_tab<V: 'static>(
     cx: &Context<V>,
 ) -> AnyElement {
     let accent_hsla = hex_to_hsla(&state.config.accent_color);
-    let total = state.design_catalog.len();
-    let active_count = state.active_design_libs.len();
     let needle = state.design_filter.trim().to_ascii_lowercase();
 
-    let categories: Vec<String> = state
+    let engine_pkgs: Vec<&DesignLibraryPackage> = state
         .design_catalog
+        .iter()
+        .filter(|pkg| pkg.engine.eq_ignore_ascii_case(&state.active_engine))
+        .collect();
+    let total = engine_pkgs.len();
+    let active_count = engine_pkgs
+        .iter()
+        .filter(|pkg| state.active_design_libs.contains(&pkg.id))
+        .count();
+
+    let categories: Vec<String> = engine_pkgs
         .iter()
         .map(|p| p.category.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
 
-    let filtered: Vec<&DesignLibraryPackage> = state
-        .design_catalog
-        .iter()
+    let filtered: Vec<&DesignLibraryPackage> = engine_pkgs
+        .into_iter()
         .filter(|pkg| {
             let is_active = state.active_design_libs.contains(&pkg.id);
             let matches_active = !state.design_only_active || is_active;
-            let matches_eng = state
-                .design_engine_filter
-                .as_deref()
-                .is_none_or(|eng| pkg.engine.eq_ignore_ascii_case(eng));
             let matches_cat = state
                 .design_category_filter
                 .as_deref()
@@ -77,7 +79,7 @@ pub(super) fn render_design_tab<V: 'static>(
                 || pkg.id.to_ascii_lowercase().contains(&needle)
                 || pkg.category.to_ascii_lowercase().contains(&needle)
                 || pkg.style.to_ascii_lowercase().contains(&needle);
-            matches_active && matches_eng && matches_cat && matches_query
+            matches_active && matches_cat && matches_query
         })
         .take(50)
         .collect();
@@ -95,21 +97,6 @@ pub(super) fn render_design_tab<V: 'static>(
             .icon(LucideIcon::RefreshCw)
             .label("Refresh")
             .on_click(on_refresh_catalog)
-    };
-
-    let eng_pill = |id: &'static str, label: &'static str, eng: Option<&'static str>| {
-        let selected =
-            !state.design_only_active && state.design_engine_filter.as_deref() == eng;
-        let cb = Rc::clone(on_set_engine);
-        let owned = eng.map(str::to_owned);
-        Button::new(id)
-            .outline()
-            .xsmall()
-            .selected(selected)
-            .label(label)
-            .on_click(move |_, win, app| {
-                cb(owned.clone(), win, app);
-            })
     };
 
     let mut cat_row = div()
@@ -238,15 +225,29 @@ pub(super) fn render_design_tab<V: 'static>(
                         ),
                 )
                 .child(Input::new(design_filter_input).small())
-                .child(
+                .child({
+                    let engine_label = if state.active_engine.eq_ignore_ascii_case("latex") {
+                        "LaTeX"
+                    } else {
+                        "Typst"
+                    };
                     div()
                         .w_full()
                         .h_flex()
-                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
                         .gap_1()
-                        .child(eng_pill("pdf-deng-all", "All Engines", None))
-                        .child(eng_pill("pdf-deng-typst", "Typst", Some("typst")))
-                        .child(eng_pill("pdf-deng-latex", "LaTeX", Some("latex")))
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(cx.theme().secondary)
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("Engine: {engine_label}")),
+                        )
                         .child(
                             Button::new("pdf-dcat-active")
                                 .outline()
@@ -254,8 +255,8 @@ pub(super) fn render_design_tab<V: 'static>(
                                 .selected(state.design_only_active)
                                 .label("Active")
                                 .on_click(on_toggle_active),
-                        ),
-                )
+                        )
+                })
                 .child(cat_row)
                 .child(list),
         )
