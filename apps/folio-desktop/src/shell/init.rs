@@ -312,7 +312,7 @@ impl FolioShell {
         let design_catalog =
             folio_extensions::infrastructure::design_registry::load_cached_design_catalog();
         let design_filter_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search Typst Universe…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search Folio Designs…"));
         let design_filter_sub =
             cx.subscribe(&design_filter_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {

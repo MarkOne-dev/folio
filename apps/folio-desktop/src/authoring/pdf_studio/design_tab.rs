@@ -1,13 +1,12 @@
-//! Design tab for PDF Studio: Headings, Callout presets, and full Typst Universe catalog.
+//! Design tab for PDF Studio: Headings, Callout presets, and Folio Designs catalog.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use folio_authoring::typst::{CalloutStyle, HeadingStyle};
-use folio_extensions::infrastructure::design_registry::{
-    DesignLibraryPackage, DesignPackageCategory,
-};
+use folio_extensions::infrastructure::design_registry::DesignLibraryPackage;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -39,7 +38,8 @@ pub(super) fn render_design_tab<V: 'static>(
     on_callout: &Rc<PdfActionCb<CalloutStyle>>,
     on_toggle_lib: &Rc<PdfActionCb<String>>,
     on_refresh_catalog: PdfClickCb,
-    on_set_category: &Rc<PdfActionCb<Option<DesignPackageCategory>>>,
+    on_set_engine: &Rc<PdfActionCb<Option<String>>>,
+    on_set_category: &Rc<PdfActionCb<Option<String>>>,
     on_toggle_active: PdfClickCb,
     on_ensure_preview: &Rc<PdfActionCb<String>>,
     cx: &Context<V>,
@@ -49,20 +49,34 @@ pub(super) fn render_design_tab<V: 'static>(
     let active_count = state.active_design_libs.len();
     let needle = state.design_filter.trim().to_ascii_lowercase();
 
+    let categories: Vec<String> = state
+        .design_catalog
+        .iter()
+        .map(|p| p.category.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
     let filtered: Vec<&DesignLibraryPackage> = state
         .design_catalog
         .iter()
         .filter(|pkg| {
             let is_active = state.active_design_libs.contains(&pkg.id);
             let matches_active = !state.design_only_active || is_active;
+            let matches_eng = state
+                .design_engine_filter
+                .as_deref()
+                .is_none_or(|eng| pkg.engine.eq_ignore_ascii_case(eng));
             let matches_cat = state
                 .design_category_filter
-                .is_none_or(|cat| pkg.category == cat);
+                .as_deref()
+                .is_none_or(|cat| pkg.category.eq_ignore_ascii_case(cat));
             let matches_query = needle.is_empty()
                 || pkg.name.to_ascii_lowercase().contains(&needle)
                 || pkg.id.to_ascii_lowercase().contains(&needle)
-                || pkg.description.to_ascii_lowercase().contains(&needle);
-            matches_active && matches_cat && matches_query
+                || pkg.category.to_ascii_lowercase().contains(&needle)
+                || pkg.style.to_ascii_lowercase().contains(&needle);
+            matches_active && matches_eng && matches_cat && matches_query
         })
         .take(50)
         .collect();
@@ -82,18 +96,55 @@ pub(super) fn render_design_tab<V: 'static>(
             .on_click(on_refresh_catalog)
     };
 
-    let cat_pill = |id: &'static str, label: &'static str, cat: Option<DesignPackageCategory>| {
-        let selected = !state.design_only_active && state.design_category_filter == cat;
-        let cb = Rc::clone(on_set_category);
+    let eng_pill = |id: &'static str, label: &'static str, eng: Option<&'static str>| {
+        let selected =
+            !state.design_only_active && state.design_engine_filter.as_deref() == eng;
+        let cb = Rc::clone(on_set_engine);
+        let owned = eng.map(str::to_owned);
         Button::new(id)
             .outline()
             .xsmall()
             .selected(selected)
             .label(label)
             .on_click(move |_, win, app| {
-                cb(cat, win, app);
+                cb(owned.clone(), win, app);
             })
     };
+
+    let mut cat_row = div()
+        .w_full()
+        .h_flex()
+        .flex_wrap()
+        .gap_1()
+        .child({
+            let selected =
+                !state.design_only_active && state.design_category_filter.is_none();
+            let cb = Rc::clone(on_set_category);
+            Button::new("pdf-dcat-all")
+                .outline()
+                .xsmall()
+                .selected(selected)
+                .label("All")
+                .on_click(move |_, win, app| {
+                    cb(None, win, app);
+                })
+        });
+    for cat in &categories {
+        let selected = !state.design_only_active
+            && state.design_category_filter.as_deref() == Some(cat.as_str());
+        let cb = Rc::clone(on_set_category);
+        let cat_owned = cat.clone();
+        cat_row = cat_row.child(
+            Button::new(ElementId::Name(format!("pdf-dcat-{cat}").into()))
+                .outline()
+                .xsmall()
+                .selected(selected)
+                .label(cat.clone())
+                .on_click(move |_, win, app| {
+                    cb(Some(cat_owned.clone()), win, app);
+                }),
+        );
+    }
 
     let mut list = div().w_full().v_flex().gap_1p5();
     if filtered.is_empty() {
@@ -106,7 +157,7 @@ pub(super) fn render_design_tab<V: 'static>(
                 .border_color(cx.theme().border)
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("No matching Typst Universe packages. Click Refresh to sync index."),
+                .child("No matching Folio Designs presets. Click Refresh to sync from GitHub."),
         );
     } else {
         for pkg in filtered {
@@ -161,13 +212,13 @@ pub(super) fn render_design_tab<V: 'static>(
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(cx.theme().foreground)
-                                        .child("Typst Universe"),
+                                        .child("Folio Designs"),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(10.0))
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(format!("{total} packages · {active_count} active")),
+                                        .child(format!("{total} presets · {active_count} active")),
                                 ),
                         )
                         .child(
@@ -191,7 +242,9 @@ pub(super) fn render_design_tab<V: 'static>(
                         .h_flex()
                         .flex_wrap()
                         .gap_1()
-                        .child(cat_pill("pdf-dcat-all", "All", None))
+                        .child(eng_pill("pdf-deng-all", "All Engines", None))
+                        .child(eng_pill("pdf-deng-typst", "Typst", Some("typst")))
+                        .child(eng_pill("pdf-deng-latex", "LaTeX", Some("latex")))
                         .child(
                             Button::new("pdf-dcat-active")
                                 .outline()
@@ -199,28 +252,9 @@ pub(super) fn render_design_tab<V: 'static>(
                                 .selected(state.design_only_active)
                                 .label("Active")
                                 .on_click(on_toggle_active),
-                        )
-                        .child(cat_pill(
-                            "pdf-dcat-boxes",
-                            "Boxes",
-                            Some(DesignPackageCategory::Callouts),
-                        ))
-                        .child(cat_pill(
-                            "pdf-dcat-code",
-                            "Code",
-                            Some(DesignPackageCategory::CodeBlocks),
-                        ))
-                        .child(cat_pill(
-                            "pdf-dcat-diagrams",
-                            "Diagrams",
-                            Some(DesignPackageCategory::Diagrams),
-                        ))
-                        .child(cat_pill(
-                            "pdf-dcat-tables",
-                            "Tables",
-                            Some(DesignPackageCategory::Tables),
-                        )),
+                        ),
                 )
+                .child(cat_row)
                 .child(list),
         )
         .into_any_element()
@@ -242,10 +276,13 @@ fn render_design_pkg_card(
     let preview_entry = state.design_previews.get(&pkg.id).cloned();
     let pkg_name = pkg.name.clone();
     let pkg_ver = pkg.version.clone();
-    let pkg_import = pkg.style_snippet.clone();
+    let pkg_import = pkg.import_statement();
+    let pkg_font = pkg.recommended_font.clone();
 
     let card = div()
-        .id(ElementId::Name(format!("pdf-design-lib-{}", pkg.id).into()))
+        .id(ElementId::Name(
+            format!("pdf-design-lib-{}-{}", pkg.engine, pkg.id).into(),
+        ))
         .w_full()
         .p_2()
         .rounded(cx.theme().radius)
@@ -290,10 +327,10 @@ fn render_design_pkg_card(
                                 .px_1()
                                 .py_0p5()
                                 .rounded(cx.theme().radius)
-                                .bg(cx.theme().secondary)
+                                .bg(cx.theme().primary.opacity(0.12))
                                 .text_size(px(9.0))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("v{}", pkg.version)),
+                                .text_color(cx.theme().primary)
+                                .child(SharedString::from(pkg.engine.clone())),
                         )
                         .child(
                             div()
@@ -301,23 +338,23 @@ fn render_design_pkg_card(
                                 .px_1()
                                 .py_0p5()
                                 .rounded(cx.theme().radius)
-                                .bg(cx.theme().primary.opacity(0.12))
+                                .bg(cx.theme().secondary)
                                 .text_size(px(9.0))
-                                .text_color(cx.theme().primary)
-                                .child(pkg.category.label()),
+                                .text_color(cx.theme().muted_foreground)
+                                .child(SharedString::from(pkg.category.clone())),
                         ),
                 )
                 .child(
                     if is_active {
                         Button::new(ElementId::Name(
-                            format!("pdf-design-btn-{}", pkg.id).into(),
+                            format!("pdf-design-btn-{}-{}", pkg.engine, pkg.id).into(),
                         ))
                         .primary()
                         .xsmall()
                         .label("Active")
                     } else {
                         Button::new(ElementId::Name(
-                            format!("pdf-design-btn-{}", pkg.id).into(),
+                            format!("pdf-design-btn-{}-{}", pkg.engine, pkg.id).into(),
                         ))
                         .outline()
                         .xsmall()
@@ -330,24 +367,41 @@ fn render_design_pkg_card(
         )
         .child(
             div()
+                .h_flex()
+                .items_center()
+                .gap_2()
                 .text_size(px(10.0))
                 .text_color(cx.theme().muted_foreground)
-                .child(SharedString::from(pkg.description.clone())),
+                .children((!pkg.style.is_empty()).then(|| div().child(pkg.style.clone())))
+                .children(
+                    pkg.recommended_font
+                        .as_ref()
+                        .map(|f| div().truncate().child(format!("Font: {f}"))),
+                ),
         );
 
-    HoverCard::new(ElementId::Name(format!("pdf-design-hover-{}", pkg.id).into()))
-        .anchor(Anchor::TopRight)
-        .open_delay(Duration::from_millis(250))
-        .close_delay(Duration::from_millis(120))
-        .on_open_change(move |open, win, app| {
-            if *open {
-                prev_cb(id_prev.clone(), win, app);
-            }
-        })
-        .trigger(card)
-        .content(move |_, _, cx| {
-            render_design_hover_content(preview_entry.as_ref(), &pkg_name, &pkg_ver, &pkg_import, cx)
-        })
+    HoverCard::new(ElementId::Name(
+        format!("pdf-design-hover-{}-{}", pkg.engine, pkg.id).into(),
+    ))
+    .anchor(Anchor::TopRight)
+    .open_delay(Duration::from_millis(200))
+    .close_delay(Duration::from_millis(120))
+    .on_open_change(move |open, win, app| {
+        if *open {
+            prev_cb(id_prev.clone(), win, app);
+        }
+    })
+    .trigger(card)
+    .content(move |_, _, cx| {
+        render_design_hover_content(
+            preview_entry.as_ref(),
+            &pkg_name,
+            &pkg_ver,
+            &pkg_import,
+            pkg_font.as_deref(),
+            cx,
+        )
+    })
 }
 
 fn render_design_hover_content(
@@ -355,12 +409,13 @@ fn render_design_hover_content(
     pkg_name: &str,
     pkg_ver: &str,
     pkg_import: &str,
+    recommended_font: Option<&str>,
     cx: &App,
 ) -> AnyElement {
     let preview_body = match preview_entry {
         Some(DesignPreviewEntry::Ready(image)) => div()
-            .w(px(236.0))
-            .max_h(px(190.0))
+            .w(px(260.0))
+            .max_h(px(210.0))
             .p_1p5()
             .rounded(cx.theme().radius)
             .border_1()
@@ -372,19 +427,19 @@ fn render_design_hover_content(
             .justify_center()
             .child(
                 img(ImageSource::Image(Arc::clone(image)))
-                    .w(px(224.0))
-                    .max_h(px(176.0))
+                    .w(px(248.0))
+                    .max_h(px(196.0))
                     .object_fit(ObjectFit::Contain),
             )
             .into_any_element(),
         Some(DesignPreviewEntry::Loading) | None => div()
-            .w(px(236.0))
+            .w(px(260.0))
             .v_flex()
             .gap_1p5()
             .child(
                 Skeleton::new()
-                    .w(px(236.0))
-                    .h(px(110.0))
+                    .w(px(260.0))
+                    .h(px(120.0))
                     .rounded(cx.theme().radius),
             )
             .child(
@@ -395,7 +450,7 @@ fn render_design_hover_content(
             )
             .into_any_element(),
         Some(DesignPreviewEntry::Unavailable) => div()
-            .w(px(236.0))
+            .w(px(260.0))
             .p_2()
             .rounded(cx.theme().radius)
             .border_1()
@@ -403,12 +458,12 @@ fn render_design_hover_content(
             .bg(cx.theme().secondary)
             .text_size(px(10.0))
             .text_color(cx.theme().muted_foreground)
-            .child("No visual thumbnail published for this package.")
+            .child("Preview image unavailable.")
             .into_any_element(),
     };
 
     div()
-        .w(px(244.0))
+        .w(px(268.0))
         .v_flex()
         .gap_1p5()
         .child(
@@ -432,6 +487,12 @@ fn render_design_hover_content(
                 ),
         )
         .child(preview_body)
+        .children(recommended_font.map(|f| {
+            div()
+                .text_size(px(10.0))
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Recommended font: {f}"))
+        }))
         .child(
             div()
                 .w_full()

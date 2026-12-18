@@ -466,6 +466,7 @@ pub fn render_pdf_studio<V: 'static>(
             let on_heading = Rc::new(layout_callbacks.select_heading_style);
             let on_callout = Rc::new(layout_callbacks.select_callout_style);
             let on_toggle_design_lib = Rc::new(layout_callbacks.toggle_design_lib);
+            let on_set_engine = Rc::new(layout_callbacks.set_design_engine);
             let on_set_category = Rc::new(layout_callbacks.set_design_category);
             let on_ensure_preview = Rc::new(layout_callbacks.ensure_design_preview);
             render_design_tab(
@@ -476,6 +477,7 @@ pub fn render_pdf_studio<V: 'static>(
                 &on_callout,
                 &on_toggle_design_lib,
                 layout_callbacks.refresh_design_catalog,
+                &on_set_engine,
                 &on_set_category,
                 layout_callbacks.toggle_design_only_active,
                 &on_ensure_preview,
