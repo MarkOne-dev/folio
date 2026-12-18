@@ -25,6 +25,12 @@ impl FolioShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_installed = self.installed_lsp_names.contains(&pkg.name);
+        let installed_ver = self.installed_lsp_versions.get(&pkg.name);
+        let latest_ver = pkg.version();
+        let update_available = match (installed_ver, latest_ver.as_deref()) {
+            (Some(inst), Some(lat)) => !lat.is_empty() && inst != lat,
+            _ => false,
+        };
         let is_installing = self.installing_lsp_names.contains(&pkg.name);
         let compat = pkg.check_compatibility();
         let reaction = self.lsp_recent_reactions.get(&pkg.name);
@@ -256,11 +262,37 @@ impl FolioShell {
                         .px_1p5()
                         .py_0p5()
                         .rounded(cx.theme().radius)
-                        .bg(cx.theme().success.opacity(0.14))
+                        .bg(if update_available {
+                            cx.theme().warning.opacity(0.16)
+                        } else {
+                            cx.theme().success.opacity(0.14)
+                        })
                         .text_size(px(10.0))
-                        .text_color(cx.theme().success)
-                        .child("● Installed"),
+                        .text_color(if update_available {
+                            cx.theme().warning
+                        } else {
+                            cx.theme().success
+                        })
+                        .child(if update_available {
+                            format!(
+                                "↑ v{} → v{}",
+                                installed_ver.map_or("", String::as_str),
+                                latest_ver.as_deref().unwrap_or("")
+                            )
+                        } else {
+                            "● Installed".to_owned()
+                        }),
                 )
+                .children(update_available.then(|| {
+                    let pkg_up = pkg_clone.clone();
+                    Button::new(ElementId::Name(format!("lsp-update-{idx}").into()))
+                        .primary()
+                        .xsmall()
+                        .label("Update")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.install_lsp_server(pkg_up.clone(), cx);
+                        }))
+                }))
                 .child(
                     Button::new(ElementId::Name(format!("lsp-remove-{idx}").into()))
                         .outline()

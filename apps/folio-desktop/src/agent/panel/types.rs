@@ -167,6 +167,8 @@ pub struct AgentPanelState {
     pub acp_registry: Vec<AcpRegistryAgent>,
     /// IDs of ACP Registry agents currently installed (Folio or Zed cache).
     pub installed_acp_ids: BTreeSet<String>,
+    /// Installed version strings keyed by ACP Registry agent ID.
+    pub installed_acp_versions: std::collections::BTreeMap<String, String>,
     /// All conversation threads in the current session.
     pub threads: Vec<AgentThread>,
     /// Active thread index into `threads`.
@@ -244,6 +246,7 @@ impl Default for AgentPanelState {
             external_agents: Vec::new(),
             acp_registry: Vec::new(),
             installed_acp_ids: BTreeSet::new(),
+            installed_acp_versions: std::collections::BTreeMap::new(),
             threads: vec![AgentThread::new("New thread")],
             active_thread: 0,
             skills: Vec::new(),

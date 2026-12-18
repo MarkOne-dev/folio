@@ -578,38 +578,85 @@ pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, DomainError> {
     ))
 }
 
+/// Returns the installed version string for `agent` if present in Folio or Zed's ACP cache.
+#[must_use]
+pub fn installed_acp_version(agent: &AcpRegistryAgent) -> Option<String> {
+    let target = current_target_key();
+    if let Some(bin) = agent.distribution.binary.get(target) {
+        let rel_cmd = bin.cmd.trim_start_matches("./");
+        let folio_agent_dir = folio_acp_root().join(&agent.id);
+        if folio_agent_dir.join(&agent.version).join(rel_cmd).is_file() {
+            return Some(agent.version.clone());
+        }
+        if let Some((ver, _)) = find_any_version_binary(&folio_agent_dir, rel_cmd) {
+            return Some(ver);
+        }
+        if let Some((ver, _)) = find_any_version_binary(&zed_acp_root().join(&agent.id), rel_cmd) {
+            return Some(ver);
+        }
+    }
+
+    let marker = folio_acp_root().join(&agent.id).join(".installed");
+    if marker.is_file()
+        && (agent.distribution.npx.is_some() || agent.distribution.uvx.is_some())
+    {
+        let ver = fs::read_to_string(&marker).ok()?.trim().to_owned();
+        return Some(if ver.is_empty() {
+            agent.version.clone()
+        } else {
+            ver
+        });
+    }
+
+    None
+}
+
+fn find_any_version_binary(agent_dir: &Path, rel_cmd: &str) -> Option<(String, PathBuf)> {
+    let entries = fs::read_dir(agent_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let candidate = path.join(rel_cmd);
+            if candidate.is_file()
+                && let Some(ver) = path.file_name().and_then(|s| s.to_str())
+            {
+                return Some((ver.to_owned(), candidate));
+            }
+        }
+    }
+    None
+}
+
 /// Resolves an already-installed command for `agent` (checking Folio's cache and Zed's cache).
 #[must_use]
 pub fn resolve_installed_acp_command(agent: &AcpRegistryAgent) -> Option<AcpResolvedCommand> {
     let target = current_target_key();
     if let Some(bin) = agent.distribution.binary.get(target) {
         let rel_cmd = bin.cmd.trim_start_matches("./");
-
-        let folio_dir = folio_acp_root().join(&agent.id).join(&agent.version);
-        let folio_bin = folio_dir.join(rel_cmd);
-        if folio_bin.is_file() {
+        let folio_agent_dir = folio_acp_root().join(&agent.id);
+        let exact_bin = folio_agent_dir.join(&agent.version).join(rel_cmd);
+        if exact_bin.is_file() {
             return Some(AcpResolvedCommand {
-                program: folio_bin,
+                program: exact_bin,
                 args: bin.args.clone(),
                 env: BTreeMap::new(),
             });
         }
-
-        let zed_agent_dir = zed_acp_root().join(&agent.id);
-        if let Ok(entries) = fs::read_dir(&zed_agent_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    let candidate = path.join(rel_cmd);
-                    if candidate.is_file() {
-                        return Some(AcpResolvedCommand {
-                            program: candidate,
-                            args: bin.args.clone(),
-                            env: BTreeMap::new(),
-                        });
-                    }
-                }
-            }
+        if let Some((_, candidate)) = find_any_version_binary(&folio_agent_dir, rel_cmd) {
+            return Some(AcpResolvedCommand {
+                program: candidate,
+                args: bin.args.clone(),
+                env: BTreeMap::new(),
+            });
+        }
+        if let Some((_, candidate)) =
+            find_any_version_binary(&zed_acp_root().join(&agent.id), rel_cmd)
+        {
+            return Some(AcpResolvedCommand {
+                program: candidate,
+                args: bin.args.clone(),
+                env: BTreeMap::new(),
+            });
         }
     }
 
@@ -638,13 +685,15 @@ pub fn resolve_installed_acp_command(agent: &AcpRegistryAgent) -> Option<AcpReso
     None
 }
 
-/// Installs an agent from the ACP Registry into `~/.local/share/folio/acp-registry/<id>`.
+/// Installs or updates an agent from the ACP Registry into `~/.local/share/folio/acp-registry/<id>`.
 ///
 /// # Errors
 ///
 /// Returns [`DomainError`] on unsupported target, download failure, or extraction error.
 pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand, DomainError> {
-    if let Some(existing) = resolve_installed_acp_command(agent) {
+    if installed_acp_version(agent).as_deref() == Some(agent.version.as_str())
+        && let Some(existing) = resolve_installed_acp_command(agent)
+    {
         return Ok(existing);
     }
     match agent.check_compatibility() {
@@ -717,6 +766,17 @@ pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand,
                 let mut perms = meta.permissions();
                 perms.set_mode(0o755);
                 let _ = fs::set_permissions(&cmd_path, perms);
+            }
+        }
+
+        // Prune older Folio-managed version directories after the new version succeeds.
+        let agent_root = folio_acp_root().join(&agent.id);
+        if let Ok(entries) = fs::read_dir(&agent_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() && p.file_name().and_then(|s| s.to_str()) != Some(&agent.version) {
+                    let _ = fs::remove_dir_all(p);
+                }
             }
         }
 

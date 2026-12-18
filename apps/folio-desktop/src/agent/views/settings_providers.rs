@@ -318,6 +318,9 @@ impl FolioShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let installed = self.agent_panel.installed_acp_ids.contains(&agent.id);
+        let installed_ver = self.agent_panel.installed_acp_versions.get(&agent.id);
+        let update_available =
+            installed_ver.is_some_and(|v| !agent.version.is_empty() && v != &agent.version);
         let is_installing = self.installing_acp_ids.contains(&agent.id);
         let compat = agent.check_compatibility();
         let reaction = self.acp_recent_reactions.get(&agent.id);
@@ -550,11 +553,37 @@ impl FolioShell {
                         .px_1p5()
                         .py_0p5()
                         .rounded(cx.theme().radius)
-                        .bg(cx.theme().success.opacity(0.14))
+                        .bg(if update_available {
+                            cx.theme().warning.opacity(0.16)
+                        } else {
+                            cx.theme().success.opacity(0.14)
+                        })
                         .text_size(px(10.0))
-                        .text_color(cx.theme().success)
-                        .child("● Installed"),
+                        .text_color(if update_available {
+                            cx.theme().warning
+                        } else {
+                            cx.theme().success
+                        })
+                        .child(if update_available {
+                            format!(
+                                "↑ v{} → v{}",
+                                installed_ver.map_or("", String::as_str),
+                                agent.version
+                            )
+                        } else {
+                            "● Installed".to_owned()
+                        }),
                 )
+                .children(update_available.then(|| {
+                    let agent_up = agent_owned.clone();
+                    Button::new(ElementId::Name(format!("acp-update-{idx}").into()))
+                        .primary()
+                        .xsmall()
+                        .label("Update")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.install_acp_registry_agent(agent_up.clone(), cx);
+                        }))
+                }))
                 .child(
                     Button::new(ElementId::Name(format!("acp-open-{idx}").into()))
                         .primary()

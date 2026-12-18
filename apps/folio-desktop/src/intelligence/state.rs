@@ -4,9 +4,9 @@ use crate::intelligence::diagnostics::{UnifiedDiagnostic, unify_diagnostics};
 use crate::intelligence::lsp_editor::{FolioLspEditorProvider, sync_unified_diagnostics_to_editor};
 use crate::shell::FolioShell;
 use folio_extensions::infrastructure::lsp_registry::{
-    LspCompatibility, LspRegistryPackage, discover_installed_lsp_names, fetch_lsp_registry,
-    install_lsp_package, preferred_lsp_names_for_extension, resolve_lsp_command,
-    uninstall_lsp_package,
+    LspCompatibility, LspRegistryPackage, discover_installed_lsp_names,
+    discover_installed_lsp_versions, fetch_lsp_registry, install_lsp_package,
+    preferred_lsp_names_for_extension, resolve_lsp_command, uninstall_lsp_package,
 };
 use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspEvent};
 use gpui_kit::gpui::{ClickEvent, Context, Window};
@@ -84,6 +84,7 @@ impl FolioShell {
                 match res {
                     Ok(pkgs) => {
                         shell.installed_lsp_names = discover_installed_lsp_names(&pkgs);
+                        shell.installed_lsp_versions = discover_installed_lsp_versions();
                         shell.lsp_registry_status =
                             Some(format!("Loaded {} language servers", pkgs.len()));
                         shell.lsp_registry = pkgs;
@@ -138,6 +139,7 @@ impl FolioShell {
                     Ok(_) => {
                         shell.installed_lsp_names =
                             discover_installed_lsp_names(&shell.lsp_registry);
+                        shell.installed_lsp_versions = discover_installed_lsp_versions();
                         shell.lsp_registry_status = Some(format!("Installed {name}"));
                         shell
                             .lsp_recent_reactions
@@ -170,6 +172,7 @@ impl FolioShell {
             );
         } else {
             self.installed_lsp_names.remove(name);
+            self.installed_lsp_versions.remove(name);
             self.lsp_registry_status = Some(format!("Removed {name}"));
             self.lsp_recent_reactions.insert(
                 name.to_owned(),

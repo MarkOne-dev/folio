@@ -18,7 +18,7 @@ use folio_extensions::infrastructure::icon_theme_registry::{
     load_cached_icon_theme_registry, load_installed_icon_theme,
 };
 use folio_extensions::infrastructure::lsp_registry::{
-    discover_installed_lsp_names, load_cached_lsp_registry,
+    discover_installed_lsp_names, discover_installed_lsp_versions, load_cached_lsp_registry,
 };
 use folio_intelligence::analyzer::default_analyzer;
 use folio_settings::config::{
@@ -277,6 +277,7 @@ impl FolioShell {
         );
         let lsp_registry = load_cached_lsp_registry();
         let installed_lsp_names = discover_installed_lsp_names(&lsp_registry);
+        let installed_lsp_versions = discover_installed_lsp_versions();
         let lsp_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search language servers…"));
         let lsp_filter_sub =
@@ -553,6 +554,7 @@ impl FolioShell {
             _acp_filter_sub: acp_filter_sub,
             lsp_registry,
             installed_lsp_names,
+            installed_lsp_versions,
             lsp_filter_input,
             lsp_filter: String::new(),
             _lsp_filter_sub: lsp_filter_sub,
