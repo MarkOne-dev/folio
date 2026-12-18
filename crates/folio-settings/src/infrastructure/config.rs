@@ -94,9 +94,9 @@ impl Default for GeneralConfig {
 #[serde(rename_all = "snake_case")]
 pub enum AutoSaveMode {
     /// Manual save only (`Ctrl+S`).
-    #[default]
     Off,
     /// Save automatically after a short pause without typing.
+    #[default]
     AfterDelay,
     /// Save automatically when switching tabs or leaving the active editor.
     OnFocusChange,
@@ -139,9 +139,9 @@ impl Default for EditorConfig {
             font_weight: 400,
             line_height: "comfortable".to_owned(),
             show_line_numbers: true,
-            auto_save: false,
-            auto_save_mode: AutoSaveMode::Off,
-            auto_save_delay_ms: 1000,
+            auto_save: true,
+            auto_save_mode: AutoSaveMode::AfterDelay,
+            auto_save_delay_ms: 500,
             tab_size: 4,
         }
     }
