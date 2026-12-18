@@ -1,0 +1,608 @@
+//! Parsing and rewriting `set page/text/par` and `// folio-theme:` blocks in `style.typ`.
+
+use std::fmt::Write as _;
+
+use crate::infrastructure::engines::typst::{
+    CalloutStyle, HeadingStyle, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,
+};
+
+/// Capabilities detected inside a project's `style.typ` template.
+#[expect(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StyleCapabilities {
+    /// Whether `set page(...)` is present.
+    pub has_page: bool,
+    /// Whether `set text(...)` is present.
+    pub has_text: bool,
+    /// Whether `set par(...)` is present.
+    pub has_par: bool,
+    /// Whether Folio theme metadata (`// folio-theme:`) is present.
+    pub has_theme: bool,
+}
+
+impl StyleCapabilities {
+    /// All layout capabilities enabled (used when no custom `style.typ` restricts them).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            has_page: true,
+            has_text: true,
+            has_par: true,
+            has_theme: true,
+        }
+    }
+}
+
+/// Inspects `style.typ` to determine which layout sections/rules it declares.
+#[must_use]
+pub fn inspect_style_typ(src: &str) -> StyleCapabilities {
+    StyleCapabilities {
+        has_page: find_set_call(src, "page").is_some(),
+        has_text: find_set_call(src, "text").is_some(),
+        has_par: find_set_call(src, "par").is_some(),
+        has_theme: src
+            .lines()
+            .any(|line| line.trim().starts_with("// folio-theme:")),
+    }
+}
+
+/// Parses `set page(...)` and `set text(...)` directives from `style.typ` into `config`.
+///
+/// Returns `true` if at least one directive was recognized.
+pub fn parse_style_typ(src: &str, config: &mut PdfBundleConfig) -> bool {
+    let mut found = false;
+
+    if let Some((_, _, args)) = find_set_call(src, "page") {
+        found = true;
+        parse_style_page_args(args, config);
+    }
+
+    if let Some((_, _, args)) = find_set_call(src, "text") {
+        found = true;
+        parse_style_text_args(args, config);
+    }
+
+    if let Some((_, _, args)) = find_set_call(src, "par") {
+        found = true;
+        for (key, val) in split_top_level_args(args) {
+            match key.as_deref() {
+                Some("leading") => {
+                    if let Some(hundredths) = parse_em_hundredths(&val) {
+                        config.leading_hundredths = hundredths;
+                    }
+                }
+                Some("justify") => config.justify = val.trim() == "true",
+                _ => {}
+            }
+        }
+    }
+
+    for line in src.lines() {
+        if let Some(meta) = line.trim().strip_prefix("// folio-theme:") {
+            found = true;
+            for pair in meta.split(',') {
+                if let Some((k, v)) = pair.trim().split_once('=') {
+                    match k.trim() {
+                        "accent" => {
+                            if let Some(hex) = normalize_hex_literal(v.trim()) {
+                                config.accent_color = hex;
+                            }
+                        }
+                        "heading" => config.heading_style = HeadingStyle::parse(v),
+                        "callout" => config.callout_style = CalloutStyle::parse(v),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    found
+}
+
+/// Updates existing directives in `src` to match `config` without injecting missing sections.
+#[must_use]
+pub fn update_style_typ(src: &str, config: &PdfBundleConfig) -> String {
+    let mut out = src.to_owned();
+
+    if let Some((start, end, args)) = find_set_call(&out, "page") {
+        let page_args_updates = build_page_args(config);
+        let updated = rewrite_arg_list(args, &page_args_updates, &["flipped", "header"]);
+        out.replace_range(start..end, &updated);
+    }
+
+    if let Some((start, end, args)) = find_set_call(&out, "text") {
+        let include_fill = split_top_level_args(args)
+            .iter()
+            .any(|(k, _)| k.as_deref() == Some("fill"))
+            || inspect_style_typ(&out).has_theme;
+        let text_args_updates = build_text_args(config, include_fill);
+        let updated = rewrite_arg_list(args, &text_args_updates, &["font"]);
+        out.replace_range(start..end, &updated);
+    }
+
+    if let Some((start, end, args)) = find_set_call(&out, "par") {
+        let par_args_updates = build_par_args(config);
+        let updated = rewrite_arg_list(args, &par_args_updates, &[]);
+        out.replace_range(start..end, &updated);
+    }
+
+    if inspect_style_typ(&out).has_theme {
+        out = upsert_theme_block(&out, config);
+    }
+    out
+}
+
+/// Explicitly enables Folio's full typography, color, heading, and callout theme in `src`.
+#[must_use]
+pub fn enable_folio_theme_in_style_typ(src: &str, config: &PdfBundleConfig) -> String {
+    let mut out = update_style_typ(src, config);
+    if find_set_call(&out, "par").is_none() {
+        let line = format!(
+            "set par({})",
+            rewrite_arg_list("", &build_par_args(config), &[])
+        );
+        out = insert_directive(&out, &line);
+    }
+    if let Some((start, end, args)) = find_set_call(&out, "text") {
+        let text_args_updates = build_text_args(config, true);
+        let updated = rewrite_arg_list(args, &text_args_updates, &["font"]);
+        out.replace_range(start..end, &updated);
+    }
+    upsert_theme_block(&out, config)
+}
+
+fn parse_style_page_args(args: &str, config: &mut PdfBundleConfig) {
+    let parsed = split_top_level_args(args);
+    let mut saw_flipped = false;
+    for (key, val) in &parsed {
+        match key.as_deref() {
+            Some("paper") => {
+                if let Some(paper) = unquote_typst_string(val) {
+                    config.paper = match paper.to_ascii_lowercase().as_str() {
+                        "us-letter" | "letter" => PaperSize::Letter,
+                        "us-legal" | "legal" => PaperSize::Legal,
+                        _ => PaperSize::A4,
+                    };
+                }
+            }
+            Some("flipped") => {
+                saw_flipped = true;
+                config.orientation = if val.trim() == "true" {
+                    PageOrientation::Landscape
+                } else {
+                    PageOrientation::Portrait
+                };
+            }
+            Some("margin") => {
+                if let Some(preset) = parse_margin_preset(val) {
+                    config.margin = preset;
+                }
+            }
+            Some("numbering") => config.show_page_numbers = val.trim() != "none",
+            Some("header") => config.show_header = val.trim() != "none",
+            _ => {}
+        }
+    }
+    if !saw_flipped {
+        config.orientation = PageOrientation::Portrait;
+    }
+}
+
+fn parse_style_text_args(args: &str, config: &mut PdfBundleConfig) {
+    let parsed = split_top_level_args(args);
+    let mut saw_font = false;
+    for (key, val) in &parsed {
+        match key.as_deref() {
+            Some("font") => {
+                saw_font = true;
+                config.font_family = parse_font_family(val);
+            }
+            Some("size") => {
+                if let Some(tenths) = parse_pt_tenths(val) {
+                    config.font_size_tenths = tenths;
+                }
+            }
+            Some("fill") => {
+                if let Some(hex) = parse_rgb_hex(val) {
+                    config.text_color = hex;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_font {
+        config.font_family = None;
+    }
+}
+
+fn build_page_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
+    let flipped = (config.orientation == PageOrientation::Landscape).then(|| "true".to_owned());
+    let numbering = if config.show_page_numbers {
+        "\"1 / 1\""
+    } else {
+        "none"
+    };
+    let header = config
+        .show_header
+        .then(|| "align(right)[#text(size: 8.5pt, fill: luma(130))[Folio Document]]".to_owned());
+    vec![
+        ("paper", Some(format!("\"{}\"", config.paper.typst_name()))),
+        ("flipped", flipped),
+        ("margin", Some(config.margin.typst_margin().to_owned())),
+        ("numbering", Some(numbering.to_owned())),
+        ("header", header),
+    ]
+}
+
+fn build_text_args(
+    config: &PdfBundleConfig,
+    include_fill: bool,
+) -> Vec<(&'static str, Option<String>)> {
+    let font = config
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|family| {
+            let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        });
+    let size_tenths = config.font_size_tenths.clamp(70, 200);
+    let size = if size_tenths % 10 == 0 {
+        format!("{}pt", size_tenths / 10)
+    } else {
+        format!("{}.{}pt", size_tenths / 10, size_tenths % 10)
+    };
+    let mut args = vec![("font", font), ("size", Some(size))];
+    if include_fill {
+        let fill =
+            normalize_hex_literal(&config.text_color).unwrap_or_else(|| "#18181B".to_owned());
+        args.push(("fill", Some(format!("rgb(\"{fill}\")"))));
+    }
+    args
+}
+
+fn build_par_args(config: &PdfBundleConfig) -> Vec<(&'static str, Option<String>)> {
+    let leading = f32::from(config.leading_hundredths.clamp(40, 150)) / 100.0;
+    vec![
+        ("leading", Some(format!("{leading:.2}em"))),
+        ("justify", Some(config.justify.to_string())),
+    ]
+}
+
+fn upsert_theme_block(src: &str, config: &PdfBundleConfig) -> String {
+    const START_MARKER: &str = "// folio:theme:start";
+    const END_MARKER: &str = "// folio:theme:end";
+
+    let accent =
+        normalize_hex_literal(&config.accent_color).unwrap_or_else(|| "#2563EB".to_owned());
+    let heading_rule = match config.heading_style {
+        HeadingStyle::Clean => "set heading(numbering: none)".to_owned(),
+        HeadingStyle::Numbered => format!(
+            "set heading(numbering: \"1.1\")\n  show heading: it => block(below: 0.7em)[#text(fill: rgb(\"{accent}\"))[#it]]"
+        ),
+        HeadingStyle::Underlined => format!(
+            "set heading(numbering: \"1.1\")\n  show heading.where(level: 1): it => block(below: 0.8em)[#text(fill: rgb(\"{accent}\"))[#it]#v(-0.4em)#line(length: 100%, stroke: 0.75pt + rgb(\"{accent}\"))]"
+        ),
+        HeadingStyle::Editorial => format!(
+            "set heading(numbering: none)\n  show heading.where(level: 1): it => block(below: 0.9em)[#text(tracking: 0.06em, fill: rgb(\"{accent}\"))[#upper(it.body)]]"
+        ),
+    };
+    let callout_body = match config.callout_style {
+        CalloutStyle::LeftBar => format!(
+            "block(width: 100%, inset: (left: 10pt, y: 8pt, right: 8pt), stroke: (left: 2.5pt + rgb(\"{accent}\")))[#if title != none [*#title*\\ ] #body]"
+        ),
+        CalloutStyle::SoftTint => format!(
+            "block(width: 100%, inset: 10pt, radius: 4pt, fill: rgb(\"{accent}\").lighten(90%))[#if title != none [#text(weight: \"bold\", fill: rgb(\"{accent}\"))[#title]\\ ] #body]"
+        ),
+        CalloutStyle::Bordered => format!(
+            "block(width: 100%, inset: 10pt, radius: 4pt, stroke: 0.8pt + rgb(\"{accent}\"))[#if title != none [*#title*\\ ] #body]"
+        ),
+        CalloutStyle::ClassicRule => format!(
+            "block(width: 100%, inset: (y: 8pt), stroke: (top: 1pt + rgb(\"{accent}\"), bottom: 1pt + rgb(\"{accent}\")))[#if title != none [*#title*\\ ] #body]"
+        ),
+    };
+
+    let block = format!(
+        "  {START_MARKER}\n  // folio-theme: accent={accent}, heading={}, callout={}\n  {heading_rule}\n  {END_MARKER}",
+        config.heading_style.as_str(),
+        config.callout_style.as_str(),
+    );
+    let callout_def = format!("#let callout(title: none, body) = {callout_body}");
+
+    let mut out = if let (Some(s), Some(e)) = (src.find(START_MARKER), src.find(END_MARKER)) {
+        let line_start = src[..s].rfind('\n').map_or(0, |p| p + 1);
+        let block_end = e + END_MARKER.len();
+        let mut next = String::with_capacity(src.len() + block.len());
+        next.push_str(&src[..line_start]);
+        next.push_str(&block);
+        next.push_str(&src[block_end..]);
+        next
+    } else {
+        insert_directive(src, block.trim_start())
+    };
+
+    if let Some(pos) = out.find("#let callout(") {
+        let line_end = out[pos..].find('\n').map_or(out.len(), |off| pos + off);
+        out.replace_range(pos..line_end, &callout_def);
+    } else {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&callout_def);
+        out.push('\n');
+    }
+
+    out
+}
+
+fn normalize_hex_literal(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if (digits.len() == 6 || digits.len() == 8) && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("#{}", digits.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+fn parse_rgb_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix("rgb(")?.strip_suffix(')')?.trim();
+    let unquoted = unquote_typst_string(inner)?;
+    normalize_hex_literal(&unquoted)
+}
+
+fn parse_em_hundredths(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let val = trimmed.strip_suffix("em")?.trim().parse::<f32>().ok()?;
+    let hundredths = (val * 100.0).round();
+    if !hundredths.is_finite() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((hundredths as i32).clamp(40, 150) as u16)
+}
+
+fn parse_pt_tenths(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let val = trimmed.strip_suffix("pt")?.trim().parse::<f32>().ok()?;
+    let tenths = (val * 10.0).round();
+    if !tenths.is_finite() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((tenths as i32).clamp(70, 200) as u16)
+}
+
+fn find_set_call<'a>(src: &'a str, target: &str) -> Option<(usize, usize, &'a str)> {
+    let bytes = src.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        let Some(rel) = src[idx..].find("set") else {
+            break;
+        };
+        let pos = idx + rel;
+        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_';
+        let after_set = pos + 3;
+        let next_ws = src[after_set..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace);
+        if prev_ok && next_ws {
+            let trimmed_start = after_set
+                + src[after_set..]
+                    .find(|c: char| !c.is_whitespace())
+                    .unwrap_or(0);
+            if src[trimmed_start..].starts_with(target) {
+                let after_target = trimmed_start + target.len();
+                let rest = &src[after_target..];
+                let ws_len = rest.find(|c: char| !c.is_whitespace()).unwrap_or(0);
+                let open_paren = after_target + ws_len;
+                if bytes.get(open_paren) == Some(&b'(')
+                    && let Some(close_paren) = find_matching_paren(src, open_paren)
+                {
+                    return Some((
+                        open_paren + 1,
+                        close_paren,
+                        &src[open_paren + 1..close_paren],
+                    ));
+                }
+            }
+        }
+        idx = pos + 3;
+    }
+    None
+}
+
+fn find_matching_paren(src: &str, open_idx: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (offset, ch) in src[open_idx..].char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open_idx + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_args(args: &str) -> Vec<(Option<String>, String)> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+
+    for (idx, ch) in args.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                push_arg(&mut parts, &args[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    push_arg(&mut parts, &args[start..]);
+    parts
+}
+
+fn push_arg(out: &mut Vec<(Option<String>, String)>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some((key, val)) = trimmed.split_once(':') {
+        let key = key.trim();
+        if !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            out.push((Some(key.to_owned()), val.trim().to_owned()));
+            return;
+        }
+    }
+    out.push((None, trimmed.to_owned()));
+}
+
+fn rewrite_arg_list(
+    existing_args: &str,
+    updates: &[(&str, Option<String>)],
+    removable_when_none: &[&str],
+) -> String {
+    let mut parsed = split_top_level_args(existing_args);
+    for (key, new_val) in updates {
+        let pos = parsed
+            .iter()
+            .position(|(existing_key, _)| existing_key.as_deref() == Some(*key));
+        match (pos, new_val) {
+            (Some(idx), Some(val)) => parsed[idx].1.clone_from(val),
+            (Some(idx), None) if removable_when_none.contains(key) => {
+                parsed.remove(idx);
+            }
+            (None, Some(val)) => parsed.push((Some((*key).to_owned()), val.clone())),
+            _ => {}
+        }
+    }
+
+    let mut rendered = String::new();
+    for (idx, (key, val)) in parsed.iter().enumerate() {
+        if idx > 0 {
+            rendered.push_str(", ");
+        }
+        if let Some(key) = key {
+            let _ = write!(rendered, "{key}: {val}");
+        } else {
+            rendered.push_str(val);
+        }
+    }
+    rendered
+}
+
+fn insert_directive(src: &str, directive: &str) -> String {
+    if let Some(project_pos) = src.find("#let project")
+        && let Some(rel_brace) = src[project_pos..].find('{')
+    {
+        let insert_at = project_pos + rel_brace + 1;
+        let mut out = String::with_capacity(src.len() + directive.len() + 6);
+        out.push_str(&src[..insert_at]);
+        out.push_str("\n  ");
+        out.push_str(directive);
+        out.push_str(&src[insert_at..]);
+        return out;
+    }
+    format!("#{directive}\n{src}")
+}
+
+fn unquote_typst_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        Some(
+            trimmed[1..trimmed.len() - 1]
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\"),
+        )
+    } else {
+        None
+    }
+}
+
+fn parse_font_family(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(single) = unquote_typst_string(trimmed) {
+        return (!single.is_empty()).then_some(single);
+    }
+    if trimmed.starts_with('(') && trimmed.ends_with(')') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        for item in inner.split(',') {
+            if let Some(first) = unquote_typst_string(item)
+                && !first.is_empty()
+            {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
+fn parse_margin_preset(raw: &str) -> Option<MarginPreset> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if let Some(num) = trimmed
+        .strip_suffix("cm")
+        .and_then(|n| n.trim().parse::<f32>().ok())
+    {
+        if num <= 1.6 {
+            return Some(MarginPreset::Narrow);
+        }
+        if num >= 2.7 {
+            return Some(MarginPreset::Wide);
+        }
+        return Some(MarginPreset::Normal);
+    }
+    if let Some(num) = trimmed
+        .strip_suffix("mm")
+        .and_then(|n| n.trim().parse::<f32>().ok())
+    {
+        if num <= 16.0 {
+            return Some(MarginPreset::Narrow);
+        }
+        if num >= 27.0 {
+            return Some(MarginPreset::Wide);
+        }
+        return Some(MarginPreset::Normal);
+    }
+    None
+}
