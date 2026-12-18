@@ -5,7 +5,7 @@ use crate::authoring::pdf_studio::{
     DraggedPdfEntry, PdfColorTarget, PdfLayoutCallbacks, PdfLayoutSection, PdfStudioLabels,
     PdfStudioTab, render_pdf_studio,
 };
-use crate::authoring::preview::{PreviewImageContext, render_preview_pane};
+use crate::authoring::preview::render_preview_pane;
 use crate::avatars::{AvatarEntry, normalize_email};
 use crate::shell::FolioShell;
 use crate::shell::settings::FontPickerTarget;
@@ -480,16 +480,12 @@ impl FolioShell {
                 .and_then(|(ws, id)| ws.buffer(id))
                 .and_then(|buf| buf.path().parent().map(Path::to_path_buf))
                 .and_then(|rel| workspace_root.as_ref().map(|root| root.join(rel)));
-            let remote_images = Arc::clone(&self.markdown_remote_images);
-            let image_ctx = PreviewImageContext {
+            let image_ctx = self.build_preview_image_context(
                 doc_dir,
                 workspace_root,
-                remote_images,
-                typst_blocks: Arc::clone(&self.typst_block_cache),
-                scroll_handle: self.preview_scroll.clone(),
-                font_family: self.config.preview.font_family.clone(),
-                font_size_px: self.config.preview.font_size_px,
-            };
+                self.preview_scroll.clone(),
+                cx,
+            );
             let preview_pane = render_preview_pane(
                 &self.preview,
                 &image_ctx,

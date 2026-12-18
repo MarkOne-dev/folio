@@ -2,17 +2,21 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_kernel::{PreviewPage, RenderedContent};
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::{
-    App, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement as _, IntoElement,
-    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    div, img, px,
+    App, ClickEvent, Entity, FontWeight, Image, ImageFormat, ImageSource,
+    InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 
 /// A single rendered preview page with its intrinsic typographic dimensions.
@@ -460,6 +464,9 @@ fn typst_block_key(source: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Shared click callback type used by preview header controls.
+pub type PreviewClickCb = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// Context passed into the Markdown preview pane for resolving local and remote images.
 #[derive(Clone, Default)]
 pub struct PreviewImageContext {
@@ -477,6 +484,16 @@ pub struct PreviewImageContext {
     pub font_family: Option<String>,
     /// Base font size in logical pixels for live Markdown preview.
     pub font_size_px: u16,
+    /// Zoom percentage (`25..=250`, `100` by default) for page-based preview.
+    pub zoom_pct: u16,
+    /// Manual zoom percentage input entity for typing a custom zoom level.
+    pub zoom_input: Option<Entity<InputState>>,
+    /// Click handler to zoom out (`-25%`).
+    pub on_zoom_out: Option<PreviewClickCb>,
+    /// Click handler to zoom in (`+25%`).
+    pub on_zoom_in: Option<PreviewClickCb>,
+    /// Click handler to reset zoom to `100%`.
+    pub on_zoom_reset: Option<PreviewClickCb>,
 }
 
 /// Renders the preview pane header and body using semantic theme tokens.
@@ -701,13 +718,19 @@ pub fn render_preview_pane(
                     .items_center()
                     .gap_4()
                     .p_6()
-                    .overflow_y_scroll()
+                    .overflow_scroll()
                     .bg(cx.theme().muted);
 
+                let zoom_pct = if image_ctx.zoom_pct == 0 {
+                    100
+                } else {
+                    image_ctx.zoom_pct.clamp(25, 250)
+                };
+                let zoom_factor = f32::from(zoom_pct) / 100.0;
                 let total = pages.len();
                 for (index, page) in pages.iter().enumerate() {
                     let page_id = format!("preview-page-{index}");
-                    let scale = 640.0_f32 / page.width_pt.max(1.0);
+                    let scale = (640.0_f32 / page.width_pt.max(1.0)) * zoom_factor;
                     let card_w = page.width_pt * scale;
                     let card_h = page.height_pt * scale;
                     stack = stack.child(
@@ -750,6 +773,70 @@ pub fn render_preview_pane(
         }
     };
 
+    let zoom_pct = if image_ctx.zoom_pct == 0 {
+        100
+    } else {
+        image_ctx.zoom_pct.clamp(25, 250)
+    };
+    let show_zoom = matches!(content, PreviewContent::Pages(_));
+    let zoom_controls = show_zoom.then(|| {
+        let on_out = image_ctx.on_zoom_out.clone();
+        let on_in = image_ctx.on_zoom_in.clone();
+        let on_reset = image_ctx.on_zoom_reset.clone();
+        div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("preview-zoom-out")
+                    .ghost()
+                    .xsmall()
+                    .disabled(zoom_pct <= 25)
+                    .icon(LucideIcon::ZoomOut)
+                    .on_click(move |ev, win, app| {
+                        if let Some(cb) = &on_out {
+                            cb(ev, win, app);
+                        }
+                    }),
+            )
+            .children(image_ctx.zoom_input.as_ref().map(|input| {
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_0p5()
+                    .child(div().w(px(50.0)).child(Input::new(input).xsmall()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("%"),
+                    )
+            }))
+            .child(
+                Button::new("preview-zoom-in")
+                    .ghost()
+                    .xsmall()
+                    .disabled(zoom_pct >= 250)
+                    .icon(LucideIcon::ZoomIn)
+                    .on_click(move |ev, win, app| {
+                        if let Some(cb) = &on_in {
+                            cb(ev, win, app);
+                        }
+                    }),
+            )
+            .children((zoom_pct != 100).then(|| {
+                Button::new("preview-zoom-reset")
+                    .ghost()
+                    .xsmall()
+                    .label("100%")
+                    .on_click(move |ev, win, app| {
+                        if let Some(cb) = &on_reset {
+                            cb(ev, win, app);
+                        }
+                    })
+            }))
+    });
+
     div()
         .size_full()
         .v_flex()
@@ -763,13 +850,15 @@ pub fn render_preview_pane(
                 .h(px(36.0))
                 .h_flex()
                 .items_center()
+                .justify_between()
                 .px_3()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(cx.theme().muted_foreground)
-                .child(title),
+                .child(title)
+                .children(zoom_controls),
         )
         .child(div().flex_1().min_h_0().w_full().child(body))
 }

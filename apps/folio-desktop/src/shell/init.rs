@@ -320,6 +320,37 @@ impl FolioShell {
                     cx.notify();
                 }
             });
+        let preview_zoom_input =
+            cx.new(|cx| InputState::new(window, cx).default_value("100"));
+        let preview_zoom_sub = cx.subscribe_in(
+            &preview_zoom_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if this.syncing_preview_zoom {
+                    return;
+                }
+                match event {
+                    InputEvent::Change | InputEvent::PressEnter { .. } => {
+                        let raw = input.read(cx).value();
+                        let trimmed = raw.trim().trim_end_matches('%').trim();
+                        if let Ok(val) = trimmed.parse::<u16>()
+                            && (matches!(event, InputEvent::PressEnter { .. })
+                                || (25..=250).contains(&val))
+                        {
+                            this.preview_zoom_pct = val.clamp(25, 250);
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Blur => {
+                        this.syncing_preview_zoom = true;
+                        let pct = this.preview_zoom_pct.to_string();
+                        input.update(cx, |state, cx| state.set_value(pct, window, cx));
+                        this.syncing_preview_zoom = false;
+                    }
+                    InputEvent::Focus => {}
+                }
+            },
+        );
         let installed_theme_ids =
             folio_extensions::infrastructure::theme_registry::discover_installed_theme_ids(
                 &crate::extensions::themes::user_themes_dir(),
@@ -571,6 +602,10 @@ impl FolioShell {
             design_refreshing: false,
             design_filter_input,
             _design_filter_sub: design_filter_sub,
+            preview_zoom_pct: 100,
+            preview_zoom_input,
+            _preview_zoom_sub: preview_zoom_sub,
+            syncing_preview_zoom: false,
             lsp_clients: HashMap::new(),
             lsp_event_tx,
             lsp_event_rx,

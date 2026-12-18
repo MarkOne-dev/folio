@@ -1,7 +1,7 @@
 //! Presentation views for the Authoring bounded context.
 
 use crate::authoring::pane_tree::{DropPlacement, PaneId, PaneNode, PaneTab, SplitAxis};
-use crate::authoring::preview::{PreviewContent, PreviewImageContext, render_preview_pane};
+use crate::authoring::preview::{PreviewContent, render_preview_pane};
 use crate::authoring::{DragTabPreview, DraggedTab};
 use crate::icons::icon_theme_svg_element;
 use crate::shell::FolioShell;
@@ -23,7 +23,6 @@ use gpui_kit::gpui::{
     StyledImage as _, Window, div, img, px, relative,
 };
 use std::path::Path;
-use std::sync::Arc;
 
 impl FolioShell {
     pub(crate) fn render_empty_canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -499,15 +498,12 @@ impl FolioShell {
                             .get(&pane_id)
                             .cloned()
                             .unwrap_or_default();
-                        let image_ctx = PreviewImageContext {
+                        let image_ctx = self.build_preview_image_context(
                             doc_dir,
                             workspace_root,
-                            remote_images: Arc::clone(&self.markdown_remote_images),
-                            typst_blocks: Arc::clone(&self.typst_block_cache),
                             scroll_handle,
-                            font_family: self.config.preview.font_family.clone(),
-                            font_size_px: self.config.preview.font_size_px,
-                        };
+                            cx,
+                        );
                         render_preview_pane(
                             content,
                             &image_ctx,
