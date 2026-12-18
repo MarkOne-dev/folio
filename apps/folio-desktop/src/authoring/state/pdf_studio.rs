@@ -5,9 +5,9 @@ use crate::authoring::pdf_studio::{DesignPreviewEntry, PDF_TOC_SENTINEL, PdfBund
 use crate::shell::FolioShell;
 use folio_authoring::typst::{
     BundleInputFile, BundleItem, CalloutStyle, HeadingStyle, MarginPreset, PageOrientation,
-    PaperSize, PdfBundleConfig, StyleCapabilities, TypstCliEngine, compile_bundle_items,
-    discover_entry_typ, discover_style_template, export_bundle_items_pdf, inspect_style_typ,
-    parse_active_design_libraries, parse_entry_typ, parse_style_typ,
+    PaperSize, PdfBundleConfig, StyleCapabilities, TypstCliEngine, apply_design_slot_in_style,
+    compile_bundle_items, discover_entry_typ, discover_style_template, export_bundle_items_pdf,
+    inspect_style_typ, parse_active_design_libraries, parse_entry_typ, parse_style_typ,
     toggle_design_library_in_style, update_entry_typ, update_style_typ,
 };
 use folio_extensions::infrastructure::design_registry::{
@@ -864,11 +864,25 @@ impl FolioShell {
             .clone()
             .unwrap_or_else(|| PathBuf::from("templates/style.typ"));
         let enable = !self.pdf_studio.active_design_libs.contains(&pkg.id);
+        let accent_hex = self.pdf_studio.config.accent_color.clone();
 
         if !enable {
             let disk_path = ws_root.join(&style_rel);
             let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
-            let updated = toggle_design_library_in_style(&current, &pkg.id, "", false);
+            let updated = if pkg.is_slot() {
+                apply_design_slot_in_style(
+                    &current,
+                    &pkg.category,
+                    &pkg.id,
+                    pkg.apply_fn.as_deref().unwrap_or("apply"),
+                    "light",
+                    &accent_hex,
+                    false,
+                )
+                .0
+            } else {
+                toggle_design_library_in_style(&current, &pkg.id, "", false)
+            };
             let _ = std::fs::write(&disk_path, &updated);
             let style_dir = disk_path.parent().unwrap_or(&ws_root);
             let ext = if pkg.engine == "latex" { "sty" } else { "typ" };
@@ -886,59 +900,93 @@ impl FolioShell {
                 .background_executor()
                 .spawn(async move { download_design_preset_source(&pkg_bg) })
                 .await;
-            let _ = this.update(cx, |shell, cx| {
-                let source = match src_res {
-                    Ok(s) => s,
-                    Err(err) => {
-                        shell.pdf_studio.error = Some(err.to_string());
-                        cx.notify();
-                        return;
-                    }
-                };
-                let Some(ws) = &mut shell.workspace else {
-                    return;
-                };
-                let disk_path = ws.root().join(&style_rel);
-                let style_dir = disk_path.parent().unwrap_or_else(|| ws.root());
-                let presets_dir = style_dir.join("presets");
-                let _ = std::fs::create_dir_all(&presets_dir);
-                let ext = if pkg.engine == "latex" { "sty" } else { "typ" };
-                if let Err(err) = std::fs::write(presets_dir.join(format!("{}.{ext}", pkg.id)), source) {
-                    shell.pdf_studio.error = Some(format!("Failed writing preset: {err}"));
-                    cx.notify();
-                    return;
+            let _ = this.update(cx, |shell, cx| match src_res {
+                Ok(source) => {
+                    shell.install_downloaded_design_preset(
+                        &pkg,
+                        &source,
+                        &style_rel,
+                        &accent_hex,
+                        cx,
+                    );
                 }
-                if pkg.engine == "typst" {
-                    let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
-                    let updated = toggle_design_library_in_style(
+                Err(err) => {
+                    shell.pdf_studio.error = Some(err.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn install_downloaded_design_preset(
+        &mut self,
+        pkg: &DesignLibraryPackage,
+        source: &str,
+        style_rel: &Path,
+        accent_hex: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let disk_path = ws.root().join(style_rel);
+        let style_dir = disk_path.parent().unwrap_or_else(|| ws.root());
+        let presets_dir = style_dir.join("presets");
+        let _ = std::fs::create_dir_all(&presets_dir);
+        let ext = if pkg.engine == "latex" { "sty" } else { "typ" };
+        if let Err(err) = std::fs::write(presets_dir.join(format!("{}.{ext}", pkg.id)), source) {
+            self.pdf_studio.error = Some(format!("Failed writing preset: {err}"));
+            cx.notify();
+            return;
+        }
+        if pkg.engine == "typst" {
+            let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
+            let (updated, replaced_prev) = if pkg.is_slot() {
+                apply_design_slot_in_style(
+                    &current,
+                    &pkg.category,
+                    &pkg.id,
+                    pkg.apply_fn.as_deref().unwrap_or("apply"),
+                    "light",
+                    accent_hex,
+                    true,
+                )
+            } else {
+                (
+                    toggle_design_library_in_style(
                         &current,
                         &pkg.id,
                         &pkg.import_statement(),
                         true,
-                    );
-                    if let Some(parent) = disk_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Err(err) = std::fs::write(&disk_path, &updated) {
-                        shell.pdf_studio.error = Some(format!("Failed updating {}: {err}", style_rel.display()));
-                        cx.notify();
-                        return;
-                    }
-                    let _ = ws.open_document(&style_rel);
-                    shell.pdf_studio.active_design_libs = parse_active_design_libraries(&updated);
-                    if shell.pdf_studio.style_template.is_none() {
-                        shell.pdf_studio.style_template = Some(style_rel);
-                    }
-                    shell.recompile_pdf_studio(cx);
-                } else {
-                    shell.pdf_studio.active_design_libs.insert(pkg.id.clone());
-                    shell.pdf_studio.status_note =
-                        Some(format!("Saved LaTeX preset presets/{}.sty", pkg.id));
-                }
+                    ),
+                    None,
+                )
+            };
+            if let Some(prev_id) = replaced_prev {
+                let _ = std::fs::remove_file(presets_dir.join(format!("{prev_id}.typ")));
+            }
+            if let Some(parent) = disk_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(err) = std::fs::write(&disk_path, &updated) {
+                self.pdf_studio.error =
+                    Some(format!("Failed updating {}: {err}", style_rel.display()));
                 cx.notify();
-            });
-        })
-        .detach();
+                return;
+            }
+            let _ = ws.open_document(style_rel);
+            self.pdf_studio.active_design_libs = parse_active_design_libraries(&updated);
+            if self.pdf_studio.style_template.is_none() {
+                self.pdf_studio.style_template = Some(style_rel.to_path_buf());
+            }
+            self.recompile_pdf_studio(cx);
+        } else {
+            self.pdf_studio.active_design_libs.insert(pkg.id.clone());
+            self.pdf_studio.status_note =
+                Some(format!("Saved LaTeX preset presets/{}.sty", pkg.id));
+        }
+        cx.notify();
     }
 
     pub(crate) fn ensure_design_preview(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
