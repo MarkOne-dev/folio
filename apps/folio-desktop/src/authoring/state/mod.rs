@@ -19,6 +19,7 @@ use gpui_kit::gpui::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod edit_prediction;
 mod panes;
 mod pdf_studio;
 mod preview;

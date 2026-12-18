@@ -397,6 +397,29 @@ impl FolioShell {
                     .tooltip(self.t(&LocalizedMessage::new(keys::TERMINAL_ACTION_TOGGLE)))
                     .on_click(cx.listener(Self::toggle_terminal)),
             )
+            .child(
+                Button::new("status-dock-edit-prediction")
+                    .ghost()
+                    .xsmall()
+                    .selected(self.config.editor.edit_prediction_enabled)
+                    .icon(LucideIcon::Sparkles)
+                    .label(if self.config.editor.edit_prediction_enabled {
+                        "Pred: On"
+                    } else {
+                        "Pred: Off"
+                    })
+                    .tooltip("Toggle AI Edit Prediction (Alt+\\ on demand)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config.editor.edit_prediction_enabled =
+                            !this.config.editor.edit_prediction_enabled;
+                        if !this.config.editor.edit_prediction_enabled {
+                            this.edit_prediction_suggestion = None;
+                            this.edit_prediction_loading = false;
+                        }
+                        this.persist_config();
+                        cx.notify();
+                    })),
+            )
             .child({
                 let diag_hint =
                     self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_ACTION_TOGGLE));

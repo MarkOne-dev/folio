@@ -14,13 +14,14 @@ use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, Input};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::gpui::{
     AppContext as _, Bounds, Context,
-    DragMoveEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, px, relative,
+    DragMoveEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ObjectFit, ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Window, div, img, px, relative,
 };
 use std::path::Path;
 
@@ -428,6 +429,113 @@ impl FolioShell {
         }
     }
 
+    fn render_edit_prediction_card(
+        &self,
+        doc_id: &DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let suggestion = self
+            .edit_prediction_suggestion
+            .as_ref()
+            .filter(|s| s.file_path == doc_id.as_str());
+        if !self.edit_prediction_loading && suggestion.is_none() {
+            return None;
+        }
+        let body = if let Some(sug) = suggestion {
+            let preview: String = sug.text.lines().take(6).collect::<Vec<_>>().join("\n");
+            div()
+                .w_full()
+                .max_h(px(120.0))
+                .overflow_hidden()
+                .px_2()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(SharedString::from(preview))
+                .into_any_element()
+        } else {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().xsmall().color(cx.theme().primary))
+                .child("Predicting next edit…")
+                .into_any_element()
+        };
+
+        let mut card = div()
+            .id("edit-prediction-card")
+            .occlude()
+            .absolute()
+            .bottom_3()
+            .right_4()
+            .w(px(360.0))
+            .max_w(px(460.0))
+            .p_2p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .shadow_lg()
+            .v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(
+                                Icon::new(LucideIcon::Sparkles)
+                                    .size_3p5()
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child("Edit Prediction"),
+                    )
+                    .children(suggestion.map(|_| {
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("edit-pred-accept")
+                                    .primary()
+                                    .xsmall()
+                                    .label("Tab · Accept")
+                                    .on_click(cx.listener(|this, _, win, cx| {
+                                        this.accept_edit_prediction(win, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("edit-pred-dismiss")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Esc")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dismiss_edit_prediction(cx);
+                                    })),
+                            )
+                    })),
+            )
+            .child(body);
+        if let Some(ref font) = self.config.editor.font_family {
+            card = card.font_family(font.clone());
+        }
+        Some(card.into_any_element())
+    }
+
     #[expect(clippy::too_many_lines)]
     pub(crate) fn render_pane_node(
         &self,
@@ -466,7 +574,7 @@ impl FolioShell {
                 let has_drag = cx.has_active_drag();
 
                 let body = match active {
-                    Some(PaneTab::Document(_)) => {
+                    Some(PaneTab::Document(doc_id)) => {
                         if let Some(pe) = self.pane_editors.get(&pane_id) {
                             let mut editor_el = Editor::new(&pe.editor)
                                 .bordered(false)
@@ -475,7 +583,37 @@ impl FolioShell {
                             if let Some(ref family) = self.config.editor.font_family {
                                 editor_el = editor_el.font_family(family.clone());
                             }
-                            editor_el.into_any_element()
+                            let prediction_card = is_focused
+                                .then(|| self.render_edit_prediction_card(doc_id, cx))
+                                .flatten();
+                            div()
+                                .relative()
+                                .size_full()
+                                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                    if ev.keystroke.modifiers.alt && ev.keystroke.key == "\\" {
+                                        this.trigger_edit_prediction_manual(cx);
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                    if this.edit_prediction_suggestion.is_some() {
+                                        if ev.keystroke.key.eq_ignore_ascii_case("tab")
+                                            && !ev.keystroke.modifiers.shift
+                                            && !ev.keystroke.modifiers.control
+                                            && !ev.keystroke.modifiers.alt
+                                        {
+                                            if this.accept_edit_prediction(window, cx) {
+                                                cx.stop_propagation();
+                                            }
+                                        } else if ev.keystroke.key.eq_ignore_ascii_case("escape")
+                                            && this.dismiss_edit_prediction(cx)
+                                        {
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                }))
+                                .child(editor_el)
+                                .children(prediction_card)
+                                .into_any_element()
                         } else {
                             div().size_full().into_any_element()
                         }

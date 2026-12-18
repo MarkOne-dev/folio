@@ -426,3 +426,12 @@ pub const SETTINGS_CAT_AGENT: MessageKey = MessageKey::from_static("settings.cat
 /// Settings label: Agent provider.
 pub const SETTINGS_AGENT_PROVIDER: MessageKey =
     MessageKey::from_static("settings.agent.provider");
+/// Setting label: AI edit prediction.
+pub const SETTINGS_EDITOR_EDIT_PREDICTION: MessageKey =
+    MessageKey::from_static("settings.editor.edit_prediction");
+/// Setting label: edit prediction provider.
+pub const SETTINGS_EDITOR_EDIT_PREDICTION_PROVIDER: MessageKey =
+    MessageKey::from_static("settings.editor.edit_prediction_provider");
+/// Setting label: edit prediction delay.
+pub const SETTINGS_EDITOR_EDIT_PREDICTION_DELAY: MessageKey =
+    MessageKey::from_static("settings.editor.edit_prediction_delay");

@@ -105,6 +105,7 @@ pub enum AutoSaveMode {
 }
 
 /// Editor behavior and typography settings.
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorConfig {
@@ -128,6 +129,14 @@ pub struct EditorConfig {
     pub auto_save_delay_ms: u32,
     /// Number of spaces per indentation tab stop.
     pub tab_size: u8,
+    /// Enable AI inline edit prediction while editing documents.
+    pub edit_prediction_enabled: bool,
+    /// Optional provider override for edit prediction (`None` = use active agent provider).
+    pub edit_prediction_provider: Option<String>,
+    /// Optional model override for edit prediction (`None` = provider default fast model).
+    pub edit_prediction_model: Option<String>,
+    /// Debounce delay in milliseconds before requesting an edit prediction.
+    pub edit_prediction_delay_ms: u32,
 }
 
 impl Default for EditorConfig {
@@ -143,6 +152,10 @@ impl Default for EditorConfig {
             auto_save_mode: AutoSaveMode::AfterDelay,
             auto_save_delay_ms: 500,
             tab_size: 4,
+            edit_prediction_enabled: false,
+            edit_prediction_provider: None,
+            edit_prediction_model: None,
+            edit_prediction_delay_ms: 450,
         }
     }
 }
