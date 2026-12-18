@@ -230,6 +230,23 @@ impl FolioShell {
                     });
                 }));
             }
+            if self.pdf_studio.open {
+                let rel_path = std::path::Path::new(doc_id.as_str());
+                let is_studio_doc = self.pdf_studio.style_template.as_deref() == Some(rel_path)
+                    || self.pdf_studio.entry_typ.as_deref() == Some(rel_path)
+                    || self
+                        .pdf_studio
+                        .entries
+                        .iter()
+                        .any(|e| e.relative_path.as_path() == rel_path)
+                    || matches!(
+                        rel_path.extension().and_then(|e| e.to_str()),
+                        Some("typ" | "md")
+                    );
+                if is_studio_doc {
+                    self.recompile_pdf_studio(cx);
+                }
+            }
             if self.config.editor.effective_auto_save_mode() == AutoSaveMode::AfterDelay {
                 let delay_ms = u64::from(self.config.editor.auto_save_delay_ms.clamp(250, 10_000));
                 self.autosave_task = Some(cx.spawn(async move |this, cx| {
