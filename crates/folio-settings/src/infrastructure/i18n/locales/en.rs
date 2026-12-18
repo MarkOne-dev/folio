@@ -298,4 +298,16 @@ pub fn english() -> InMemoryCatalog {
         .with_message(keys::AGENT_MIGRATION_CTA, "Migrate with Agent")
         .with_message(keys::SETTINGS_CAT_AGENT, "Agent")
         .with_message(keys::SETTINGS_AGENT_PROVIDER, "Provider")
+        .with_message(
+            keys::SETTINGS_EDITOR_EDIT_PREDICTION,
+            "AI edit prediction (Tab to accept)",
+        )
+        .with_message(
+            keys::SETTINGS_EDITOR_EDIT_PREDICTION_PROVIDER,
+            "Edit prediction provider",
+        )
+        .with_message(
+            keys::SETTINGS_EDITOR_EDIT_PREDICTION_DELAY,
+            "Edit prediction delay",
+        )
 }

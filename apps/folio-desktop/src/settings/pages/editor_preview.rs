@@ -190,6 +190,109 @@ impl FolioShell {
                             )
                             .keywords(["auto save", "delay", "ms"]),
                         ]),
+                    SettingGroup::new()
+                        .title("Edit Prediction")
+                        .description("Optional AI inline suggestions while writing (Alt+\\ on demand)")
+                        .items([
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_EDITOR_EDIT_PREDICTION,
+                                )),
+                                bind_switch(
+                                    &shell,
+                                    |this| this.config.editor.edit_prediction_enabled,
+                                    |this, val, _| {
+                                        this.config.editor.edit_prediction_enabled = val;
+                                        if !val {
+                                            this.edit_prediction_suggestion = None;
+                                            this.edit_prediction_loading = false;
+                                        }
+                                    },
+                                )
+                                .default_value(false),
+                            )
+                            .keywords(["prediction", "autocomplete", "ai", "tab"]),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_EDITOR_EDIT_PREDICTION_PROVIDER,
+                                )),
+                                bind_dropdown_ctx(
+                                    &shell,
+                                    vec![
+                                        (
+                                            SharedString::from("agent"),
+                                            SharedString::from("Use Agent Provider"),
+                                        ),
+                                        (
+                                            SharedString::from("ollama"),
+                                            SharedString::from("Ollama (Local)"),
+                                        ),
+                                        (
+                                            SharedString::from("gemini"),
+                                            SharedString::from("Gemini (Flash)"),
+                                        ),
+                                        (
+                                            SharedString::from("openai"),
+                                            SharedString::from("OpenAI"),
+                                        ),
+                                        (
+                                            SharedString::from("anthropic"),
+                                            SharedString::from("Anthropic"),
+                                        ),
+                                        (
+                                            SharedString::from("open_router"),
+                                            SharedString::from("OpenRouter"),
+                                        ),
+                                    ],
+                                    false,
+                                    |this| {
+                                        SharedString::from(
+                                            this.config
+                                                .editor
+                                                .edit_prediction_provider
+                                                .clone()
+                                                .unwrap_or_else(|| "agent".to_owned()),
+                                        )
+                                    },
+                                    |this, val, _| {
+                                        this.config.editor.edit_prediction_provider =
+                                            if val.as_ref() == "agent" {
+                                                None
+                                            } else {
+                                                Some(val.to_string())
+                                            };
+                                    },
+                                )
+                                .default_value("agent"),
+                            )
+                            .keywords(["prediction", "provider", "ollama", "gemini"]),
+                            SettingItem::new(
+                                self.t(&LocalizedMessage::new(
+                                    keys::SETTINGS_EDITOR_EDIT_PREDICTION_DELAY,
+                                )),
+                                bind_number(
+                                    &shell,
+                                    NumberFieldOptions {
+                                        min: 150.0,
+                                        max: 3000.0,
+                                        step: 50.0,
+                                    },
+                                    |this| f64::from(this.config.editor.edit_prediction_delay_ms),
+                                    |this, val| {
+                                        #[expect(
+                                            clippy::cast_possible_truncation,
+                                            clippy::cast_sign_loss
+                                        )]
+                                        {
+                                            this.config.editor.edit_prediction_delay_ms =
+                                                (val.round() as u32).clamp(150, 3000);
+                                        }
+                                    },
+                                )
+                                .default_value(450.0),
+                            )
+                            .keywords(["prediction", "delay", "debounce", "ms"]),
+                        ]),
                 ]);
 
         let preview_page =

@@ -343,4 +343,16 @@ pub fn spanish() -> InMemoryCatalog {
         .with_message(keys::AGENT_MIGRATION_CTA, "Migrar con Agente")
         .with_message(keys::SETTINGS_CAT_AGENT, "Agente")
         .with_message(keys::SETTINGS_AGENT_PROVIDER, "Proveedor")
+        .with_message(
+            keys::SETTINGS_EDITOR_EDIT_PREDICTION,
+            "Predicción de edición con IA (Tab para aceptar)",
+        )
+        .with_message(
+            keys::SETTINGS_EDITOR_EDIT_PREDICTION_PROVIDER,
+            "Proveedor de predicción",
+        )
+        .with_message(
+            keys::SETTINGS_EDITOR_EDIT_PREDICTION_DELAY,
+            "Retardo de predicción",
+        )
 }

@@ -259,6 +259,7 @@ impl FolioShell {
                     });
                 }));
             }
+            self.schedule_edit_prediction(&doc_id, pane_id, cx);
             cx.notify();
         }
     }
