@@ -15,6 +15,17 @@ use gpui_kit::{
     div, img, px,
 };
 
+/// A single rendered preview page with its intrinsic typographic dimensions.
+#[derive(Clone)]
+pub struct PreviewRenderedPage {
+    /// Cached SVG image handle for GPUI rendering.
+    pub image: Arc<Image>,
+    /// Page width in typographic points.
+    pub width_pt: f32,
+    /// Page height in typographic points.
+    pub height_pt: f32,
+}
+
 /// Current content displayed inside the preview pane.
 #[derive(Clone, Default)]
 pub enum PreviewContent {
@@ -26,7 +37,7 @@ pub enum PreviewContent {
     /// Live Markdown source pre-parsed into segments (with Pandoc image attrs stripped).
     Markdown(Arc<[MarkdownSegment]>),
     /// Compiled SVG pages produced by a document engine such as Typst.
-    Pages(Vec<Arc<Image>>),
+    Pages(Vec<PreviewRenderedPage>),
     /// No registered preview engine supports the active format.
     Unsupported,
     /// Required external compiler toolchain is not installed.
@@ -42,17 +53,27 @@ impl PreviewContent {
     /// Converts engine preview pages into GPU-cacheable SVG [`Image`] handles.
     #[must_use]
     pub fn from_pages(pages: &[PreviewPage]) -> Self {
-        let images = pages
+        let rendered = pages
             .iter()
             .filter_map(|page| match page.content() {
-                RenderedContent::Svg(svg) => Some(Arc::new(Image::from_bytes(
-                    ImageFormat::Svg,
-                    svg.as_bytes().to_vec(),
-                ))),
+                RenderedContent::Svg(svg) => {
+                    #[expect(clippy::cast_possible_truncation)]
+                    let w = page.width_pt() as f32;
+                    #[expect(clippy::cast_possible_truncation)]
+                    let h = page.height_pt() as f32;
+                    Some(PreviewRenderedPage {
+                        image: Arc::new(Image::from_bytes(
+                            ImageFormat::Svg,
+                            svg.as_bytes().to_vec(),
+                        )),
+                        width_pt: if w > 1.0 { w } else { 595.28 },
+                        height_pt: if h > 1.0 { h } else { 841.89 },
+                    })
+                }
                 RenderedContent::Rgba { .. } => None,
             })
             .collect();
-        Self::Pages(images)
+        Self::Pages(rendered)
     }
 }
 
@@ -683,19 +704,44 @@ pub fn render_preview_pane(
                     .overflow_y_scroll()
                     .bg(cx.theme().muted);
 
-                for (index, image) in pages.iter().enumerate() {
+                let total = pages.len();
+                for (index, page) in pages.iter().enumerate() {
                     let page_id = format!("preview-page-{index}");
+                    let scale = 640.0_f32 / page.width_pt.max(1.0);
+                    let card_w = page.width_pt * scale;
+                    let card_h = page.height_pt * scale;
                     stack = stack.child(
                         div()
                             .id(gpui_kit::ElementId::Name(page_id.into()))
-                            .w_full()
-                            .max_w(px(720.0))
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded(cx.theme().radius)
-                            .overflow_hidden()
-                            .child(img(ImageSource::Image(Arc::clone(image))).w_full()),
+                            .flex_shrink_0()
+                            .v_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(card_w))
+                                    .h(px(card_h))
+                                    .bg(gpui_kit::rgb(0x00FF_FFFF))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .rounded(cx.theme().radius)
+                                    .shadow_sm()
+                                    .overflow_hidden()
+                                    .child(
+                                        img(ImageSource::Image(Arc::clone(&page.image)))
+                                            .size_full(),
+                                    ),
+                            )
+                            .children((total > 1).then(|| {
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{} / {total}", index + 1))
+                            })),
                     );
                 }
 
