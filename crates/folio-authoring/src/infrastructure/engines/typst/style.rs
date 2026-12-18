@@ -805,7 +805,7 @@ fn parse_margin_preset(raw: &str) -> Option<MarginPreset> {
     None
 }
 
-/// Parses active `@preview/<id>` or `// folio-design:<id>:start` blocks in `style_src`.
+/// Parses active `// folio-design:<id>:start` or `#import "presets/<id>.typ"` blocks in `style_src`.
 #[must_use]
 pub fn parse_active_design_libraries(style_src: &str) -> BTreeSet<String> {
     let mut active = BTreeSet::new();
@@ -815,8 +815,8 @@ pub fn parse_active_design_libraries(style_src: &str) -> BTreeSet<String> {
             && let Some(id) = rest.strip_suffix(":start")
         {
             active.insert(id.trim().to_owned());
-        } else if let Some(rest) = trimmed.strip_prefix("#import \"@preview/")
-            && let Some((id, _)) = rest.split_once(':')
+        } else if let Some(rest) = trimmed.strip_prefix("#import \"presets/")
+            && let Some((id, _)) = rest.split_once(".typ\"")
         {
             active.insert(id.trim().to_owned());
         }

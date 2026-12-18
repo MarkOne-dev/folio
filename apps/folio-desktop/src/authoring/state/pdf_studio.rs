@@ -11,7 +11,7 @@ use folio_authoring::typst::{
     toggle_design_library_in_style, update_entry_typ, update_style_typ,
 };
 use folio_extensions::infrastructure::design_registry::{
-    build_engine_category_sample, design_preview_cache_path, extract_typst_example_from_readme,
+    DesignLibraryPackage, design_preview_cache_path, download_design_preset_source,
     fetch_design_catalog,
 };
 use folio_authoring::workspace::Workspace;
@@ -77,6 +77,9 @@ impl FolioShell {
         self.active_diff = None;
         self.selected_commit = None;
         self.recompile_pdf_studio(cx);
+        if self.design_catalog.is_empty() {
+            self.refresh_design_catalog(cx);
+        }
         cx.notify();
     }
 
@@ -820,15 +823,22 @@ impl FolioShell {
         self.pdf_studio.design_refreshing = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let pkgs = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move { fetch_design_catalog() })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.design_refreshing = false;
                 shell.pdf_studio.design_refreshing = false;
-                shell.design_catalog.clone_from(&pkgs);
-                shell.pdf_studio.design_catalog = pkgs;
+                match res {
+                    Ok(pkgs) => {
+                        shell.design_catalog.clone_from(&pkgs);
+                        shell.pdf_studio.design_catalog = pkgs;
+                    }
+                    Err(err) => {
+                        shell.pdf_studio.error = Some(err.to_string());
+                    }
+                }
                 cx.notify();
             });
         })
@@ -847,31 +857,88 @@ impl FolioShell {
         let Some(ws) = &mut self.workspace else {
             return;
         };
+        let ws_root = ws.root().to_path_buf();
         let style_rel = self
             .pdf_studio
             .style_template
             .clone()
             .unwrap_or_else(|| PathBuf::from("templates/style.typ"));
-        let disk_path = ws.root().join(&style_rel);
-        let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
         let enable = !self.pdf_studio.active_design_libs.contains(&pkg.id);
-        let updated =
-            toggle_design_library_in_style(&current, &pkg.id, &pkg.style_snippet, enable);
-        if let Some(parent) = disk_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Err(err) = std::fs::write(&disk_path, &updated) {
-            self.pdf_studio.error = Some(format!("Failed updating {}: {err}", style_rel.display()));
+
+        if !enable {
+            let disk_path = ws_root.join(&style_rel);
+            let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
+            let updated = toggle_design_library_in_style(&current, &pkg.id, "", false);
+            let _ = std::fs::write(&disk_path, &updated);
+            let style_dir = disk_path.parent().unwrap_or(&ws_root);
+            let ext = if pkg.engine == "latex" { "sty" } else { "typ" };
+            let _ = std::fs::remove_file(style_dir.join("presets").join(format!("{}.{ext}", pkg.id)));
+            let _ = ws.open_document(&style_rel);
+            self.pdf_studio.active_design_libs = parse_active_design_libraries(&updated);
+            self.recompile_pdf_studio(cx);
             cx.notify();
             return;
         }
-        let _ = ws.open_document(&style_rel);
-        self.pdf_studio.active_design_libs = parse_active_design_libraries(&updated);
-        if self.pdf_studio.style_template.is_none() {
-            self.pdf_studio.style_template = Some(style_rel);
-        }
-        self.recompile_pdf_studio(cx);
-        cx.notify();
+
+        let pkg_bg = pkg.clone();
+        cx.spawn(async move |this, cx| {
+            let src_res = cx
+                .background_executor()
+                .spawn(async move { download_design_preset_source(&pkg_bg) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let source = match src_res {
+                    Ok(s) => s,
+                    Err(err) => {
+                        shell.pdf_studio.error = Some(err.to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
+                let Some(ws) = &mut shell.workspace else {
+                    return;
+                };
+                let disk_path = ws.root().join(&style_rel);
+                let style_dir = disk_path.parent().unwrap_or_else(|| ws.root());
+                let presets_dir = style_dir.join("presets");
+                let _ = std::fs::create_dir_all(&presets_dir);
+                let ext = if pkg.engine == "latex" { "sty" } else { "typ" };
+                if let Err(err) = std::fs::write(presets_dir.join(format!("{}.{ext}", pkg.id)), source) {
+                    shell.pdf_studio.error = Some(format!("Failed writing preset: {err}"));
+                    cx.notify();
+                    return;
+                }
+                if pkg.engine == "typst" {
+                    let current = std::fs::read_to_string(&disk_path).unwrap_or_default();
+                    let updated = toggle_design_library_in_style(
+                        &current,
+                        &pkg.id,
+                        &pkg.import_statement(),
+                        true,
+                    );
+                    if let Some(parent) = disk_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Err(err) = std::fs::write(&disk_path, &updated) {
+                        shell.pdf_studio.error = Some(format!("Failed updating {}: {err}", style_rel.display()));
+                        cx.notify();
+                        return;
+                    }
+                    let _ = ws.open_document(&style_rel);
+                    shell.pdf_studio.active_design_libs = parse_active_design_libraries(&updated);
+                    if shell.pdf_studio.style_template.is_none() {
+                        shell.pdf_studio.style_template = Some(style_rel);
+                    }
+                    shell.recompile_pdf_studio(cx);
+                } else {
+                    shell.pdf_studio.active_design_libs.insert(pkg.id.clone());
+                    shell.pdf_studio.status_note =
+                        Some(format!("Saved LaTeX preset presets/{}.sty", pkg.id));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn ensure_design_preview(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
@@ -891,12 +958,11 @@ impl FolioShell {
             .insert(pkg_id.to_owned(), DesignPreviewEntry::Loading);
         cx.notify();
 
-        let typst_bin = self.engine_binary_slot("typst");
         let id_key = pkg.id.clone();
         cx.spawn(async move |this, cx| {
             let bytes_opt = cx
                 .background_executor()
-                .spawn(async move { load_or_render_design_preview(&pkg, &typst_bin) })
+                .spawn(async move { load_design_preview_png(&pkg) })
                 .await;
 
             let _ = this.update(cx, |shell, cx| {
@@ -919,11 +985,8 @@ impl FolioShell {
     }
 }
 
-fn load_or_render_design_preview(
-    pkg: &folio_extensions::infrastructure::design_registry::DesignLibraryPackage,
-    typst_bin: &std::sync::Arc<std::sync::RwLock<Option<PathBuf>>>,
-) -> Option<Vec<u8>> {
-    let cache_path = design_preview_cache_path(&pkg.engine_id, &pkg.id, &pkg.version);
+fn load_design_preview_png(pkg: &DesignLibraryPackage) -> Option<Vec<u8>> {
+    let cache_path = design_preview_cache_path(&pkg.engine, &pkg.id, &pkg.version);
     if let Ok(existing) = std::fs::read(&cache_path)
         && !existing.is_empty()
     {
@@ -933,79 +996,20 @@ fn load_or_render_design_preview(
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let bin_opt = typst_bin.read().ok().and_then(|g| g.clone());
-    if let Some(snippet) = pkg.example_snippet.as_deref()
-        && let Some(bin) = bin_opt.as_deref()
-        && let Some(rendered) = render_typst_snippet_to_png(bin, snippet)
-    {
-        let _ = std::fs::write(&cache_path, &rendered);
-        return Some(rendered);
-    }
-
     let client = reqwest::blocking::Client::builder()
         .user_agent("Folio-IDE/1.0")
-        .timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(8))
         .build()
-        .ok();
-
-    if let Some(url) = pkg.preview_url.as_deref()
-        && let Some(c) = client.as_ref()
-        && let Ok(resp) = c.get(url).send()
-        && resp.status().is_success()
-        && let Ok(bytes) = resp.bytes()
-        && !bytes.is_empty()
-    {
-        let vec = bytes.to_vec();
-        let _ = std::fs::write(&cache_path, &vec);
-        return Some(vec);
-    }
-
-    if let Some(bin) = bin_opt.as_deref() {
-        if let Some(c) = client.as_ref() {
-            let readme_url = format!(
-                "https://raw.githubusercontent.com/typst/packages/main/packages/preview/{}/{}/README.md",
-                pkg.id, pkg.version
-            );
-            if let Ok(resp) = c.get(&readme_url).send()
-                && resp.status().is_success()
-                && let Ok(readme) = resp.text()
-                && let Some(snippet) =
-                    extract_typst_example_from_readme(&readme, &pkg.id, &pkg.version)
-                && let Some(rendered) = render_typst_snippet_to_png(bin, &snippet)
-            {
-                let _ = std::fs::write(&cache_path, &rendered);
-                return Some(rendered);
-            }
-        }
-
-        if let Some(sample) = build_engine_category_sample(&pkg.engine_id, pkg.category, pkg)
-            && let Some(rendered) = render_typst_snippet_to_png(bin, &sample)
-        {
-            let _ = std::fs::write(&cache_path, &rendered);
-            return Some(rendered);
-        }
-    }
-
-    None
-}
-
-fn render_typst_snippet_to_png(typst_bin: &Path, snippet: &str) -> Option<Vec<u8>> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new(typst_bin)
-        .args(["compile", "--format", "png", "--ppi", "120", "-", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
         .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(snippet.as_bytes());
-    }
-    let output = child.wait_with_output().ok()?;
-    if !output.status.success() || output.stdout.is_empty() {
+    let resp = client.get(pkg.preview_url()).send().ok()?;
+    if !resp.status().is_success() {
         return None;
     }
-    Some(output.stdout)
+    let bytes = resp.bytes().ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let vec = bytes.to_vec();
+    let _ = std::fs::write(&cache_path, &vec);
+    Some(vec)
 }

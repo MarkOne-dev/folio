@@ -4,9 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use folio_extensions::infrastructure::design_registry::{
-    DesignLibraryPackage, DesignPackageCategory,
-};
+use folio_extensions::infrastructure::design_registry::DesignLibraryPackage;
 
 use folio_authoring::typst::{
     CalloutStyle, CompiledPdfDocument, HeadingStyle,
@@ -155,8 +153,10 @@ pub struct PdfStudioState {
     pub design_refreshing: bool,
     /// Search filter query in Design tab.
     pub design_filter: String,
+    /// Engine filter in Design tab (`None` = All, `Some("typst")`, `Some("latex")`).
+    pub design_engine_filter: Option<String>,
     /// Category filter in Design tab (`None` = All).
-    pub design_category_filter: Option<DesignPackageCategory>,
+    pub design_category_filter: Option<String>,
     /// Show only active design libraries in Design tab.
     pub design_only_active: bool,
     /// Lazy disk-cached visual previews for Typst Universe packages keyed by package ID.
@@ -305,8 +305,10 @@ pub struct PdfLayoutCallbacks {
     pub toggle_design_lib: PdfActionCb<String>,
     /// Refresh Typst Universe design libraries catalog.
     pub refresh_design_catalog: PdfClickCb,
+    /// Set engine filter in Design tab (`None` = All, `Some("typst")`, `Some("latex")`).
+    pub set_design_engine: PdfActionCb<Option<String>>,
     /// Set category filter in Design tab (`None` = All).
-    pub set_design_category: PdfActionCb<Option<DesignPackageCategory>>,
+    pub set_design_category: PdfActionCb<Option<String>>,
     /// Toggle "Active only" filter in Design tab.
     pub toggle_design_only_active: PdfClickCb,
     /// Trigger lazy background preview loading/rendering for a design package ID.
