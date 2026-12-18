@@ -53,6 +53,32 @@ impl FolioShell {
         cx.notify();
     }
 
+    pub(crate) fn run_command_in_bottom_terminal(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bottom_terminals.is_empty() {
+            self.spawn_bottom_terminal_tab(Some(window), cx);
+        } else {
+            self.terminal_open = true;
+            self.diagnostics_open = false;
+            if let Some(tab) = self.bottom_terminals.get(self.active_bottom_terminal)
+                && let Some(session) = self.pty_sessions.get(&tab.id)
+            {
+                session.focus_handle.focus(window, cx);
+            }
+        }
+        if let Some(tab) = self.bottom_terminals.get(self.active_bottom_terminal)
+            && let Some(session) = self.pty_sessions.get_mut(&tab.id)
+        {
+            let line = format!("{command}\n");
+            session.write_bytes(line.as_bytes());
+        }
+        cx.notify();
+    }
+
     pub(crate) fn close_bottom_terminal_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx >= self.bottom_terminals.len() {
             return;

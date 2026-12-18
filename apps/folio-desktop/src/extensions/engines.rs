@@ -10,12 +10,13 @@ use folio_extensions::infrastructure::engine_registry::{
     EngineInstallProgress, EngineInstallStage, EngineRegistryPackage, EngineToolchainSource,
     ResolvedEngineToolchain, fetch_engine_catalog, fetch_engine_releases_for_repo,
     install_engine_toolchain_with_progress, list_installed_engine_versions, resolve_active_engine,
-    uninstall_engine_toolchain,
+    system_install_command, uninstall_engine_toolchain,
 };
 use folio_settings::config::EngineToolchainConfig;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::progress::{Progress, ProgressCircle};
 use gpui_kit::component::skeleton::Skeleton;
@@ -698,6 +699,52 @@ impl FolioShell {
                                     );
                                 })),
                             )
+                            .children(system_install_command(&pkg.id).map(|sys| {
+                                let pkg_id_sys = pkg.id.clone();
+                                let sys_cmd = sys.install_command.clone();
+                                let os_label = sys.os_label;
+                                let manager = sys.manager;
+                                let btn = Button::new(ElementId::Name(
+                                    format!("engine-sys-pkg-{pkg_id_sys}").into(),
+                                ))
+                                .outline()
+                                .xsmall()
+                                .icon(LucideIcon::Terminal)
+                                .label(manager)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.settings_open = false;
+                                    this.run_command_in_bottom_terminal(&sys_cmd, window, cx);
+                                }));
+                                let hover_cmd = sys.install_command;
+                                HoverCard::new(ElementId::Name(
+                                    format!("engine-sys-hover-{pkg_id_sys}").into(),
+                                ))
+                                .trigger(btn)
+                                .content(move |_, _, cx| {
+                                    div()
+                                        .v_flex()
+                                        .gap_1()
+                                        .p_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().foreground)
+                                                .child(format!("Install via {os_label} ({manager})")),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded(cx.theme().radius)
+                                                .bg(cx.theme().muted)
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(hover_cmd.clone()),
+                                        )
+                                        .into_any_element()
+                                })
+                            }))
                             .child(
                                 Button::new(ElementId::Name(
                                     format!("engine-browse-{}", pkg.id).into(),
