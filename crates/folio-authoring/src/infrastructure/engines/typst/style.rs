@@ -829,6 +829,48 @@ pub fn parse_active_design_libraries(style_src: &str) -> BTreeSet<String> {
     active
 }
 
+/// Removes any `// folio-design:<id>:start` or `// folio-slot:<cat>:start:<id>` blocks
+/// whose `presets/<id>.typ` file does not exist inside `style_dir`.
+#[must_use]
+pub fn prune_missing_preset_imports(style_src: &str, style_dir: &Path) -> String {
+    let mut out = Vec::new();
+    let mut skip_until: Option<String> = None;
+
+    for line in style_src.lines() {
+        let trimmed = line.trim();
+        if let Some(end_marker) = &skip_until {
+            if trimmed == end_marker {
+                skip_until = None;
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("// folio-design:")
+            && let Some(id) = rest.strip_suffix(":start")
+        {
+            let id = id.trim();
+            if !style_dir.join("presets").join(format!("{id}.typ")).is_file() {
+                skip_until = Some(format!("// folio-design:{id}:end"));
+                continue;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("// folio-slot:")
+            && let Some((cat, id)) = rest.split_once(":start:")
+        {
+            let id = id.trim();
+            if !style_dir.join("presets").join(format!("{id}.typ")).is_file() {
+                skip_until = Some(format!("// folio-slot:{}:end", cat.trim()));
+                continue;
+            }
+        }
+        out.push(line);
+    }
+
+    let mut joined = out.join("\n");
+    if style_src.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 /// Applies or removes an exclusive global design slot for `category` inside `style_src`.
 ///
 /// Replaces any previous preset in the same `category` slot and returns `(updated_src, replaced_pkg_id)`.
@@ -844,24 +886,30 @@ pub fn apply_design_slot_in_style(
 ) -> (String, Option<String>) {
     let slot_prefix = format!("// folio-slot:{category}:start:");
     let end_marker = format!("// folio-slot:{category}:end");
+    let legacy_start = format!("// folio-design:{pkg_id}:start");
+    let legacy_end = format!("// folio-design:{pkg_id}:end");
     let mut replaced_id: Option<String> = None;
 
     let mut cleaned = Vec::new();
-    let mut skipping = false;
+    let mut skip_end: Option<String> = None;
     for line in style_src.lines() {
         let trimmed = line.trim();
+        if let Some(marker) = &skip_end {
+            if trimmed == marker {
+                skip_end = None;
+            }
+            continue;
+        }
         if let Some(prev_id) = trimmed.strip_prefix(&slot_prefix) {
             let prev = prev_id.trim();
             if !prev.is_empty() && prev != pkg_id {
                 replaced_id = Some(prev.to_owned());
             }
-            skipping = true;
+            skip_end = Some(end_marker.clone());
             continue;
         }
-        if skipping {
-            if trimmed == end_marker {
-                skipping = false;
-            }
+        if trimmed == legacy_start {
+            skip_end = Some(legacy_end.clone());
             continue;
         }
         cleaned.push(line);
