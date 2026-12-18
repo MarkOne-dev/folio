@@ -2,8 +2,8 @@
 
 use crate::authoring::pane_tree::PaneId;
 use crate::authoring::preview::{
-    MarkdownSegment, PreviewContent, TypstBlockRender, extract_remote_image_urls,
-    parse_markdown_segments,
+    MarkdownSegment, PreviewContent, PreviewImageContext, TypstBlockRender,
+    extract_remote_image_urls, parse_markdown_segments,
 };
 use crate::avatars::{AvatarEntry, fetch_remote_image_cached};
 use crate::shell::FolioShell;
@@ -20,10 +20,11 @@ use folio_kernel::{
 use folio_settings::config::{AutoSaveMode, PreviewModePreference};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::gpui::{
-    ClickEvent, Context, SharedString,
+    ClickEvent, Context, ScrollHandle, SharedString,
     Window, point, px,
 };
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::build_typst_resolver;
@@ -259,6 +260,62 @@ impl FolioShell {
                 }));
             }
             cx.notify();
+        }
+    }
+
+    pub(crate) fn set_preview_zoom(
+        &mut self,
+        next_pct: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped = next_pct.clamp(25, 250);
+        self.preview_zoom_pct = clamped;
+        self.syncing_preview_zoom = true;
+        self.preview_zoom_input.update(cx, |state, cx| {
+            state.set_value(clamped.to_string(), window, cx);
+        });
+        self.syncing_preview_zoom = false;
+        cx.notify();
+    }
+
+    pub(crate) fn build_preview_image_context(
+        &self,
+        doc_dir: Option<PathBuf>,
+        workspace_root: Option<PathBuf>,
+        scroll_handle: ScrollHandle,
+        cx: &Context<Self>,
+    ) -> PreviewImageContext {
+        let ent_out = cx.entity();
+        let ent_in = cx.entity();
+        let ent_reset = cx.entity();
+        PreviewImageContext {
+            doc_dir,
+            workspace_root,
+            remote_images: Arc::clone(&self.markdown_remote_images),
+            typst_blocks: Arc::clone(&self.typst_block_cache),
+            scroll_handle,
+            font_family: self.config.preview.font_family.clone(),
+            font_size_px: self.config.preview.font_size_px,
+            zoom_pct: self.preview_zoom_pct,
+            zoom_input: Some(self.preview_zoom_input.clone()),
+            on_zoom_out: Some(Rc::new(move |_, window, app| {
+                ent_out.update(app, |this, cx| {
+                    let next = this.preview_zoom_pct.saturating_sub(25);
+                    this.set_preview_zoom(next, window, cx);
+                });
+            })),
+            on_zoom_in: Some(Rc::new(move |_, window, app| {
+                ent_in.update(app, |this, cx| {
+                    let next = this.preview_zoom_pct.saturating_add(25);
+                    this.set_preview_zoom(next, window, cx);
+                });
+            })),
+            on_zoom_reset: Some(Rc::new(move |_, window, app| {
+                ent_reset.update(app, |this, cx| {
+                    this.set_preview_zoom(100, window, cx);
+                });
+            })),
         }
     }
 
