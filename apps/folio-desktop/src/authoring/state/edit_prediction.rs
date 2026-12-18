@@ -5,7 +5,9 @@ use crate::shell::FolioShell;
 use folio_agent::infrastructure::edit_prediction::{
     EditPredictionContext, EditPredictionSuggestion, predict_edit,
 };
-use folio_agent::infrastructure::provider::{AgentProviderKind, ProviderRequestConfig};
+use folio_agent::infrastructure::provider::{
+    AgentProviderKind, ProviderRequestConfig, discover_provider_models,
+};
 use folio_kernel::DocumentId;
 use gpui_kit::gpui::{Context, Window};
 
@@ -57,7 +59,33 @@ impl FolioShell {
         self.request_edit_prediction_now(&doc_id, pane_id, generation, cx);
     }
 
-    fn resolve_edit_prediction_provider(&self) -> ProviderRequestConfig {
+    pub(crate) fn refresh_edit_prediction_models(&mut self, cx: &mut Context<Self>) {
+        if self.configured_agent_providers().is_empty() {
+            self.edit_prediction_discovered_models.clear();
+            cx.notify();
+            return;
+        }
+        let cfg = self.resolve_edit_prediction_provider();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(discover_provider_models(&cfg));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rx.recv() })
+                .await;
+            if let Ok(Ok(models)) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.edit_prediction_discovered_models = models;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn resolve_edit_prediction_provider(&self) -> ProviderRequestConfig {
         let mut cfg = self.resolve_agent_provider_config();
         if let Some(provider_id) = self
             .config

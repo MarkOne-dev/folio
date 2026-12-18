@@ -612,6 +612,7 @@ impl FolioShell {
             edit_prediction_loading: false,
             edit_prediction_generation: 0,
             edit_prediction_task: None,
+            edit_prediction_discovered_models: Vec::new(),
             lsp_clients: HashMap::new(),
             lsp_event_tx,
             lsp_event_rx,
