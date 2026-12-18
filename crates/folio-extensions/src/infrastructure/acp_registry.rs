@@ -687,22 +687,22 @@ pub fn install_acp_agent(agent: &AcpRegistryAgent) -> Result<AcpResolvedCommand,
             .bytes()
             .map_err(|err| DomainError::Infrastructure(format!("Read archive failed: {err}")))?;
 
-        let archive_name = if Path::new(&bin.archive)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        {
-            "archive.zip"
-        } else {
-            "archive.tar.gz"
-        };
-        let archive_path = dest_dir.join(archive_name);
-        fs::write(&archive_path, &bytes)?;
-
-        extract_archive(&archive_path, &dest_dir)?;
-        let _ = fs::remove_file(&archive_path);
-
         let rel_cmd = bin.cmd.trim_start_matches("./");
         let cmd_path = dest_dir.join(rel_cmd);
+        match detect_archive_kind(&bin.archive) {
+            AcpArchiveKind::RawBinary => {
+                if let Some(parent) = cmd_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&cmd_path, &bytes)?;
+            }
+            kind => {
+                let archive_path = dest_dir.join(kind.temp_filename());
+                fs::write(&archive_path, &bytes)?;
+                extract_archive(&archive_path, &dest_dir, kind)?;
+                let _ = fs::remove_file(&archive_path);
+            }
+        }
         if !cmd_path.is_file() {
             return Err(DomainError::Validation(format!(
                 "Expected executable '{}' not found after extraction",
@@ -755,24 +755,87 @@ pub fn remove_acp_agent(id: &str) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), DomainError> {
-    let is_zip = archive_path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    let status = if is_zip {
-        Command::new("unzip")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcpArchiveKind {
+    Zip,
+    TarGz,
+    TarBz2,
+    TarXz,
+    RawBinary,
+}
+
+impl AcpArchiveKind {
+    const fn temp_filename(self) -> &'static str {
+        match self {
+            Self::Zip => "archive.zip",
+            Self::TarGz => "archive.tar.gz",
+            Self::TarBz2 => "archive.tar.bz2",
+            Self::TarXz => "archive.tar.xz",
+            Self::RawBinary => "binary",
+        }
+    }
+}
+
+fn detect_archive_kind(url: &str) -> AcpArchiveKind {
+    let clean = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    let ext = Path::new(&clean).extension().and_then(|e| e.to_str());
+    if ext.is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        AcpArchiveKind::Zip
+    } else if clean.ends_with(".tar.gz") || ext.is_some_and(|e| e.eq_ignore_ascii_case("tgz")) {
+        AcpArchiveKind::TarGz
+    } else if clean.ends_with(".tar.bz2") || ext.is_some_and(|e| e.eq_ignore_ascii_case("tbz2")) {
+        AcpArchiveKind::TarBz2
+    } else if clean.ends_with(".tar.xz") || ext.is_some_and(|e| e.eq_ignore_ascii_case("txz")) {
+        AcpArchiveKind::TarXz
+    } else {
+        AcpArchiveKind::RawBinary
+    }
+}
+
+fn extract_archive(
+    archive_path: &Path,
+    dest_dir: &Path,
+    kind: AcpArchiveKind,
+) -> Result<(), DomainError> {
+    let status = match kind {
+        AcpArchiveKind::Zip => match Command::new("unzip")
             .arg("-o")
             .arg(archive_path)
             .arg("-d")
             .arg(dest_dir)
-            .status()?
-    } else {
-        Command::new("tar")
+            .status()
+        {
+            Ok(s) => s,
+            Err(_) => Command::new("tar")
+                .arg("-xf")
+                .arg(archive_path)
+                .arg("-C")
+                .arg(dest_dir)
+                .status()?,
+        },
+        AcpArchiveKind::TarGz => Command::new("tar")
             .arg("-xzf")
             .arg(archive_path)
             .arg("-C")
             .arg(dest_dir)
-            .status()?
+            .status()?,
+        AcpArchiveKind::TarBz2 => Command::new("tar")
+            .arg("-xjf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(dest_dir)
+            .status()?,
+        AcpArchiveKind::TarXz => Command::new("tar")
+            .arg("-xJf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(dest_dir)
+            .status()?,
+        AcpArchiveKind::RawBinary => return Ok(()),
     };
     if !status.success() {
         return Err(DomainError::Validation(format!(
@@ -843,5 +906,38 @@ pub fn format_reset_countdown(iso_utc: &str) -> Option<String> {
         Some(format!("{total_hours}h {mins_rem}m"))
     } else {
         Some(format!("{mins_rem}m"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_archive_and_raw_binary_formats_across_acp_registry() {
+        assert_eq!(
+            detect_archive_kind("https://example.com/agent-linux-x86_64.tar.gz"),
+            AcpArchiveKind::TarGz
+        );
+        assert_eq!(
+            detect_archive_kind("https://example.com/goose-x86_64-unknown-linux-gnu.tar.bz2"),
+            AcpArchiveKind::TarBz2
+        );
+        assert_eq!(
+            detect_archive_kind("https://example.com/agent-win.zip"),
+            AcpArchiveKind::Zip
+        );
+        assert_eq!(
+            detect_archive_kind("https://example.com/duo-linux-x64"),
+            AcpArchiveKind::RawBinary
+        );
+        assert_eq!(
+            detect_archive_kind("https://example.com/cli_windows_x64.exe"),
+            AcpArchiveKind::RawBinary
+        );
+        assert_eq!(
+            detect_archive_kind("https://lookaside.example.com/download/?file=muse-aarch64-linux"),
+            AcpArchiveKind::RawBinary
+        );
     }
 }
