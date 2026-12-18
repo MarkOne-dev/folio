@@ -15,8 +15,8 @@ pub use cli_engine::{TypstCliEngine, missing_engine_error};
 pub use folio_kernel;
 pub use fonts::available_font_families;
 pub use style::{
-    ParsedEntryTyp, StyleCapabilities, discover_entry_typ, discover_style_template,
-    enable_folio_theme_in_style_typ, inspect_style_typ, parse_active_design_libraries,
-    parse_entry_typ, parse_style_typ, toggle_design_library_in_style, update_entry_typ,
-    update_style_typ, wrap_chapter_with_style,
+    ParsedEntryTyp, StyleCapabilities, apply_design_slot_in_style, discover_entry_typ,
+    discover_style_template, enable_folio_theme_in_style_typ, inspect_style_typ,
+    parse_active_design_libraries, parse_entry_typ, parse_style_typ,
+    toggle_design_library_in_style, update_entry_typ, update_style_typ, wrap_chapter_with_style,
 };

@@ -44,9 +44,20 @@ pub struct DesignLibraryPackage {
     /// Optional recommended font family (informational; never overrides user config).
     #[serde(default)]
     pub recommended_font: Option<String>,
+    /// `"slot"` (global `#show` style) or `"component"` (insertable block).
+    #[serde(default)]
+    pub apply_mode: String,
+    /// Exported Typst function name for slot presets (defaults to `"apply"`).
+    #[serde(default)]
+    pub apply_fn: Option<String>,
 }
 
 impl DesignLibraryPackage {
+    /// Returns `true` when this preset applies globally as an exclusive category slot.
+    #[must_use]
+    pub fn is_slot(&self) -> bool {
+        self.apply_mode == "slot"
+    }
     /// Full URL to download the preset source file (`preset.typ` / `preset.sty`).
     #[must_use]
     pub fn preset_url(&self) -> String {
@@ -113,7 +124,11 @@ pub fn load_cached_design_catalog() -> Vec<DesignLibraryPackage> {
     let Ok(raw) = fs::read_to_string(&path) else {
         return Vec::new();
     };
-    serde_json::from_str::<Vec<DesignLibraryPackage>>(&raw).unwrap_or_default()
+    let parsed = serde_json::from_str::<Vec<DesignLibraryPackage>>(&raw).unwrap_or_default();
+    if parsed.iter().any(|p| p.apply_mode.is_empty()) {
+        return Vec::new();
+    }
+    parsed
 }
 
 /// Persists the Folio Designs catalog to `~/.folio/cache/folio_designs_catalog.json`.
@@ -291,12 +306,16 @@ mod tests {
             "preset": "typst/tables/academic-table/preset.typ",
             "sample": "typst/tables/academic-table/sample.typ",
             "preview": "typst/tables/academic-table/preview.png",
-            "recommended_font": "Libertinus Serif"
+            "recommended_font": "Libertinus Serif",
+            "apply_mode": "slot",
+            "apply_fn": "apply"
           }
         ]"#;
         let parsed = parse_design_index_json(raw)?;
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].id, "academic-table");
+        assert!(parsed[0].is_slot());
+        assert_eq!(parsed[0].apply_fn.as_deref(), Some("apply"));
         assert_eq!(
             parsed[0].preview_url(),
             "https://markone-dev.github.io/folio-designs/typst/tables/academic-table/preview.png"

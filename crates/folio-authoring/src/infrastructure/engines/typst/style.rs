@@ -805,13 +805,18 @@ fn parse_margin_preset(raw: &str) -> Option<MarginPreset> {
     None
 }
 
-/// Parses active `// folio-design:<id>:start` or `#import "presets/<id>.typ"` blocks in `style_src`.
+/// Parses active `// folio-slot:<cat>:start:<id>`, `// folio-design:<id>:start`,
+/// or `#import "presets/<id>.typ"` blocks in `style_src`.
 #[must_use]
 pub fn parse_active_design_libraries(style_src: &str) -> BTreeSet<String> {
     let mut active = BTreeSet::new();
     for line in style_src.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("// folio-design:")
+        if let Some(rest) = trimmed.strip_prefix("// folio-slot:")
+            && let Some((_, id)) = rest.split_once(":start:")
+        {
+            active.insert(id.trim().to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("// folio-design:")
             && let Some(id) = rest.strip_suffix(":start")
         {
             active.insert(id.trim().to_owned());
@@ -822,6 +827,76 @@ pub fn parse_active_design_libraries(style_src: &str) -> BTreeSet<String> {
         }
     }
     active
+}
+
+/// Applies or removes an exclusive global design slot for `category` inside `style_src`.
+///
+/// Replaces any previous preset in the same `category` slot and returns `(updated_src, replaced_pkg_id)`.
+#[must_use]
+pub fn apply_design_slot_in_style(
+    style_src: &str,
+    category: &str,
+    pkg_id: &str,
+    apply_fn: &str,
+    theme: &str,
+    accent_hex: &str,
+    enable: bool,
+) -> (String, Option<String>) {
+    let slot_prefix = format!("// folio-slot:{category}:start:");
+    let end_marker = format!("// folio-slot:{category}:end");
+    let mut replaced_id: Option<String> = None;
+
+    let mut cleaned = Vec::new();
+    let mut skipping = false;
+    for line in style_src.lines() {
+        let trimmed = line.trim();
+        if let Some(prev_id) = trimmed.strip_prefix(&slot_prefix) {
+            let prev = prev_id.trim();
+            if !prev.is_empty() && prev != pkg_id {
+                replaced_id = Some(prev.to_owned());
+            }
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if trimmed == end_marker {
+                skipping = false;
+            }
+            continue;
+        }
+        cleaned.push(line);
+    }
+
+    let mut out = if enable {
+        let safe_cat: String = category
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let alias = format!("_slot_{safe_cat}");
+        let block = format!(
+            "  {slot_prefix}{pkg_id}\n  #import \"presets/{pkg_id}.typ\" as {alias}\n  #show: {alias}.{apply_fn}.with(theme: \"{theme}\", accent: rgb(\"{accent_hex}\"))\n  {end_marker}"
+        );
+        if let Some(body_idx) = cleaned.iter().rposition(|l| l.trim() == "body") {
+            let mut result_lines: Vec<String> =
+                cleaned[..body_idx].iter().map(|s| (*s).to_owned()).collect();
+            result_lines.push(block);
+            result_lines.extend(cleaned[body_idx..].iter().map(|s| (*s).to_owned()));
+            result_lines.join("\n")
+        } else {
+            let top_block = format!(
+                "{slot_prefix}{pkg_id}\n#import \"presets/{pkg_id}.typ\" as {alias}\n#show: {alias}.{apply_fn}.with(theme: \"{theme}\", accent: rgb(\"{accent_hex}\"))\n{end_marker}\n"
+            );
+            let rest = cleaned.join("\n");
+            format!("{top_block}{rest}")
+        }
+    } else {
+        cleaned.join("\n")
+    };
+
+    if style_src.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    (out, replaced_id)
 }
 
 /// Inserts or removes an idempotent `// folio-design:<id>:start` block in `style_src`.
@@ -953,6 +1028,37 @@ mod tests {
         let removed = toggle_design_library_in_style(&with_codly, "codly", "", false);
         assert!(!parse_active_design_libraries(&removed).contains("codly"));
         assert_eq!(removed, base);
+    }
+
+    #[test]
+    fn slot_replaces_previous_preset_in_same_category() {
+        let base = "#let project(title: \"\", body) = {\n  set text(size: 11pt)\n  body\n}\n";
+        let (step1, rep1) = apply_design_slot_in_style(
+            base,
+            "tables",
+            "academic-table",
+            "apply",
+            "light",
+            "#2563EB",
+            true,
+        );
+        assert!(rep1.is_none());
+        assert!(parse_active_design_libraries(&step1).contains("academic-table"));
+        assert!(step1.contains("#show: _slot_tables.apply.with("));
+
+        let (step2, rep2) = apply_design_slot_in_style(
+            &step1,
+            "tables",
+            "minimal-table",
+            "apply",
+            "light",
+            "#2563EB",
+            true,
+        );
+        assert_eq!(rep2.as_deref(), Some("academic-table"));
+        let active = parse_active_design_libraries(&step2);
+        assert!(active.contains("minimal-table"));
+        assert!(!active.contains("academic-table"));
     }
 
     #[test]

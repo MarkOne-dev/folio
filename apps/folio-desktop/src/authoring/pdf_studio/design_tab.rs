@@ -354,7 +354,7 @@ fn render_design_pkg_card(
                         .h_flex()
                         .items_center()
                         .gap_1()
-                        .children(is_active.then(|| {
+                        .children((is_active && !pkg.is_slot()).then(|| {
                             Button::new(ElementId::Name(
                                 format!("pdf-design-ins-{}-{}", pkg.engine, pkg.id).into(),
                             ))
@@ -395,6 +395,7 @@ fn render_design_pkg_card(
                 .text_size(px(10.0))
                 .text_color(cx.theme().muted_foreground)
                 .children((!pkg.style.is_empty()).then(|| div().child(pkg.style.clone())))
+                .child(div().child(if pkg.is_slot() { "slot" } else { "component" }))
                 .children(
                     pkg.recommended_font
                         .as_ref()
