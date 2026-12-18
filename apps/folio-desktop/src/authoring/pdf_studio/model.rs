@@ -313,6 +313,8 @@ pub struct PdfLayoutCallbacks {
     pub toggle_design_only_active: PdfClickCb,
     /// Trigger lazy background preview loading/rendering for a design package ID.
     pub ensure_design_preview: PdfActionCb<String>,
+    /// Download and insert a preset's sample snippet into the active/first document and recompile.
+    pub insert_design_sample: PdfActionCb<String>,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.

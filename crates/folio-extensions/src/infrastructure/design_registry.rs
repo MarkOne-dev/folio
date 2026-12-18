@@ -65,6 +65,15 @@ impl DesignLibraryPackage {
         )
     }
 
+    /// Full URL to download the sample snippet (`sample.typ` / `sample.tex`).
+    #[must_use]
+    pub fn sample_url(&self) -> String {
+        format!(
+            "{FOLIO_DESIGNS_BASE_URL}/{}",
+            self.sample.trim_start_matches('/')
+        )
+    }
+
     /// Import/include line injected into the project's template when activated.
     #[must_use]
     pub fn import_statement(&self) -> String {
@@ -202,6 +211,66 @@ pub fn download_design_preset_source(pkg: &DesignLibraryPackage) -> Result<Strin
         )));
     }
     Ok(text)
+}
+
+/// Downloads the sample snippet (`sample.typ` / `sample.tex`) for `pkg`.
+///
+/// # Errors
+///
+/// Returns [`DomainError`] if downloading fails or returns empty content.
+pub fn download_design_sample_source(pkg: &DesignLibraryPackage) -> Result<String, DomainError> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("Folio-IDE/1.0")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
+
+    let text = client
+        .get(pkg.sample_url())
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|err| {
+            DomainError::Infrastructure(format!("Failed downloading sample {}: {err}", pkg.id))
+        })?
+        .text()
+        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
+
+    if text.trim().is_empty() {
+        return Err(DomainError::Infrastructure(format!(
+            "Downloaded sample {} is empty",
+            pkg.id
+        )));
+    }
+    Ok(text)
+}
+
+/// Prepares a downloaded `sample.typ` / `sample.tex` for insertion into a user document,
+/// stripping standalone `#set page` / `#set text` lines and rewriting the preset import path.
+#[must_use]
+pub fn prepare_sample_for_insertion(
+    sample: &str,
+    engine: &str,
+    relative_preset_import: &str,
+) -> String {
+    if engine == "latex" {
+        return sample.trim().to_owned();
+    }
+    let mut lines = Vec::new();
+    for line in sample.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("// ")
+            || trimmed.starts_with("#set page(")
+            || trimmed.starts_with("#set text(")
+        {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("#import \"preset.typ\"") {
+            lines.push(format!("#import \"{relative_preset_import}\"{rest}"));
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    lines.join("\n").trim().to_owned()
 }
 
 #[cfg(test)]

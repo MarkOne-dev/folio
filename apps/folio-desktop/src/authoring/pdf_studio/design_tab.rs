@@ -42,6 +42,7 @@ pub(super) fn render_design_tab<V: 'static>(
     on_set_category: &Rc<PdfActionCb<Option<String>>>,
     on_toggle_active: PdfClickCb,
     on_ensure_preview: &Rc<PdfActionCb<String>>,
+    on_insert_sample: &Rc<PdfActionCb<String>>,
     cx: &Context<V>,
 ) -> AnyElement {
     let accent_hsla = hex_to_hsla(&state.config.accent_color);
@@ -166,6 +167,7 @@ pub(super) fn render_design_tab<V: 'static>(
                 pkg,
                 on_toggle_lib,
                 on_ensure_preview,
+                on_insert_sample,
                 cx,
             ));
         }
@@ -266,12 +268,15 @@ fn render_design_pkg_card(
     pkg: &DesignLibraryPackage,
     on_toggle: &Rc<PdfActionCb<String>>,
     on_ensure_preview: &Rc<PdfActionCb<String>>,
+    on_insert_sample: &Rc<PdfActionCb<String>>,
     cx: &App,
 ) -> impl IntoElement {
     let is_active = state.active_design_libs.contains(&pkg.id);
     let id_click = pkg.id.clone();
+    let id_insert = pkg.id.clone();
     let id_prev = pkg.id.clone();
     let cb = Rc::clone(on_toggle);
+    let ins_cb = Rc::clone(on_insert_sample);
     let prev_cb = Rc::clone(on_ensure_preview);
     let preview_entry = state.design_previews.get(&pkg.id).cloned();
     let pkg_name = pkg.name.clone();
@@ -345,24 +350,41 @@ fn render_design_pkg_card(
                         ),
                 )
                 .child(
-                    if is_active {
-                        Button::new(ElementId::Name(
-                            format!("pdf-design-btn-{}-{}", pkg.engine, pkg.id).into(),
-                        ))
-                        .primary()
-                        .xsmall()
-                        .label("Active")
-                    } else {
-                        Button::new(ElementId::Name(
-                            format!("pdf-design-btn-{}-{}", pkg.engine, pkg.id).into(),
-                        ))
-                        .outline()
-                        .xsmall()
-                        .label("Add")
-                    }
-                    .on_click(move |_, win, app| {
-                        cb(id_click.clone(), win, app);
-                    }),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .children(is_active.then(|| {
+                            Button::new(ElementId::Name(
+                                format!("pdf-design-ins-{}-{}", pkg.engine, pkg.id).into(),
+                            ))
+                            .outline()
+                            .xsmall()
+                            .label("Insert")
+                            .on_click(move |_, win, app| {
+                                ins_cb(id_insert.clone(), win, app);
+                            })
+                        }))
+                        .child(
+                            if is_active {
+                                Button::new(ElementId::Name(
+                                    format!("pdf-design-btn-{}-{}", pkg.engine, pkg.id).into(),
+                                ))
+                                .primary()
+                                .xsmall()
+                                .label("Active")
+                            } else {
+                                Button::new(ElementId::Name(
+                                    format!("pdf-design-btn-{}-{}", pkg.engine, pkg.id).into(),
+                                ))
+                                .outline()
+                                .xsmall()
+                                .label("Add")
+                            }
+                            .on_click(move |_, win, app| {
+                                cb(id_click.clone(), win, app);
+                            }),
+                        ),
                 ),
         )
         .child(
