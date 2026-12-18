@@ -6,7 +6,8 @@ use folio_agent::infrastructure::provider::{
 };
 use folio_extensions::infrastructure::acp_registry::{
     AcpCompatibility, AcpRegistryAgent, cache_acp_registry_icons, fetch_acp_registry,
-    fetch_antigravity_usage, install_acp_agent, remove_acp_agent, resolve_installed_acp_command,
+    fetch_antigravity_usage, install_acp_agent, installed_acp_version, remove_acp_agent,
+    resolve_installed_acp_command,
 };
 use gpui_kit::gpui::Context;
 use std::collections::BTreeSet;
@@ -142,13 +143,13 @@ impl FolioShell {
         std::thread::spawn(move || {
             let res = fetch_acp_registry().map(|manifest| {
                 cache_acp_registry_icons(&manifest.agents);
-                let installed: BTreeSet<String> = manifest
+                let versions: std::collections::BTreeMap<String, String> = manifest
                     .agents
                     .iter()
-                    .filter(|a| resolve_installed_acp_command(a).is_some())
-                    .map(|a| a.id.clone())
+                    .filter_map(|a| installed_acp_version(a).map(|v| (a.id.clone(), v)))
                     .collect();
-                (manifest.agents, installed)
+                let installed: BTreeSet<String> = versions.keys().cloned().collect();
+                (manifest.agents, installed, versions)
             });
             let _ = tx.send(res);
         });
@@ -161,9 +162,10 @@ impl FolioShell {
                 let _ = this.update(cx, |shell, cx| {
                     shell.acp_refreshing = false;
                     match res {
-                        Ok((agents, installed)) => {
+                        Ok((agents, installed, versions)) => {
                             shell.agent_panel.acp_registry = agents;
                             shell.agent_panel.installed_acp_ids = installed;
+                            shell.agent_panel.installed_acp_versions = versions;
                             shell.acp_registry_status = None;
                         }
                         Err(err) => {
@@ -206,6 +208,7 @@ impl FolioShell {
         self.acp_registry_status = Some(format!("Installing {}…", agent.name));
         self.ensure_lsp_animation_ticker(cx);
         let agent_name = agent.name.clone();
+        let agent_ver = agent.version.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(install_acp_agent(&agent));
@@ -221,6 +224,12 @@ impl FolioShell {
                     match res {
                         Ok(_) => {
                             shell.agent_panel.installed_acp_ids.insert(agent_id.clone());
+                            if !agent_ver.is_empty() {
+                                shell
+                                    .agent_panel
+                                    .installed_acp_versions
+                                    .insert(agent_id.clone(), agent_ver.clone());
+                            }
                             shell.acp_registry_status = Some(format!("Installed {agent_name}"));
                             shell
                                 .acp_recent_reactions
@@ -246,6 +255,7 @@ impl FolioShell {
     pub(crate) fn remove_acp_registry_agent(&mut self, id: &str, cx: &mut Context<Self>) {
         let _ = remove_acp_agent(id);
         self.agent_panel.installed_acp_ids.remove(id);
+        self.agent_panel.installed_acp_versions.remove(id);
         self.acp_registry_status = Some(format!("Removed {id}"));
         self.acp_recent_reactions.insert(
             id.to_owned(),

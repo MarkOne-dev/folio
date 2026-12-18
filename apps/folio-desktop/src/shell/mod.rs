@@ -114,6 +114,7 @@ pub struct FolioShell {
     pub(crate) _acp_filter_sub: Subscription,
     pub(crate) lsp_registry: Vec<LspRegistryPackage>,
     pub(crate) installed_lsp_names: BTreeSet<String>,
+    pub(crate) installed_lsp_versions: std::collections::BTreeMap<String, String>,
     pub(crate) lsp_filter_input: Entity<InputState>,
     pub(crate) lsp_filter: String,
     pub(crate) _lsp_filter_sub: Subscription,

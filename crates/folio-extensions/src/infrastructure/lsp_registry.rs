@@ -488,6 +488,31 @@ pub fn discover_installed_lsp_names(packages: &[LspRegistryPackage]) -> BTreeSet
     installed
 }
 
+/// Discovers recorded versions for Folio-managed LSP packages (`~/.local/share/folio/lsp/<name>/.installed_version`).
+#[must_use]
+pub fn discover_installed_lsp_versions() -> BTreeMap<String, String> {
+    let mut versions = BTreeMap::new();
+    let Some(root) = lsp_install_root() else {
+        return versions;
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return versions;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if dir.is_dir()
+            && let Some(name) = entry.file_name().to_str()
+            && let Ok(ver) = fs::read_to_string(dir.join(".installed_version"))
+        {
+            let trimmed = ver.trim();
+            if !trimmed.is_empty() {
+                versions.insert(name.to_owned(), trimmed.to_owned());
+            }
+        }
+    }
+    versions
+}
+
 /// Resolves the spawnable command for an installed LSP package.
 #[must_use]
 pub fn resolve_lsp_command(pkg: &LspRegistryPackage) -> Option<LspResolvedCommand> {
@@ -574,6 +599,12 @@ pub fn install_lsp_package(pkg: &LspRegistryPackage) -> Result<LspResolvedComman
             "Unsupported LSP source `{purl}` for {}",
             pkg.name
         )));
+    }
+
+    if let Some(ver) = pkg.version()
+        && !ver.trim().is_empty()
+    {
+        let _ = fs::write(pkg_dir.join(".installed_version"), ver.trim());
     }
 
     resolve_lsp_command(pkg).ok_or_else(|| {
