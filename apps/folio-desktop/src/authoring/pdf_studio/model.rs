@@ -153,8 +153,8 @@ pub struct PdfStudioState {
     pub design_refreshing: bool,
     /// Search filter query in Design tab.
     pub design_filter: String,
-    /// Engine filter in Design tab (`None` = All, `Some("typst")`, `Some("latex")`).
-    pub design_engine_filter: Option<String>,
+    /// Active document engine in PDF Studio (e.g. `"typst"`, `"latex"`).
+    pub active_engine: String,
     /// Category filter in Design tab (`None` = All).
     pub design_category_filter: Option<String>,
     /// Show only active design libraries in Design tab.
@@ -180,6 +180,7 @@ impl PdfStudioState {
     pub fn new() -> Self {
         Self {
             zoom_pct: 100,
+            active_engine: "typst".to_owned(),
             ..Self::default()
         }
     }
@@ -305,8 +306,6 @@ pub struct PdfLayoutCallbacks {
     pub toggle_design_lib: PdfActionCb<String>,
     /// Refresh Typst Universe design libraries catalog.
     pub refresh_design_catalog: PdfClickCb,
-    /// Set engine filter in Design tab (`None` = All, `Some("typst")`, `Some("latex")`).
-    pub set_design_engine: PdfActionCb<Option<String>>,
     /// Set category filter in Design tab (`None` = All).
     pub set_design_category: PdfActionCb<Option<String>>,
     /// Toggle "Active only" filter in Design tab.

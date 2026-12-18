@@ -216,16 +216,6 @@ impl FolioShell {
                         });
                     }
                 }),
-                set_design_engine: Box::new({
-                    let ent_eng = cx.entity();
-                    move |eng: Option<String>, _, app| {
-                        ent_eng.update(app, |this, cx| {
-                            this.pdf_studio.design_only_active = false;
-                            this.pdf_studio.design_engine_filter = eng;
-                            cx.notify();
-                        });
-                    }
-                }),
                 set_design_category: Box::new({
                     let ent_cat = cx.entity();
                     move |cat: Option<String>, _, app| {
