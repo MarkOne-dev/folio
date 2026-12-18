@@ -3,6 +3,7 @@
 mod design_tab;
 mod layout_section;
 mod model;
+mod sheets_panel;
 mod view;
 
 pub use model::*;
