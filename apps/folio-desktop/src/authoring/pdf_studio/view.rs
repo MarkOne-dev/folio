@@ -469,6 +469,7 @@ pub fn render_pdf_studio<V: 'static>(
             let on_set_engine = Rc::new(layout_callbacks.set_design_engine);
             let on_set_category = Rc::new(layout_callbacks.set_design_category);
             let on_ensure_preview = Rc::new(layout_callbacks.ensure_design_preview);
+            let on_insert_sample = Rc::new(layout_callbacks.insert_design_sample);
             render_design_tab(
                 state,
                 labels,
@@ -481,6 +482,7 @@ pub fn render_pdf_studio<V: 'static>(
                 &on_set_category,
                 layout_callbacks.toggle_design_only_active,
                 &on_ensure_preview,
+                &on_insert_sample,
                 cx,
             )
         }

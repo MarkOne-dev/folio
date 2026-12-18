@@ -12,7 +12,7 @@ use folio_authoring::typst::{
 };
 use folio_extensions::infrastructure::design_registry::{
     DesignLibraryPackage, design_preview_cache_path, download_design_preset_source,
-    fetch_design_catalog,
+    download_design_sample_source, fetch_design_catalog, prepare_sample_for_insertion,
 };
 use folio_authoring::workspace::Workspace;
 use folio_kernel::{
@@ -983,6 +983,158 @@ impl FolioShell {
         })
         .detach();
     }
+
+    pub(crate) fn insert_design_sample(
+        &mut self,
+        pkg_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pkg) = self
+            .design_catalog
+            .iter()
+            .find(|p| p.id == pkg_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let target_rel = self
+            .active_doc()
+            .map(|id| PathBuf::from(id.as_str()))
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("typ") || e.eq_ignore_ascii_case("tex"))
+            })
+            .or_else(|| {
+                self.pdf_studio
+                    .entries
+                    .iter()
+                    .find(|e| !e.is_toc && e.included)
+                    .map(|e| e.relative_path.clone())
+            })
+            .or_else(|| discover_entry_typ(ws.root()));
+
+        let Some(target_rel) = target_rel else {
+            self.pdf_studio.error = Some("Open or include a .typ/.tex file first.".to_owned());
+            cx.notify();
+            return;
+        };
+
+        let style_rel = self
+            .pdf_studio
+            .style_template
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("templates/style.typ"));
+        let style_dir = style_rel.parent().unwrap_or_else(|| Path::new(""));
+        let preset_rel = style_dir.join("presets").join(format!("{}.typ", pkg.id));
+        let rel_import = relative_posix_path(
+            target_rel.parent().unwrap_or_else(|| Path::new("")),
+            &preset_rel,
+        );
+
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { download_design_sample_source(&pkg).map(|s| (pkg, s)) })
+                .await;
+            let _ = this.update(cx, |shell, cx| match res {
+                Ok((pkg, raw_sample)) => {
+                    shell.apply_inserted_design_sample(
+                        &pkg,
+                        &raw_sample,
+                        &target_rel,
+                        &rel_import,
+                        win_handle,
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    shell.pdf_studio.error = Some(err.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_inserted_design_sample(
+        &mut self,
+        pkg: &DesignLibraryPackage,
+        raw_sample: &str,
+        target_rel: &Path,
+        rel_import: &str,
+        win_handle: gpui_kit::gpui::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let snippet = prepare_sample_for_insertion(raw_sample, &pkg.engine, rel_import);
+        let disk_path = ws.root().join(target_rel);
+        let mut updated = std::fs::read_to_string(&disk_path).unwrap_or_default();
+        if !updated.ends_with('\n') && !updated.is_empty() {
+            updated.push('\n');
+        }
+        if !updated.is_empty() {
+            updated.push('\n');
+        }
+        updated.push_str(&snippet);
+        updated.push('\n');
+
+        if let Err(err) = std::fs::write(&disk_path, &updated) {
+            self.pdf_studio.error =
+                Some(format!("Failed writing {}: {err}", target_rel.display()));
+            cx.notify();
+            return;
+        }
+        let _ = ws.open_document(target_rel);
+        let doc_id = DocumentId::from_path(target_rel);
+        let _ = win_handle.update(cx, |_, win, cx| {
+            for pe in self.pane_editors.values() {
+                if pe.doc_id.as_ref() == Some(&doc_id) {
+                    pe.editor.update(cx, |state, cx| {
+                        state.set_value(&updated, win, cx);
+                    });
+                }
+            }
+        });
+        self.pdf_studio.status_note = Some(format!(
+            "Inserted {} example into {}",
+            pkg.name,
+            target_rel.display()
+        ));
+        self.recompile_pdf_studio(cx);
+        cx.notify();
+    }
+}
+
+fn relative_posix_path(from_dir: &Path, to_file: &Path) -> String {
+    let from_parts: Vec<_> = from_dir
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    let to_parts: Vec<_> = to_file
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    let common = from_parts
+        .iter()
+        .zip(to_parts.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut out = Vec::new();
+    for _ in common..from_parts.len() {
+        out.push("..".to_owned());
+    }
+    for comp in &to_parts[common..] {
+        out.push(comp.as_os_str().to_string_lossy().into_owned());
+    }
+    out.join("/")
 }
 
 fn load_design_preview_png(pkg: &DesignLibraryPackage) -> Option<Vec<u8>> {
