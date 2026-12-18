@@ -201,9 +201,11 @@ impl FolioShell {
                                 bind_switch(
                                     &shell,
                                     |this| this.config.editor.edit_prediction_enabled,
-                                    |this, val, _| {
+                                    |this, val, cx| {
                                         this.config.editor.edit_prediction_enabled = val;
-                                        if !val {
+                                        if val {
+                                            this.refresh_edit_prediction_models(cx);
+                                        } else {
                                             this.edit_prediction_suggestion = None;
                                             this.edit_prediction_loading = false;
                                         }
@@ -218,54 +220,123 @@ impl FolioShell {
                                 )),
                                 bind_dropdown_ctx(
                                     &shell,
-                                    vec![
-                                        (
-                                            SharedString::from("agent"),
-                                            SharedString::from("Use Agent Provider"),
-                                        ),
-                                        (
-                                            SharedString::from("ollama"),
-                                            SharedString::from("Ollama (Local)"),
-                                        ),
-                                        (
-                                            SharedString::from("gemini"),
-                                            SharedString::from("Gemini (Flash)"),
-                                        ),
-                                        (
-                                            SharedString::from("openai"),
-                                            SharedString::from("OpenAI"),
-                                        ),
-                                        (
-                                            SharedString::from("anthropic"),
-                                            SharedString::from("Anthropic"),
-                                        ),
-                                        (
-                                            SharedString::from("open_router"),
-                                            SharedString::from("OpenRouter"),
-                                        ),
-                                    ],
+                                    {
+                                        let configured = self.configured_agent_providers();
+                                        if configured.is_empty() {
+                                            vec![(
+                                                SharedString::from("none"),
+                                                SharedString::from(
+                                                    "Not configured (set up in Settings → Agent)",
+                                                ),
+                                            )]
+                                        } else {
+                                            let mut opts = vec![(
+                                                SharedString::from("agent"),
+                                                SharedString::from("Use Agent Provider"),
+                                            )];
+                                            for kind in configured {
+                                                opts.push((
+                                                    SharedString::from(kind.id()),
+                                                    SharedString::from(kind.display_name()),
+                                                ));
+                                            }
+                                            opts
+                                        }
+                                    },
                                     false,
                                     |this| {
-                                        SharedString::from(
-                                            this.config
-                                                .editor
-                                                .edit_prediction_provider
-                                                .clone()
-                                                .unwrap_or_else(|| "agent".to_owned()),
-                                        )
+                                        if this.configured_agent_providers().is_empty() {
+                                            SharedString::from("none")
+                                        } else {
+                                            SharedString::from(
+                                                this.config
+                                                    .editor
+                                                    .edit_prediction_provider
+                                                    .clone()
+                                                    .unwrap_or_else(|| "agent".to_owned()),
+                                            )
+                                        }
                                     },
-                                    |this, val, _| {
+                                    |this, val, cx| {
+                                        if val.as_ref() == "none" {
+                                            return;
+                                        }
                                         this.config.editor.edit_prediction_provider =
                                             if val.as_ref() == "agent" {
                                                 None
                                             } else {
                                                 Some(val.to_string())
                                             };
+                                        this.config.editor.edit_prediction_model = None;
+                                        this.edit_prediction_discovered_models.clear();
+                                        this.refresh_edit_prediction_models(cx);
                                     },
                                 )
                                 .default_value("agent"),
                             )
                             .keywords(["prediction", "provider", "ollama", "gemini"]),
+                            SettingItem::new(
+                                "Edit prediction model",
+                                bind_dropdown_ctx(
+                                    &shell,
+                                    {
+                                        let configured = self.configured_agent_providers();
+                                        if configured.is_empty() {
+                                            vec![(
+                                                SharedString::from(""),
+                                                SharedString::from("No provider configured"),
+                                            )]
+                                        } else {
+                                            let models = if self
+                                                .edit_prediction_discovered_models
+                                                .is_empty()
+                                            {
+                                                &self.agent_panel.discovered_models
+                                            } else {
+                                                &self.edit_prediction_discovered_models
+                                            };
+                                            let mut opts = vec![(
+                                                SharedString::from(""),
+                                                SharedString::from("Provider default"),
+                                            )];
+                                            for m in models {
+                                                let s = SharedString::from(m.clone());
+                                                opts.push((s.clone(), s));
+                                            }
+                                            if let Some(cur) = self
+                                                .config
+                                                .editor
+                                                .edit_prediction_model
+                                                .as_deref()
+                                                .filter(|s| {
+                                                    !s.is_empty()
+                                                        && !models.iter().any(|m| m == s)
+                                                })
+                                            {
+                                                let s = SharedString::from(cur.to_owned());
+                                                opts.push((s.clone(), s));
+                                            }
+                                            opts
+                                        }
+                                    },
+                                    false,
+                                    |this| {
+                                        SharedString::from(
+                                            this.config
+                                                .editor
+                                                .edit_prediction_model
+                                                .clone()
+                                                .unwrap_or_default(),
+                                        )
+                                    },
+                                    |this, val, _| {
+                                        this.config.editor.edit_prediction_model =
+                                            (!val.is_empty()).then(|| val.to_string());
+                                    },
+                                )
+                                .default_value(""),
+                            )
+                            .keywords(["prediction", "model"]),
                             SettingItem::new(
                                 self.t(&LocalizedMessage::new(
                                     keys::SETTINGS_EDITOR_EDIT_PREDICTION_DELAY,

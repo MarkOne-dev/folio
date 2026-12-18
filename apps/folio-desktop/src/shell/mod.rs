@@ -172,6 +172,7 @@ pub struct FolioShell {
     pub(crate) edit_prediction_loading: bool,
     pub(crate) edit_prediction_generation: u64,
     pub(crate) edit_prediction_task: Option<Task<()>>,
+    pub(crate) edit_prediction_discovered_models: Vec<String>,
     pub(crate) lsp_clients: HashMap<String, LspClientHandle>,
     pub(crate) lsp_event_tx: std::sync::mpsc::Sender<LspEvent>,
     pub(crate) lsp_event_rx: std::sync::mpsc::Receiver<LspEvent>,
