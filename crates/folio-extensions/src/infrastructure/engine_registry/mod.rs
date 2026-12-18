@@ -6,6 +6,7 @@
 
 mod catalog;
 mod installer;
+mod system_pkg;
 
 use std::path::PathBuf;
 
@@ -20,6 +21,10 @@ pub use self::installer::{
     host_asset_patterns, install_engine_toolchain, install_engine_toolchain_with_progress,
     list_installed_engine_versions, probe_system_engine, resolve_active_engine, toolchains_root,
     uninstall_engine_toolchain,
+};
+pub use self::system_pkg::{
+    SystemPackageManagerInfo, command_for_manager, detect_host_package_manager,
+    system_install_command,
 };
 
 /// How source text is passed to an external engine CLI.
