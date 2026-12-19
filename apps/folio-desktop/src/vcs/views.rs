@@ -4,7 +4,7 @@ use crate::avatars::{AvatarEntry, normalize_email};
 use crate::shell::FolioShell;
 use crate::vcs::panel::{
     ActiveDiff, GitSidebarTab, lane_color, render_git_ref_badges, render_graph_lanes,
-    render_graph_lanes_sized, status_letter,
+    render_graph_lanes_sized, render_uncommitted_graph_lane, status_letter,
 };
 use folio_settings::i18n::LocalizedMessage;
 use folio_settings::i18n::locales::keys;
@@ -326,6 +326,158 @@ impl FolioShell {
         list.into_any_element()
     }
 
+    #[expect(clippy::too_many_lines)]
+    fn render_uncommitted_graph_section(
+        &self,
+        lane_width: f32,
+        row_height: f32,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::gpui::AnyElement> {
+        let status = self.git_status.as_ref().filter(|s| !s.is_clean())?;
+        let entries = status.entries();
+        let count = entries.len();
+        let chevron = if self.uncommitted_expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+
+        let header_row = div()
+            .id(if wide {
+                "full-git-uncommitted-row"
+            } else {
+                "sidebar-git-uncommitted-row"
+            })
+            .w_full()
+            .h(px(row_height))
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .px(if wide { px(16.0) } else { px(4.0) })
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().secondary.opacity(0.6)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.uncommitted_expanded = !this.uncommitted_expanded;
+                cx.notify();
+            }))
+            .child(if wide {
+                div()
+                    .min_w(px(120.0))
+                    .h_flex()
+                    .items_center()
+                    .child(render_uncommitted_graph_lane(row_height, lane_width, cx))
+                    .into_any_element()
+            } else {
+                render_uncommitted_graph_lane(row_height, lane_width, cx).into_any_element()
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(chevron).xsmall())
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().warning)
+                            .truncate()
+                            .child(format!("Uncommitted Changes ({count})")),
+                    ),
+            );
+
+        let mut section = div().w_full().v_flex().child(header_row);
+        if self.uncommitted_expanded {
+            let mut files_col = div()
+                .w_full()
+                .v_flex()
+                .gap_0p5()
+                .pl(if wide { px(136.0) } else { px(24.0) })
+                .pr(if wide { px(16.0) } else { px(4.0) })
+                .pb_1p5();
+            for (idx, entry) in entries.iter().enumerate() {
+                let (file_status, staged) = if let Some(s) = entry.staged() {
+                    (s, true)
+                } else if let Some(u) = entry.unstaged() {
+                    (u, false)
+                } else {
+                    (FileStatus::Modified, false)
+                };
+                let path = entry.path().to_path_buf();
+                let path_label: SharedString = entry.path().display().to_string().into();
+                let badge = status_letter(file_status);
+                let stage_tag = if staged { "staged" } else { "working" };
+                let badge_color = match file_status {
+                    FileStatus::Added | FileStatus::Untracked => cx.theme().success,
+                    FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
+                    FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
+                };
+                let row_id = ElementId::Name(
+                    format!(
+                        "{}-uncommitted-file-{idx}",
+                        if wide { "full" } else { "side" }
+                    )
+                    .into(),
+                );
+                files_col = files_col.child(
+                    div()
+                        .id(row_id)
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .py_0p5()
+                        .rounded(cx.theme().radius)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(cx.theme().secondary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_git_diff(&path, staged, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .w(px(14.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(badge_color)
+                                        .child(badge),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(path_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(stage_tag),
+                        ),
+                );
+            }
+            section = section.child(files_col);
+        }
+
+        Some(section.into_any_element())
+    }
+
     /// Renders the visual branch graph tree with lanes and ref badges.
     pub(crate) fn render_git_graph_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.commit_graph.is_empty() {
@@ -363,6 +515,9 @@ impl FolioShell {
                         })),
                 ),
         );
+        if let Some(uncommitted) = self.render_uncommitted_graph_section(14.0, 32.0, false, cx) {
+            list = list.child(uncommitted);
+        }
         for row in &self.commit_graph {
             let hash = row.commit.hash.clone();
             let is_selected = self
@@ -499,6 +654,10 @@ impl FolioShell {
             .w_full()
             .v_flex()
             .overflow_y_scroll();
+
+        if let Some(uncommitted) = self.render_uncommitted_graph_section(16.0, 32.0, true, cx) {
+            rows_col = rows_col.child(uncommitted);
+        }
 
         for row in &self.commit_graph {
             let hash = row.commit.hash.clone();

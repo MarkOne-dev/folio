@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
-use gpui_kit::gpui::{PathBuilder, canvas, fill, point, size};
+use gpui_kit::gpui::{PathBuilder, canvas, point};
 use gpui_kit::{
     App, Bounds, ClickEvent, ClipboardItem, ElementId, Entity, FontWeight, Hsla, Image,
     ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -70,8 +70,43 @@ pub fn render_graph_lanes(row: &GraphRow, cx: &App) -> impl IntoElement {
     render_graph_lanes_sized(row, 38.0, 14.0, cx)
 }
 
+/// Renders the dashed uncommitted-changes node at the top of the Git Graph.
+pub fn render_uncommitted_graph_lane(row_height: f32, lane_width: f32, cx: &App) -> impl IntoElement {
+    let color = cx.theme().warning;
+    let bg_color = cx.theme().background;
+    let node_size = 9.0_f32;
+    let node_left = 0.5 * lane_width - node_size * 0.5;
+    let node_top = row_height * 0.5 - node_size * 0.5;
+
+    div()
+        .relative()
+        .w(px(lane_width))
+        .h(px(row_height))
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .left(px(lane_width * 0.5 - 1.0))
+                .top(px(row_height * 0.5))
+                .bottom_0()
+                .w(px(2.0))
+                .bg(color.opacity(0.65)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(node_left))
+                .top(px(node_top))
+                .w(px(node_size))
+                .h(px(node_size))
+                .rounded_full()
+                .border_2()
+                .border_color(color)
+                .bg(bg_color),
+        )
+}
+
 /// Renders the visual branch lane curves and node circle at a custom row height and lane width.
-#[expect(clippy::too_many_lines)]
 pub fn render_graph_lanes_sized(
     row: &GraphRow,
     row_height: f32,
@@ -90,7 +125,31 @@ pub fn render_graph_lanes_sized(
     let incoming_colors: Vec<Hsla> = (0..total_lanes).map(|i| lane_color(i, cx)).collect();
     let node_color = lane_color(node_lane, cx);
 
+    let node_size: f32 = if is_merge { 11.0 } else { 9.0 };
+    #[expect(clippy::cast_precision_loss)]
+    let node_left = (node_lane as f32 + 0.5) * lane_width - node_size * 0.5;
+    let node_top = row_height * 0.5 - node_size * 0.5;
+
+    let mut node_el = div()
+        .absolute()
+        .left(px(node_left))
+        .top(px(node_top))
+        .w(px(node_size))
+        .h(px(node_size))
+        .rounded_full()
+        .border_2()
+        .border_color(node_color)
+        .bg(if is_head { node_color } else { bg_color })
+        .flex()
+        .items_center()
+        .justify_center();
+
+    if is_merge && !is_head {
+        node_el = node_el.child(div().w(px(3.0)).h(px(3.0)).rounded_full().bg(node_color));
+    }
+
     div()
+        .relative()
         .w(px(total_w))
         .h(px(row_height))
         .flex_shrink_0()
@@ -124,7 +183,7 @@ pub fn render_graph_lanes_sized(
                                 .get(idx)
                                 .copied()
                                 .unwrap_or(node_color);
-                            window.paint_path(path, color.opacity(0.75));
+                            window.paint_path(path, color.opacity(0.8));
                         }
                     }
 
@@ -146,51 +205,14 @@ pub fn render_graph_lanes_sized(
                                 .get(edge.color_lane)
                                 .copied()
                                 .unwrap_or(node_color);
-                            window.paint_path(path, color.opacity(0.75));
+                            window.paint_path(path, color.opacity(0.8));
                         }
-                    }
-
-                    // 3. Commit node circle with crisp background halo.
-                    let cx_px = lane_x(node_lane);
-                    let radius = if is_merge || is_head { 4.5 } else { 3.5 };
-                    let halo = radius + 1.5;
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(cx_px - px(halo), mid_y - px(halo)),
-                                size(px(halo * 2.0), px(halo * 2.0)),
-                            ),
-                            bg_color,
-                        )
-                        .corner_radii(px(999.0)),
-                    );
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(cx_px - px(radius), mid_y - px(radius)),
-                                size(px(radius * 2.0), px(radius * 2.0)),
-                            ),
-                            node_color,
-                        )
-                        .corner_radii(px(999.0)),
-                    );
-                    if is_merge {
-                        let inner = 2.0;
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(
-                                    point(cx_px - px(inner), mid_y - px(inner)),
-                                    size(px(inner * 2.0), px(inner * 2.0)),
-                                ),
-                                bg_color,
-                            )
-                            .corner_radii(px(999.0)),
-                        );
                     }
                 },
             )
             .size_full(),
         )
+        .child(node_el)
 }
 
 /// Renders semantic branch, remote, `HEAD`, and tag pill badges for a commit's Git refs.
