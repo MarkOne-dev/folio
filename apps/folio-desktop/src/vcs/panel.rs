@@ -76,33 +76,51 @@ pub fn render_uncommitted_graph_lane(row_height: f32, lane_width: f32, cx: &App)
     let bg_color = cx.theme().background;
     let node_size = 9.0_f32;
     let node_left = 0.5 * lane_width - node_size * 0.5;
-    let node_top = row_height * 0.5 - node_size * 0.5;
 
     div()
         .relative()
         .w(px(lane_width))
-        .h(px(row_height))
+        .min_h(px(row_height))
+        .h_full()
         .flex_shrink_0()
         .child(
-            div()
-                .absolute()
-                .left(px(lane_width * 0.5 - 1.0))
-                .top(px(row_height * 0.5))
-                .bottom_0()
-                .w(px(2.0))
-                .bg(color.opacity(0.65)),
+            canvas(
+                move |_, _, _| (),
+                move |bounds: Bounds<_>, (), window: &mut Window, _| {
+                    let origin = bounds.origin;
+                    let h = f32::from(bounds.size.height);
+                    let mid_y = origin.y + px(h * 0.5);
+                    let bottom_y = origin.y + px(h);
+                    let x = origin.x + px(lane_width * 0.5);
+                    let mut builder = PathBuilder::stroke(px(2.0));
+                    builder.move_to(point(x, mid_y));
+                    builder.line_to(point(x, bottom_y));
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, color.opacity(0.65));
+                    }
+                },
+            )
+            .size_full(),
         )
         .child(
             div()
                 .absolute()
                 .left(px(node_left))
-                .top(px(node_top))
+                .top_0()
+                .bottom_0()
                 .w(px(node_size))
-                .h(px(node_size))
-                .rounded_full()
-                .border_2()
-                .border_color(color)
-                .bg(bg_color),
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(node_size))
+                        .h(px(node_size))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(color)
+                        .bg(bg_color),
+                ),
         )
 }
 
@@ -128,12 +146,8 @@ pub fn render_graph_lanes_sized(
     let node_size: f32 = if is_merge { 11.0 } else { 9.0 };
     #[expect(clippy::cast_precision_loss)]
     let node_left = (node_lane as f32 + 0.5) * lane_width - node_size * 0.5;
-    let node_top = row_height * 0.5 - node_size * 0.5;
 
     let mut node_el = div()
-        .absolute()
-        .left(px(node_left))
-        .top(px(node_top))
         .w(px(node_size))
         .h(px(node_size))
         .rounded_full()
@@ -151,7 +165,8 @@ pub fn render_graph_lanes_sized(
     div()
         .relative()
         .w(px(total_w))
-        .h(px(row_height))
+        .min_h(px(row_height))
+        .h_full()
         .flex_shrink_0()
         .child(
             canvas(
@@ -212,7 +227,18 @@ pub fn render_graph_lanes_sized(
             )
             .size_full(),
         )
-        .child(node_el)
+        .child(
+            div()
+                .absolute()
+                .left(px(node_left))
+                .top_0()
+                .bottom_0()
+                .w(px(node_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(node_el),
+        )
 }
 
 /// Renders semantic branch, remote, `HEAD`, and tag pill badges for a commit's Git refs.

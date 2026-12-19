@@ -656,7 +656,7 @@ impl FolioShell {
                 .into_any_element();
         }
 
-        let mut list = div().v_flex().w_full().gap_0p5().child(
+        let mut list = div().v_flex().w_full().child(
             div()
                 .w_full()
                 .h_flex()
@@ -709,10 +709,9 @@ impl FolioShell {
                     .id(row_id)
                     .w_full()
                     .h_flex()
-                    .items_center()
+                    .items_stretch()
                     .gap_2()
                     .px_1()
-                    .rounded(cx.theme().radius)
                     .bg(bg)
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().secondary))
