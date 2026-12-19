@@ -240,6 +240,7 @@ pub struct FolioShell {
     pub(crate) git_tab: GitSidebarTab,
     pub(crate) commit_graph: Vec<GraphRow>,
     pub(crate) git_graph_open: bool,
+    pub(crate) uncommitted_expanded: bool,
     pub(crate) selected_commit: Option<CommitDetail>,
     pub(crate) selected_commit_file: Option<String>,
     pub(crate) commit_files_collapsed: bool,

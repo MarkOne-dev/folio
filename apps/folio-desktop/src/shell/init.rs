@@ -678,6 +678,7 @@ impl FolioShell {
             git_tab: GitSidebarTab::Changes,
             commit_graph: Vec::new(),
             git_graph_open: false,
+            uncommitted_expanded: true,
             selected_commit: None,
             selected_commit_file: None,
             commit_files_collapsed: false,
