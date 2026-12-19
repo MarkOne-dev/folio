@@ -11,7 +11,7 @@ pub mod domain;
 pub mod infrastructure;
 pub mod presentation;
 
-pub use application::{GraphRow, layout_graph};
+pub use application::{GraphEdge, GraphRow, layout_graph};
 pub use domain::{
     BranchInfo, CommitDetail, CommitFileStat, CommitSummary, FileDiff, FileStatus, FileStatusEntry,
     RepoStatus, VcsError, VcsProvider,

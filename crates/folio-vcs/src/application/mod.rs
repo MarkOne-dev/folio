@@ -5,7 +5,7 @@ pub mod graph;
 use std::path::Path;
 
 use crate::domain::{VcsError, VcsProvider};
-pub use graph::{GraphRow, layout_graph};
+pub use graph::{GraphEdge, GraphRow, layout_graph};
 
 /// Commits staged changes via [`VcsProvider`] after verifying a non-empty message.
 ///
