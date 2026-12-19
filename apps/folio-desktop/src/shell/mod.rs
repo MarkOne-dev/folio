@@ -811,7 +811,7 @@ impl Render for FolioShell {
             .text_color(cx.theme().foreground)
             .child(title_bar)
             .child(div().flex_1().min_h_0().overflow_hidden().child(main_area))
-            .child(status_bar)
+            .children((!self.onboarding_open).then_some(status_bar))
             .children(app_menu)
             .children(palette)
             .children(branch_switcher)
