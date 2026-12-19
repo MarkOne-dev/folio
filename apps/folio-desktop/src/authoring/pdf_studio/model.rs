@@ -14,7 +14,8 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{StyledExt as _};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
-    App, ClickEvent, Context, Image, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, UniformListScrollHandle, Window, div,
+    App, ClickEvent, Context, Image, IntoElement, ParentElement as _, Pixels, Point, Render,
+    SharedString, Styled as _, Task, UniformListScrollHandle, Window, div,
 };
 
 /// Active sidebar tab inside PDF Studio.
@@ -161,6 +162,8 @@ pub struct PdfStudioState {
     pub design_only_active: bool,
     /// Lazy disk-cached visual previews for Typst Universe packages keyed by package ID.
     pub design_previews: HashMap<String, DesignPreviewEntry>,
+    /// Currently hovered Design Library package ID and cursor position in window coordinates.
+    pub hovered_design: Option<(String, Point<Pixels>)>,
 }
 
 /// Cached visual preview state for a Design Library package.
@@ -279,6 +282,8 @@ pub type PdfClickCb = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type PdfToggleCb = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 /// Typed action callback used in PDF Studio layout controls.
 pub type PdfActionCb<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
+/// Payload sent when hovering or leaving a Design Library preset card.
+pub type HoveredDesignUpdate = (String, Option<Point<Pixels>>);
 
 /// Callback bundle for advanced `Page layout` interactions in PDF Studio.
 pub struct PdfLayoutCallbacks {
@@ -312,6 +317,8 @@ pub struct PdfLayoutCallbacks {
     pub toggle_design_only_active: PdfClickCb,
     /// Trigger lazy background preview loading/rendering for a design package ID.
     pub ensure_design_preview: PdfActionCb<String>,
+    /// Update the currently hovered Design Library package and cursor position (`None` on leave).
+    pub set_hovered_design: PdfActionCb<HoveredDesignUpdate>,
     /// Download and insert a preset's sample snippet into the active/first document and recompile.
     pub insert_design_sample: PdfActionCb<String>,
 }

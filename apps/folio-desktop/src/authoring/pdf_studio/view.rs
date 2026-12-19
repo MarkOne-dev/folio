@@ -19,7 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use super::design_tab::render_design_tab;
+use super::design_tab::{render_design_hover_popover, render_design_tab};
 use super::layout_section::{
     layout_choice_row, layout_toggle_row, render_color_popover, render_color_row,
     render_layout_section,
@@ -466,6 +466,7 @@ pub fn render_pdf_studio<V: 'static>(
             let on_toggle_design_lib = Rc::new(layout_callbacks.toggle_design_lib);
             let on_set_category = Rc::new(layout_callbacks.set_design_category);
             let on_ensure_preview = Rc::new(layout_callbacks.ensure_design_preview);
+            let on_set_hovered = Rc::new(layout_callbacks.set_hovered_design);
             let on_insert_sample = Rc::new(layout_callbacks.insert_design_sample);
             render_design_tab(
                 state,
@@ -478,6 +479,7 @@ pub fn render_pdf_studio<V: 'static>(
                 &on_set_category,
                 layout_callbacks.toggle_design_only_active,
                 &on_ensure_preview,
+                &on_set_hovered,
                 &on_insert_sample,
                 cx,
             )
@@ -733,6 +735,17 @@ pub fn render_pdf_studio<V: 'static>(
         .into_any_element()
     });
 
+    let design_hover_popover = (state.active_tab == PdfStudioTab::Design)
+        .then(|| {
+            let (pkg_id, cursor_pos) = state.hovered_design.as_ref()?;
+            let pkg = state
+                .design_catalog
+                .iter()
+                .find(|p| p.id == *pkg_id)?;
+            Some(render_design_hover_popover(state, pkg, *cursor_pos, cx))
+        })
+        .flatten();
+
     div()
         .relative()
         .size_full()
@@ -741,4 +754,5 @@ pub fn render_pdf_studio<V: 'static>(
         .child(left_panel)
         .child(right_panel)
         .children(color_popover)
+        .children(design_hover_popover)
 }

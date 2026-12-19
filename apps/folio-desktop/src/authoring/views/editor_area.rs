@@ -247,6 +247,29 @@ impl FolioShell {
                         });
                     }
                 }),
+                set_hovered_design: Box::new({
+                    let ent_hover = cx.entity();
+                    move |(pkg_id, pos), _, app| {
+                        ent_hover.update(app, |this, cx| {
+                            match pos {
+                                Some(cursor) => {
+                                    this.pdf_studio.hovered_design = Some((pkg_id, cursor));
+                                    cx.notify();
+                                }
+                                None if this
+                                    .pdf_studio
+                                    .hovered_design
+                                    .as_ref()
+                                    .is_some_and(|(id, _)| id == &pkg_id) =>
+                                {
+                                    this.pdf_studio.hovered_design = None;
+                                    cx.notify();
+                                }
+                                None => {}
+                            }
+                        });
+                    }
+                }),
                 insert_design_sample: Box::new({
                     let ent_ins = cx.entity();
                     move |pkg_id: String, win, app| {
