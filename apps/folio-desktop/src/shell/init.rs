@@ -656,6 +656,8 @@ impl FolioShell {
             file_find_input,
             file_find_query: String::new(),
             settings_open: false,
+            onboarding_open: !config.general.onboarding_completed,
+            onboarding_step: 0,
             branch_switcher_open: false,
             branch_input,
             branch_query: String::new(),

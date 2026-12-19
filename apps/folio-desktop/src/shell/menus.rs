@@ -392,6 +392,34 @@ impl FolioShell {
 
         menu = menu.child(divider(cx));
 
+        let setup_label = if self.locale == crate::shell::UiLocale::Spanish {
+            "Asistente de bienvenida…"
+        } else {
+            "Setup Wizard…"
+        };
+        menu = menu.child(
+            div()
+                .id("app-menu:onboarding")
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().secondary))
+                .child(setup_label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.app_menu_open = false;
+                    this.onboarding_step = 0;
+                    this.onboarding_open = true;
+                    cx.notify();
+                })),
+        );
+
         let quit_label = self.t(&LocalizedMessage::new(keys::MENU_QUIT));
         menu = menu.child(
             div()

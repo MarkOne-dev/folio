@@ -213,6 +213,8 @@ pub struct FolioShell {
     pub(crate) file_find_input: Entity<InputState>,
     pub(crate) file_find_query: String,
     pub(crate) settings_open: bool,
+    pub(crate) onboarding_open: bool,
+    pub(crate) onboarding_step: usize,
     pub(crate) branch_switcher_open: bool,
     pub(crate) branch_input: Entity<InputState>,
     pub(crate) branch_query: String,
@@ -795,6 +797,10 @@ impl Render for FolioShell {
                 .into_any_element()
         });
 
+        let onboarding_modal = self
+            .onboarding_open
+            .then(|| self.render_onboarding_wizard(window, cx));
+
         let mut root = div()
             .size_full()
             .relative()
@@ -809,7 +815,8 @@ impl Render for FolioShell {
             .children(branch_switcher)
             .children(new_project_modal)
             .children(font_picker_modal)
-            .children(image_lightbox_modal);
+            .children(image_lightbox_modal)
+            .children(onboarding_modal);
         if let Some(ref ui_font) = self.config.general.ui_font_family {
             root = root.font_family(ui_font.clone());
         }
