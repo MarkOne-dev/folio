@@ -195,6 +195,7 @@ impl FolioShell {
         self.selected_commit = None;
         self.active_diff = None;
         self.git_graph_open = false;
+        self.uncommitted_view_open = false;
         self.pane_tree.clear();
         self.pane_editors.clear();
         self.pane_preview_scrolls.clear();
