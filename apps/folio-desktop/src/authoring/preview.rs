@@ -11,7 +11,9 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{MarkdownExtensions, TextView};
+
+use super::markdown_plugins::folio_markdown_extensions;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::{
     App, ClickEvent, Entity, FontWeight, Image, ImageFormat, ImageSource,
@@ -497,6 +499,31 @@ pub struct PreviewImageContext {
 }
 
 /// Renders the preview pane header and body using semantic theme tokens.
+fn build_markdown_text_view(
+    view_id: SharedString,
+    md: &str,
+    image_ctx: &PreviewImageContext,
+    extensions: MarkdownExtensions,
+) -> TextView {
+    let doc_dir = image_ctx.doc_dir.clone();
+    let ws_root = image_ctx.workspace_root.clone();
+    let remote = Arc::clone(&image_ctx.remote_images);
+    TextView::markdown(view_id, SharedString::from(md.to_owned()))
+        .markdown_extensions(extensions)
+        .image_source(move |uri| {
+            let raw = uri.as_ref();
+            if let Some(cached) = remote.get(raw) {
+                return ImageSource::Image(Arc::clone(cached));
+            }
+            if let Some(local_path) =
+                resolve_markdown_image_path(raw, doc_dir.as_deref(), ws_root.as_deref())
+            {
+                return ImageSource::from(local_path);
+            }
+            ImageSource::from(uri.clone())
+        })
+}
+
 // Declarative view layout for Markdown, hybrid Typst blocks, and Typst SVG pages.
 #[expect(clippy::too_many_lines)]
 pub fn render_preview_pane(
@@ -551,54 +578,29 @@ pub fn render_preview_pane(
             if image_ctx.font_size_px > 0 {
                 stack = stack.text_size(px(f32::from(image_ctx.font_size_px)));
             }
+            let extensions = folio_markdown_extensions();
 
             for (index, segment) in segments.iter().enumerate() {
                 match segment {
                     MarkdownSegment::Markdown(md) => {
-                        let doc_dir = image_ctx.doc_dir.clone();
-                        let ws_root = image_ctx.workspace_root.clone();
-                        let remote = Arc::clone(&image_ctx.remote_images);
                         let view_id = SharedString::from(format!("preview-markdown-view-{index}"));
-                        stack = stack.child(
-                            TextView::markdown(view_id, SharedString::from(md.clone()))
-                                .image_source(move |uri| {
-                                    let raw = uri.as_ref();
-                                    if let Some(cached) = remote.get(raw) {
-                                        return ImageSource::Image(Arc::clone(cached));
-                                    }
-                                    if let Some(local_path) = resolve_markdown_image_path(
-                                        raw,
-                                        doc_dir.as_deref(),
-                                        ws_root.as_deref(),
-                                    ) {
-                                        return ImageSource::from(local_path);
-                                    }
-                                    ImageSource::from(uri.clone())
-                                }),
-                        );
+                        stack = stack.child(build_markdown_text_view(
+                            view_id,
+                            md,
+                            image_ctx,
+                            extensions.clone(),
+                        ));
                     }
                     MarkdownSegment::CenteredMarkdown(md) => {
-                        let doc_dir = image_ctx.doc_dir.clone();
-                        let ws_root = image_ctx.workspace_root.clone();
-                        let remote = Arc::clone(&image_ctx.remote_images);
                         let view_id = SharedString::from(format!("preview-md-center-{index}"));
                         stack = stack.child(
                             div().w_full().v_flex().items_center().text_center().child(
-                                TextView::markdown(view_id, SharedString::from(md.clone()))
-                                    .image_source(move |uri| {
-                                        let raw = uri.as_ref();
-                                        if let Some(cached) = remote.get(raw) {
-                                            return ImageSource::Image(Arc::clone(cached));
-                                        }
-                                        if let Some(local_path) = resolve_markdown_image_path(
-                                            raw,
-                                            doc_dir.as_deref(),
-                                            ws_root.as_deref(),
-                                        ) {
-                                            return ImageSource::from(local_path);
-                                        }
-                                        ImageSource::from(uri.clone())
-                                    }),
+                                build_markdown_text_view(
+                                    view_id,
+                                    md,
+                                    image_ctx,
+                                    extensions.clone(),
+                                ),
                             ),
                         );
                     }
