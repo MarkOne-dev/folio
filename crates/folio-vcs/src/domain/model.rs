@@ -328,4 +328,81 @@ pub trait VcsProvider: Send + Sync {
     ///
     /// Returns [`VcsError`] if branch creation fails.
     fn create_branch(&self, repo_root: &Path, name: &str) -> Result<(), VcsError>;
+
+    /// Stages all modified, added, deleted, and untracked files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if staging fails.
+    fn stage_all(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = repo_root;
+        Err(VcsError::CommandFailed {
+            message: "stage_all not supported".to_owned(),
+        })
+    }
+
+    /// Unstages all currently staged files without discarding working-tree changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if unstaging fails.
+    fn unstage_all(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = repo_root;
+        Err(VcsError::CommandFailed {
+            message: "unstage_all not supported".to_owned(),
+        })
+    }
+
+    /// Discards working-tree changes for a single file (or removes it if untracked).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if discarding fails.
+    fn discard_file(
+        &self,
+        repo_root: &Path,
+        relative_path: &Path,
+        untracked: bool,
+    ) -> Result<(), VcsError> {
+        let _ = (repo_root, relative_path, untracked);
+        Err(VcsError::CommandFailed {
+            message: "discard_file not supported".to_owned(),
+        })
+    }
+
+    /// Soft-resets the last commit (`git reset --soft HEAD^`), keeping changes staged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if uncommitting fails.
+    fn uncommit_last(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = repo_root;
+        Err(VcsError::CommandFailed {
+            message: "uncommit_last not supported".to_owned(),
+        })
+    }
+
+    /// Pushes local commits to the configured upstream remote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if pushing fails.
+    fn push(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = repo_root;
+        Err(VcsError::CommandFailed {
+            message: "push not supported".to_owned(),
+        })
+    }
+
+    /// Pulls remote commits into the current branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if pulling fails.
+    fn pull(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = repo_root;
+        Err(VcsError::CommandFailed {
+            message: "pull not supported".to_owned(),
+        })
+    }
 }
