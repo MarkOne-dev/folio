@@ -12,7 +12,6 @@ use folio_vcs::{BranchInfo, FileStatus};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::diff::Diff;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
@@ -337,58 +336,8 @@ impl FolioShell {
                 .into_any_element();
         }
 
-        let mut list = div().v_flex().gap_1().w_full();
-        if self.commit_graph.len() >= 2 {
-            #[derive(Clone)]
-            struct CommitBucket {
-                label: SharedString,
-                count: f64,
-            }
-            let mut buckets: Vec<CommitBucket> = Vec::new();
-            for row in &self.commit_graph {
-                let lbl: SharedString = row.commit.relative_date.clone().into();
-                if let Some(existing) = buckets.iter_mut().find(|b| b.label == lbl) {
-                    existing.count += 1.0;
-                } else if buckets.len() < 7 {
-                    buckets.push(CommitBucket {
-                        label: lbl,
-                        count: 1.0,
-                    });
-                }
-            }
-            buckets.reverse();
-            let bar_color = cx.theme().primary;
-            list = list.child(
-                div()
-                    .w_full()
-                    .p_2()
-                    .mb_1()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary.opacity(0.45))
-                    .v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Recent Commit Activity"),
-                    )
-                    .child(
-                        div().w_full().h(px(76.0)).child(
-                            BarChart::new(buckets)
-                                .id("git-commit-activity-chart")
-                                .band(|b| b.label.clone())
-                                .value(|b| b.count)
-                                .appear(false)
-                                .grid(false)
-                                .fill(move |_, _, _, _| bar_color),
-                        ),
-                    ),
-            );
-        }
+        let list_only = div().v_flex().gap_1().w_full();
+        let mut list = list_only;
         for row in &self.commit_graph {
             let hash = row.commit.hash.clone();
             let short_hash: SharedString = row.commit.short_hash.clone().into();
@@ -1117,6 +1066,7 @@ impl FolioShell {
         let changes_active = self.git_tab == GitSidebarTab::Changes;
         let history_active = self.git_tab == GitSidebarTab::History;
         let graph_active = self.git_tab == GitSidebarTab::Graph;
+        let charts_active = self.git_tab == GitSidebarTab::Charts;
         let changes_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_CHANGES));
         let history_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_HISTORY));
         let graph_label = self.t(&LocalizedMessage::new(keys::GIT_TAB_GRAPH));
@@ -1160,6 +1110,18 @@ impl FolioShell {
                         cx.notify();
                     })),
             )
+            .child(
+                Button::new("git-tab-charts")
+                    .ghost()
+                    .xsmall()
+                    .selected(charts_active)
+                    .label("Charts")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.git_tab = GitSidebarTab::Charts;
+                        this.refresh_git_status(window, cx);
+                        cx.notify();
+                    })),
+            )
     }
 
     #[expect(clippy::too_many_lines)]
@@ -1172,6 +1134,7 @@ impl FolioShell {
         let body = match self.git_tab {
             GitSidebarTab::History => self.render_git_history_list(cx).into_any_element(),
             GitSidebarTab::Graph => self.render_git_graph_list(cx).into_any_element(),
+            GitSidebarTab::Charts => self.render_git_charts_tab(cx).into_any_element(),
             GitSidebarTab::Changes => match &self.git_status {
                 None => div()
                     .text_sm()

@@ -682,6 +682,8 @@ impl FolioShell {
             git_tree_view: true,
             git_collapsed_dirs: BTreeSet::new(),
             git_can_uncommit: false,
+            git_chart_kind: crate::vcs::GitChartKind::All,
+            git_charts_open: false,
             selected_commit: None,
             selected_commit_file: None,
             commit_files_collapsed: false,
