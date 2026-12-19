@@ -220,6 +220,68 @@ fn command_in_path(cmd: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(cmd).is_file())
 }
 
+fn shell_escape(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
+    {
+        return arg.to_owned();
+    }
+    let escaped = arg.replace('\'', "'\"'\"'");
+    format!("'{escaped}'")
+}
+
+/// Builds a shell-safe command line for launching an external CLI agent with an optional initial prompt.
+#[must_use]
+pub fn build_cli_launch_command(
+    command: &str,
+    base_args: &[String],
+    prompt_flag: Option<&str>,
+    initial_prompt: Option<&str>,
+) -> String {
+    let mut tokens = vec![shell_escape(command.trim())];
+    let mut replaced_placeholder = false;
+
+    for arg in base_args {
+        if arg.contains("{prompt}") {
+            if let Some(prompt) = initial_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+                tokens.push(shell_escape(&arg.replace("{prompt}", prompt)));
+            }
+            replaced_placeholder = true;
+        } else {
+            tokens.push(shell_escape(arg));
+        }
+    }
+
+    if !replaced_placeholder
+        && let Some(prompt) = initial_prompt.map(str::trim).filter(|s| !s.is_empty())
+    {
+        if let Some(flag) = prompt_flag.map(str::trim).filter(|s| !s.is_empty()) {
+            tokens.push(shell_escape(flag));
+            tokens.push(shell_escape(prompt));
+        } else {
+            let bin = Path::new(command.trim())
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            match bin.as_str() {
+                "agy" | "gemini" => {
+                    tokens.push("-i".to_owned());
+                    tokens.push(shell_escape(prompt));
+                }
+                "claude" | "codex" | "opencode" | "amp" => {
+                    tokens.push(shell_escape(prompt));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    tokens.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +306,42 @@ mod tests {
         assert_eq!(groups[0].1.len(), 1);
         assert_eq!(groups[1].0, PathBuf::from("/tmp/other"));
         assert_eq!(groups[1].1.len(), 0);
+    }
+
+    #[test]
+    fn builds_cli_launch_commands_for_known_and_custom_agents() {
+        assert_eq!(
+            build_cli_launch_command("agy", &[], None, Some("Migrate project")),
+            "agy -i 'Migrate project'"
+        );
+        assert_eq!(
+            build_cli_launch_command("gemini", &[], None, Some("Migrate project")),
+            "gemini -i 'Migrate project'"
+        );
+        assert_eq!(
+            build_cli_launch_command("claude", &[], None, Some("Migrate project")),
+            "claude 'Migrate project'"
+        );
+        assert_eq!(
+            build_cli_launch_command("codex", &[], None, Some("Migrate project")),
+            "codex 'Migrate project'"
+        );
+        assert_eq!(
+            build_cli_launch_command(
+                "my-cli",
+                &["--task".to_owned(), "{prompt}".to_owned()],
+                None,
+                Some("Migrate it's files")
+            ),
+            "my-cli --task 'Migrate it'\"'\"'s files'"
+        );
+        assert_eq!(
+            build_cli_launch_command("custom-cli", &[], Some("--ask"), Some("Migrate")),
+            "custom-cli --ask Migrate"
+        );
+        assert_eq!(
+            build_cli_launch_command("unknown-cli", &[], None, Some("Migrate")),
+            "unknown-cli"
+        );
     }
 }

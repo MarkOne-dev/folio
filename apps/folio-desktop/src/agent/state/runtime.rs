@@ -147,11 +147,14 @@ impl FolioShell {
         self.agent_panel.new_thread_menu_open = false;
         self.agent_panel.threads_open = false;
 
-        self.ensure_pty_session_for_thread(
+        let migration_prompt = "Use the folio-project-migration skill (.agents/skills/folio-project-migration/SKILL.md) to audit this workspace, ask me which engine/structure I want to use, and restructure it without losing content or assets.";
+
+        self.ensure_pty_session_for_thread_with_prompt(
             &thread_id,
             &title,
             kind,
             ws_root.clone(),
+            Some(migration_prompt),
             Some(window),
             cx,
         );
@@ -162,11 +165,7 @@ impl FolioShell {
         if matches!(kind, ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. }) {
             self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
             self.agent_prompt_input.update(cx, |state, cx| {
-                state.set_value(
-                    "Use the folio-project-migration skill to audit this workspace, ask me which engine/structure I want to use, and restructure it without losing content or assets.",
-                    window,
-                    cx,
-                );
+                state.set_value(migration_prompt, window, cx);
             });
         }
         self.persist_active_agent_thread();
