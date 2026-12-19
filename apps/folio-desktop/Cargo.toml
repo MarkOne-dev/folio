@@ -14,6 +14,7 @@ driver = ["gpui-kit/driver"]
 alacritty_terminal.workspace = true
 arborium-typst = "2"
 cpal = "0.15"
+crabmaid = "0.3"
 dirs.workspace = true
 folio-agent.workspace = true
 folio-authoring.workspace = true
@@ -25,6 +26,7 @@ folio-terminal.workspace = true
 folio-vcs.workspace = true
 gpui-kit.workspace = true
 hound = "3.5"
+latex-rust = { version = "3", features = ["png"] }
 lsp-types = "0.97"
 portable-pty.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
