@@ -71,6 +71,9 @@ pub struct GeneralConfig {
     pub ui_font_weight: u16,
     /// Reopen the most recent workspace automatically on launch.
     pub restore_last_workspace: bool,
+    /// Whether the first-run onboarding wizard has been completed or skipped.
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for GeneralConfig {
@@ -85,6 +88,7 @@ impl Default for GeneralConfig {
             ui_font_size_px: 16,
             ui_font_weight: 400,
             restore_last_workspace: true,
+            onboarding_completed: false,
         }
     }
 }
