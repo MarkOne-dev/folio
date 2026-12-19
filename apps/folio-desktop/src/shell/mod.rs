@@ -383,6 +383,7 @@ impl Render for FolioShell {
         self.was_window_active = window_active;
         let center_with_banner = if self.migration_banner_visible && self.workspace.is_some() {
             div()
+                .relative()
                 .size_full()
                 .v_flex()
                 .child(self.render_migration_banner(cx))
@@ -392,6 +393,10 @@ impl Render for FolioShell {
                         .min_h_0()
                         .w_full()
                         .child(self.render_editor_area(window, cx)),
+                )
+                .children(
+                    self.migration_menu_open
+                        .then(|| self.render_migration_menu(cx)),
                 )
                 .into_any_element()
         } else {
