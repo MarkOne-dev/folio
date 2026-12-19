@@ -3,6 +3,6 @@
 mod model;
 
 pub use model::{
-    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, FileDiff, FileStatus, FileStatusEntry,
-    RepoStatus, VcsError, VcsProvider,
+    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, ContributorStat, FileDiff,
+    FileStatus, FileStatusEntry, PeriodChurnPoint, RepoInsights, RepoStatus, VcsError, VcsProvider,
 };

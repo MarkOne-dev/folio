@@ -2,6 +2,51 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+/// Aggregated contribution metrics for a single Git author.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributorStat {
+    /// Author display name.
+    pub name: String,
+    /// Author email address (used for avatar lookup).
+    pub email: String,
+    /// Total commits authored.
+    pub commits: usize,
+    /// Total lines added across inspected commits.
+    pub additions: u64,
+    /// Total lines deleted across inspected commits.
+    pub deletions: u64,
+    /// Total file modifications across inspected commits.
+    pub files_changed: usize,
+}
+
+/// Aggregated commit and code-churn metrics for a single relative-date bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeriodChurnPoint {
+    /// Period label (e.g. `"2 days ago"`).
+    pub label: String,
+    /// Number of commits in this period.
+    pub commits: usize,
+    /// Total lines added in this period.
+    pub additions: u64,
+    /// Total lines deleted in this period.
+    pub deletions: u64,
+}
+
+/// Repository-wide contributor and code-churn analytics parsed from `git log --numstat`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoInsights {
+    /// Contributors sorted by commit count descending.
+    pub contributors: Vec<ContributorStat>,
+    /// Chronological (oldest -> newest) timeline buckets.
+    pub timeline: Vec<PeriodChurnPoint>,
+    /// Total commits inspected.
+    pub total_commits: usize,
+    /// Total lines added across inspected commits.
+    pub total_additions: u64,
+    /// Total lines deleted across inspected commits.
+    pub total_deletions: u64,
+}
+
 /// Errors returned by VCS providers.
 #[derive(Debug, Error)]
 pub enum VcsError {
@@ -403,6 +448,18 @@ pub trait VcsProvider: Send + Sync {
         let _ = repo_root;
         Err(VcsError::CommandFailed {
             message: "pull not supported".to_owned(),
+        })
+    }
+
+    /// Computes contributor and code-churn analytics from recent commit history.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if reading git history fails.
+    fn repo_insights(&self, repo_root: &Path, limit: usize) -> Result<RepoInsights, VcsError> {
+        let _ = (repo_root, limit);
+        Err(VcsError::CommandFailed {
+            message: "repo_insights not supported".to_owned(),
         })
     }
 }
