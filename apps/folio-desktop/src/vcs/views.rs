@@ -1119,6 +1119,7 @@ impl FolioShell {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.git_tab = GitSidebarTab::Charts;
                         this.refresh_git_status(window, cx);
+                        this.refresh_repo_insights(cx);
                         cx.notify();
                     })),
             )

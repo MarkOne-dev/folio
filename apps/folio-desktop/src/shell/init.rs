@@ -684,6 +684,8 @@ impl FolioShell {
             git_can_uncommit: false,
             git_chart_kind: crate::vcs::GitChartKind::All,
             git_charts_open: false,
+            repo_insights: None,
+            insights_loading: false,
             selected_commit: None,
             selected_commit_file: None,
             commit_files_collapsed: false,
