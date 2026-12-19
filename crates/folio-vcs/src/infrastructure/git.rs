@@ -70,6 +70,46 @@ impl VcsProvider for GitCliProvider {
         Ok(())
     }
 
+    fn stage_all(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = Self::run_git(repo_root, &["add", "-A"])?;
+        Ok(())
+    }
+
+    fn unstage_all(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = Self::run_git(repo_root, &["reset", "HEAD", "--"])?;
+        Ok(())
+    }
+
+    fn discard_file(
+        &self,
+        repo_root: &Path,
+        relative_path: &Path,
+        untracked: bool,
+    ) -> Result<(), VcsError> {
+        let path_str = relative_path.to_string_lossy();
+        if untracked {
+            let _ = Self::run_git(repo_root, &["clean", "-fd", "--", &path_str])?;
+        } else {
+            let _ = Self::run_git(repo_root, &["checkout", "--", &path_str])?;
+        }
+        Ok(())
+    }
+
+    fn uncommit_last(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = Self::run_git(repo_root, &["reset", "--soft", "HEAD^"])?;
+        Ok(())
+    }
+
+    fn push(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = Self::run_git(repo_root, &["push"])?;
+        Ok(())
+    }
+
+    fn pull(&self, repo_root: &Path) -> Result<(), VcsError> {
+        let _ = Self::run_git(repo_root, &["pull"])?;
+        Ok(())
+    }
+
     fn commit(&self, repo_root: &Path, message: &str) -> Result<String, VcsError> {
         let _ = Self::run_git(repo_root, &["commit", "-m", message])?;
         let hash = Self::run_git(repo_root, &["rev-parse", "HEAD"])?;
