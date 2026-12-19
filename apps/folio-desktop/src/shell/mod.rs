@@ -55,7 +55,7 @@ use crate::authoring::pdf_studio::PdfStudioState;
 use crate::authoring::preview::{PreviewContent, TypstBlockRender};
 use crate::avatars::AvatarEntry;
 use crate::intelligence::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
-use crate::vcs::{ActiveDiff, CommitDiffStatus, GitSidebarTab};
+use crate::vcs::{ActiveDiff, CommitDiffStatus, GitChartKind, GitSidebarTab};
 
 #[path = "../settings/mod.rs"]
 pub(crate) mod settings;
@@ -244,6 +244,8 @@ pub struct FolioShell {
     pub(crate) git_tree_view: bool,
     pub(crate) git_collapsed_dirs: BTreeSet<String>,
     pub(crate) git_can_uncommit: bool,
+    pub(crate) git_chart_kind: GitChartKind,
+    pub(crate) git_charts_open: bool,
     pub(crate) selected_commit: Option<CommitDetail>,
     pub(crate) selected_commit_file: Option<String>,
     pub(crate) commit_files_collapsed: bool,

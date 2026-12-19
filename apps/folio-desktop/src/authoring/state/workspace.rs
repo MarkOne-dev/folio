@@ -195,6 +195,7 @@ impl FolioShell {
         self.selected_commit = None;
         self.active_diff = None;
         self.git_graph_open = false;
+        self.git_charts_open = false;
         self.uncommitted_view_open = false;
         self.git_collapsed_dirs.clear();
         self.git_can_uncommit = false;

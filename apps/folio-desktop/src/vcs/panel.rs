@@ -27,6 +27,24 @@ pub enum GitSidebarTab {
     History,
     /// Visual commit graph / branch tree across branches.
     Graph,
+    /// Interactive Git analytics plots (`AreaChart`, `BarChart`, `PieChart`, `LineChart`).
+    Charts,
+}
+
+/// Selected plot filter inside the Git Charts view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GitChartKind {
+    /// Show all Git plots together.
+    #[default]
+    All,
+    /// Commit activity trend (`AreaChart` Visitors-style).
+    CommitActivity,
+    /// Commits grouped by author (`BarChart`).
+    Authors,
+    /// Working tree file status breakdown (`PieChart` donut).
+    WorkingTree,
+    /// Cumulative commit count over history (`LineChart`).
+    CommitGrowth,
 }
 
 /// Compact single-character badge letter representing a Git file status.
