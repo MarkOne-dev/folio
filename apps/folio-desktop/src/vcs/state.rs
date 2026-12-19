@@ -356,6 +356,35 @@ impl FolioShell {
         cx.notify();
     }
 
+    pub(crate) fn refresh_repo_insights(&mut self, cx: &mut Context<Self>) {
+        if self.insights_loading {
+            return;
+        }
+        let Some(workspace) = &self.workspace else {
+            self.repo_insights = None;
+            return;
+        };
+        let repo_root = workspace.root().to_path_buf();
+        self.insights_loading = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { GitCliProvider::new().repo_insights(&repo_root, 120).ok() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.insights_loading = false;
+                if let Some(insights) = result {
+                    for contributor in insights.contributors.iter().take(12) {
+                        shell.ensure_avatar_loaded(&contributor.name, &contributor.email, cx);
+                    }
+                    shell.repo_insights = Some(insights);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_uncommitted_view(&mut self, cx: &mut Context<Self>) {
         self.uncommitted_view_open = true;
         self.selected_commit = None;

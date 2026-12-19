@@ -25,7 +25,7 @@ use folio_settings::config::{
 };
 use folio_settings::i18n::locales::keys;
 use folio_settings::i18n::{InMemoryCatalog, LocalizedMessage, Translator};
-use folio_vcs::{BranchInfo, CommitDetail, GraphRow, RepoStatus};
+use folio_vcs::{BranchInfo, CommitDetail, GraphRow, RepoInsights, RepoStatus};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffState;
@@ -246,6 +246,8 @@ pub struct FolioShell {
     pub(crate) git_can_uncommit: bool,
     pub(crate) git_chart_kind: GitChartKind,
     pub(crate) git_charts_open: bool,
+    pub(crate) repo_insights: Option<RepoInsights>,
+    pub(crate) insights_loading: bool,
     pub(crate) selected_commit: Option<CommitDetail>,
     pub(crate) selected_commit_file: Option<String>,
     pub(crate) commit_files_collapsed: bool,

@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{
-    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, FileDiff, FileStatus, FileStatusEntry,
-    RepoStatus, VcsError, VcsProvider,
+    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, ContributorStat, FileDiff, FileStatus,
+    FileStatusEntry, PeriodChurnPoint, RepoInsights, RepoStatus, VcsError, VcsProvider,
 };
 
 /// [`VcsProvider`] implementation backed by the system `git` executable.
@@ -206,6 +207,125 @@ impl VcsProvider for GitCliProvider {
     fn create_branch(&self, repo_root: &Path, name: &str) -> Result<(), VcsError> {
         let _ = Self::run_git(repo_root, &["checkout", "-b", name])?;
         Ok(())
+    }
+
+    fn repo_insights(&self, repo_root: &Path, limit: usize) -> Result<RepoInsights, VcsError> {
+        const REC_MARKER: &str = "@@FOLIO_COMMIT@@";
+        const FIELD_SEP: char = '\x1f';
+        let limit_arg = format!("-n{limit}");
+        let format_arg = format!("--format={REC_MARKER}%an{FIELD_SEP}%ae{FIELD_SEP}%cr");
+        let stdout = Self::run_git(
+            repo_root,
+            &[
+                "log",
+                "--all",
+                "--date-order",
+                "--numstat",
+                &limit_arg,
+                &format_arg,
+            ],
+        )?;
+        Ok(parse_repo_insights(&stdout, REC_MARKER, FIELD_SEP))
+    }
+}
+
+fn parse_repo_insights(raw: &str, rec_marker: &str, field_sep: char) -> RepoInsights {
+    let mut by_author: BTreeMap<String, ContributorStat> = BTreeMap::new();
+    let mut timeline: Vec<PeriodChurnPoint> = Vec::new();
+    let mut total_commits = 0_usize;
+    let mut total_additions = 0_u64;
+    let mut total_deletions = 0_u64;
+    let mut current_author_key: Option<String> = None;
+    let mut current_period_idx: Option<usize> = None;
+
+    for line in raw.lines() {
+        if let Some(header) = line.strip_prefix(rec_marker) {
+            let mut parts = header.splitn(3, field_sep);
+            let name = parts.next().unwrap_or("Unknown").trim().to_owned();
+            let email = parts.next().unwrap_or("").trim().to_owned();
+            let rel_date = parts.next().unwrap_or("").trim().to_owned();
+            let key = if email.is_empty() {
+                name.to_ascii_lowercase()
+            } else {
+                email.to_ascii_lowercase()
+            };
+            total_commits += 1;
+
+            let entry = by_author
+                .entry(key.clone())
+                .or_insert_with(|| ContributorStat {
+                    name: name.clone(),
+                    email: email.clone(),
+                    commits: 0,
+                    additions: 0,
+                    deletions: 0,
+                    files_changed: 0,
+                });
+            entry.commits += 1;
+            current_author_key = Some(key);
+
+            let period_idx = if let Some(idx) = timeline.iter().position(|p| p.label == rel_date) {
+                idx
+            } else {
+                timeline.push(PeriodChurnPoint {
+                    label: rel_date,
+                    commits: 0,
+                    additions: 0,
+                    deletions: 0,
+                });
+                timeline.len() - 1
+            };
+            timeline[period_idx].commits += 1;
+            current_period_idx = Some(period_idx);
+            continue;
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut cols = trimmed.splitn(3, '\t');
+        let Some(add_raw) = cols.next() else {
+            continue;
+        };
+        let Some(del_raw) = cols.next() else {
+            continue;
+        };
+        if cols.next().is_none() {
+            continue;
+        }
+        let add = add_raw.trim().parse::<u64>().unwrap_or(0);
+        let del = del_raw.trim().parse::<u64>().unwrap_or(0);
+        total_additions += add;
+        total_deletions += del;
+
+        if let Some(key) = &current_author_key
+            && let Some(stat) = by_author.get_mut(key)
+        {
+            stat.additions += add;
+            stat.deletions += del;
+            stat.files_changed += 1;
+        }
+        if let Some(idx) = current_period_idx {
+            timeline[idx].additions += add;
+            timeline[idx].deletions += del;
+        }
+    }
+
+    let mut contributors: Vec<ContributorStat> = by_author.into_values().collect();
+    contributors.sort_by(|a, b| {
+        b.commits
+            .cmp(&a.commits)
+            .then_with(|| (b.additions + b.deletions).cmp(&(a.additions + a.deletions)))
+    });
+    timeline.reverse();
+
+    RepoInsights {
+        contributors,
+        timeline,
+        total_commits,
+        total_additions,
+        total_deletions,
     }
 }
 
