@@ -15,14 +15,159 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::gpui::{
-    AnyElement, Context, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Window, div, px,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use std::path::PathBuf;
 
 impl FolioShell {
+    fn render_migration_menu_item(
+        id: impl Into<SharedString>,
+        icon: AnyElement,
+        label: impl Into<SharedString>,
+        badge: Option<&str>,
+        kind: ThreadKind,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(ElementId::Name(id.into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1p5()
+            .rounded(cx.theme().radius)
+            .text_xs()
+            .text_color(cx.theme().popover_foreground)
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().secondary))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.start_agent_migration_with(&kind, window, cx);
+            }))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon)
+                    .child(label.into()),
+            )
+            .when_some(badge, |el, b| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().primary)
+                        .child(b.to_owned()),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_migration_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut menu = div()
+            .id("migration-agent-menu")
+            .absolute()
+            .top(px(34.0))
+            .right(px(8.0))
+            .w(px(248.0))
+            .v_flex()
+            .gap_0p5()
+            .p_1p5()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .shadow_lg()
+            .child(Self::render_migration_menu_item(
+                "migration-opt-folio",
+                Icon::new(LucideIcon::Sparkles).xsmall().into_any_element(),
+                "Folio Agent",
+                Some("Built-in"),
+                ThreadKind::FolioAgent,
+                cx,
+            ))
+            .child(Self::render_migration_menu_item(
+                "migration-opt-terminal",
+                Icon::new(LucideIcon::Terminal).xsmall().into_any_element(),
+                "Terminal (CLI)",
+                Some("Shell"),
+                ThreadKind::Terminal,
+                cx,
+            ));
+
+        let installed_acp: Vec<_> = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .filter(|a| self.agent_panel.installed_acp_ids.contains(&a.id))
+            .collect();
+        if !installed_acp.is_empty() {
+            menu = menu
+                .child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
+                .child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("ACP Agents"),
+                );
+            for (idx, agent) in installed_acp.into_iter().enumerate() {
+                menu = menu.child(Self::render_migration_menu_item(
+                    format!("migration-opt-acp-{idx}"),
+                    Icon::new(LucideIcon::Bot).xsmall().into_any_element(),
+                    agent.name.clone(),
+                    Some("ACP"),
+                    ThreadKind::AcpAgent {
+                        id: agent.id.clone(),
+                        name: agent.name.clone(),
+                    },
+                    cx,
+                ));
+            }
+        }
+
+        let installed_cli: Vec<_> = self
+            .agent_panel
+            .external_agents
+            .iter()
+            .filter(|a| a.installed)
+            .collect();
+        if !installed_cli.is_empty() {
+            menu = menu
+                .child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
+                .child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("CLI Agents"),
+                );
+            for (idx, cli) in installed_cli.into_iter().enumerate() {
+                menu = menu.child(Self::render_migration_menu_item(
+                    format!("migration-opt-cli-{idx}"),
+                    Icon::new(LucideIcon::Terminal).xsmall().into_any_element(),
+                    format!("{} ({})", cli.name, cli.command),
+                    Some("CLI"),
+                    ThreadKind::ExternalAgent {
+                        name: cli.name.clone(),
+                        command: cli.command.clone(),
+                    },
+                    cx,
+                ));
+            }
+        }
+
+        menu.into_any_element()
+    }
+
     pub(crate) fn render_migration_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .relative()
             .w_full()
             .h_flex()
             .items_center()
@@ -52,8 +197,9 @@ impl FolioShell {
                         Button::new("migration-banner-cta")
                             .primary()
                             .xsmall()
+                            .icon(IconName::ChevronDown)
                             .label(self.t(&LocalizedMessage::new(keys::AGENT_MIGRATION_CTA)))
-                            .on_click(cx.listener(Self::start_agent_migration)),
+                            .on_click(cx.listener(Self::toggle_migration_menu)),
                     )
                     .child(
                         Button::new("migration-banner-dismiss")
@@ -62,10 +208,14 @@ impl FolioShell {
                             .icon(IconName::Close)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.migration_banner_visible = false;
+                                this.migration_menu_open = false;
                                 cx.notify();
                             })),
                     ),
             )
+            .when(self.migration_menu_open, |this| {
+                this.child(self.render_migration_menu(cx))
+            })
     }
 
     pub(crate) fn render_agent_dock(
