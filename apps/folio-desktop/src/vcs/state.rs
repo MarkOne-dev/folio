@@ -152,6 +152,7 @@ impl FolioShell {
         self.commit_diff_status = CommitDiffStatus::Loading;
         self.pending_large_patch = None;
         self.active_diff = None;
+        self.uncommitted_view_open = false;
         self.settings_open = false;
         self.selected_commit_file = None;
         self.diff_state.update(cx, |state, cx| {
@@ -353,6 +354,25 @@ impl FolioShell {
         self.commit_diff_status = CommitDiffStatus::Ready;
         self.pending_large_patch = None;
         cx.notify();
+    }
+
+    pub(crate) fn open_uncommitted_view(&mut self, cx: &mut Context<Self>) {
+        self.uncommitted_view_open = true;
+        self.selected_commit = None;
+        self.settings_open = false;
+        let first = self.git_status.as_ref().and_then(|status| {
+            status.entries().iter().find_map(|e| {
+                e.staged()
+                    .map(|_| (e.path().to_path_buf(), true))
+                    .or_else(|| e.unstaged().map(|_| (e.path().to_path_buf(), false)))
+            })
+        });
+        if let Some((path, staged)) = first {
+            self.open_git_diff(&path, staged, cx);
+        } else {
+            self.active_diff = None;
+            cx.notify();
+        }
     }
 
     pub(crate) fn open_git_diff(&mut self, relative_path: &Path, staged: bool, cx: &mut Context<Self>) {

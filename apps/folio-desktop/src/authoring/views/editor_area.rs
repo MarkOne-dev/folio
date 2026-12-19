@@ -450,6 +450,9 @@ impl FolioShell {
             )
             .into_any_element();
         }
+        if self.uncommitted_view_open {
+            return self.render_uncommitted_detail_view(cx).into_any_element();
+        }
         if let Some(active_diff) = self.active_diff.clone() {
             return self.render_diff_pane(&active_diff, cx).into_any_element();
         }
