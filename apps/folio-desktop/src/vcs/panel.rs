@@ -65,11 +65,6 @@ pub fn lane_color(lane: usize, cx: &App) -> Hsla {
     }
 }
 
-/// Renders the visual branch lane curves and node circle for a single commit row.
-pub fn render_graph_lanes(row: &GraphRow, cx: &App) -> impl IntoElement {
-    render_graph_lanes_sized(row, 38.0, 14.0, cx)
-}
-
 /// Renders the dashed uncommitted-changes node at the top of the Git Graph.
 pub fn render_uncommitted_graph_lane(row_height: f32, lane_width: f32, cx: &App) -> impl IntoElement {
     let color = cx.theme().warning;
@@ -80,8 +75,7 @@ pub fn render_uncommitted_graph_lane(row_height: f32, lane_width: f32, cx: &App)
     div()
         .relative()
         .w(px(lane_width))
-        .min_h(px(row_height))
-        .h_full()
+        .h(px(row_height))
         .flex_shrink_0()
         .child(
             canvas(
@@ -165,8 +159,7 @@ pub fn render_graph_lanes_sized(
     div()
         .relative()
         .w(px(total_w))
-        .min_h(px(row_height))
-        .h_full()
+        .h(px(row_height))
         .flex_shrink_0()
         .child(
             canvas(

@@ -3,8 +3,8 @@
 use crate::avatars::{AvatarEntry, normalize_email};
 use crate::shell::FolioShell;
 use crate::vcs::panel::{
-    ActiveDiff, GitSidebarTab, lane_color, render_git_ref_badges, render_graph_lanes,
-    render_graph_lanes_sized, render_uncommitted_graph_lane, status_letter,
+    ActiveDiff, GitSidebarTab, lane_color, render_git_ref_badges, render_graph_lanes_sized,
+    render_uncommitted_graph_lane, status_letter,
 };
 use folio_settings::i18n::LocalizedMessage;
 use folio_settings::i18n::locales::keys;
@@ -647,6 +647,7 @@ impl FolioShell {
     }
 
     /// Renders the visual branch graph tree with lanes and ref badges.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn render_git_graph_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.commit_graph.is_empty() {
             return div()
@@ -697,19 +698,25 @@ impl FolioShell {
             } else {
                 cx.theme().sidebar
             };
-            let lanes = render_graph_lanes(row, cx);
+            let row_h = if row.commit.refs.is_empty() {
+                40.0
+            } else {
+                60.0
+            };
+            let lanes = render_graph_lanes_sized(row, row_h, 14.0, cx);
             let subject: SharedString = row.commit.subject.clone().into();
             let meta: SharedString =
                 format!("{} · {}", row.commit.author_name, row.commit.relative_date).into();
             let row_id = ElementId::Name(format!("git-commit:{hash}").into());
-            let refs_strip = render_git_ref_badges(&row.commit.refs, 3, cx);
+            let refs_strip = render_git_ref_badges(&row.commit.refs, 2, cx);
 
             list = list.child(
                 div()
                     .id(row_id)
                     .w_full()
+                    .h(px(row_h))
                     .h_flex()
-                    .items_stretch()
+                    .items_center()
                     .gap_2()
                     .px_1()
                     .bg(bg)
@@ -724,7 +731,8 @@ impl FolioShell {
                             .v_flex()
                             .flex_1()
                             .min_w_0()
-                            .py_1()
+                            .justify_center()
+                            .overflow_hidden()
                             .child(
                                 div()
                                     .text_sm()
