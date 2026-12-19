@@ -66,7 +66,7 @@ impl FolioShell {
             .into_any_element()
     }
 
-    fn render_migration_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_migration_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut menu = div()
             .id("migration-agent-menu")
             .absolute()
@@ -213,9 +213,6 @@ impl FolioShell {
                             })),
                     ),
             )
-            .when(self.migration_menu_open, |this| {
-                this.child(self.render_migration_menu(cx))
-            })
     }
 
     pub(crate) fn render_agent_dock(
