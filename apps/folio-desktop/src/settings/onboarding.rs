@@ -7,11 +7,11 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeMode};
 use gpui_kit::gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 const TOTAL_STEPS: usize = 4;
@@ -47,218 +47,170 @@ impl FolioShell {
         div()
             .id("onboarding-fullscreen")
             .size_full()
-            .v_flex()
+            .h_flex()
             .bg(cx.theme().background)
             .on_key_down(cx.listener(|this, ev: &gpui_kit::gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     this.complete_onboarding(window, cx);
                 }
             }))
-            .child(Self::render_onboarding_top_bar(step, is_es, cx))
+            .child(Self::render_onboarding_sidebar(step, is_es, cx))
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scrollbar()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(1020.0))
-                            .mx_auto()
-                            .px_8()
-                            .py_6()
-                            .v_flex()
-                            .gap_4()
-                            .child(body),
-                    ),
-            )
-            .child(Self::render_onboarding_bottom_bar(step, is_es, cx))
-            .into_any_element()
-    }
-
-    fn render_onboarding_top_bar(
-        step: usize,
-        is_es: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .w_full()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().secondary.opacity(0.35))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(1020.0))
-                    .mx_auto()
-                    .px_8()
-                    .py_4()
+                    .min_w_0()
+                    .h_full()
                     .v_flex()
-                    .gap_4()
                     .child(
                         div()
+                            .flex_1()
+                            .min_h_0()
                             .w_full()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
+                            .overflow_y_scrollbar()
                             .child(
                                 div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .size(px(36.0))
-                                            .rounded(cx.theme().radius_lg)
-                                            .bg(cx.theme().primary.opacity(0.14))
-                                            .border_1()
-                                            .border_color(cx.theme().primary.opacity(0.3))
-                                            .h_flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                Icon::new(LucideIcon::Sparkles)
-                                                    .small()
-                                                    .text_color(cx.theme().primary),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .v_flex()
-                                            .child(
-                                                div()
-                                                    .text_lg()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(cx.theme().foreground)
-                                                    .child(if is_es {
-                                                        "Bienvenido a Folio"
-                                                    } else {
-                                                        "Welcome to Folio"
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(if is_es {
-                                                        "Configura tu entorno Docs-as-Code antes de comenzar"
-                                                    } else {
-                                                        "Configure your Docs-as-Code workspace before getting started"
-                                                    }),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                Button::new("onboarding-skip")
-                                    .ghost()
-                                    .small()
-                                    .label(if is_es {
-                                        "Omitir configuración"
-                                    } else {
-                                        "Skip setup"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.complete_onboarding(window, cx);
-                                    })),
+                                    .w_full()
+                                    .max_w(px(960.0))
+                                    .mx_auto()
+                                    .px_8()
+                                    .py_6()
+                                    .v_flex()
+                                    .gap_4()
+                                    .child(body),
                             ),
                     )
-                    .child(Self::render_onboarding_stepper(step, is_es, cx)),
+                    .child(Self::render_onboarding_bottom_bar(step, is_es, cx)),
             )
             .into_any_element()
     }
 
-    fn render_onboarding_stepper(
+    fn render_onboarding_sidebar(
         step: usize,
         is_es: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let step_titles = if is_es {
+        let items = if is_es {
             [
-                "Idioma y Tema",
-                "Motores",
-                "Agentes ACP e IA",
-                "Comenzar",
+                (LucideIcon::BookOpen, "Idioma y Tema", "Elige idioma y apariencia"),
+                (LucideIcon::Terminal, "Motores", "Typst, Tectonic y Pandoc"),
+                (LucideIcon::Sparkles, "Agentes ACP e IA", "Registro ACP y predicción"),
+                (LucideIcon::FolderOpen, "Comenzar", "Crea o abre un proyecto"),
             ]
         } else {
-            ["Language & Theme", "Engines", "ACP Agents & AI", "Get Started"]
+            [
+                (LucideIcon::BookOpen, "Language & Theme", "Choose locale and theme"),
+                (LucideIcon::Terminal, "Document Engines", "Typst, Tectonic & Pandoc"),
+                (LucideIcon::Sparkles, "ACP Agents & AI", "ACP registry & prediction"),
+                (LucideIcon::FolderOpen, "Get Started", "Create or open a project"),
+            ]
         };
 
-        let mut stepper = div().h_flex().items_center().gap_2();
-        for (idx, label) in step_titles.iter().enumerate() {
-            let active = idx == step;
-            let completed = idx < step;
-            stepper = stepper.child(
+        let stepper = Stepper::new("onboarding-stepper")
+            .vertical()
+            .w_full()
+            .selected_index(step)
+            .items(items.into_iter().map(|(icon, title, subtitle)| {
+                StepperItem::new().icon(icon).child(
+                    div()
+                        .v_flex()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(subtitle),
+                        ),
+                )
+            }))
+            .on_click(cx.listener(|this, idx, _, cx| {
+                this.onboarding_step = *idx;
+                cx.notify();
+            }));
+
+        div()
+            .w(px(280.0))
+            .flex_shrink_0()
+            .h_full()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary.opacity(0.30))
+            .p_6()
+            .v_flex()
+            .justify_between()
+            .gap_6()
+            .child(
                 div()
-                    .id(ElementId::Name(format!("onboard-step-{idx}").into()))
+                    .v_flex()
+                    .gap_6()
+                    .child(Self::render_onboarding_brand_header(is_es, cx))
+                    .child(stepper),
+            )
+            .child(
+                Button::new("onboarding-skip")
+                    .ghost()
+                    .small()
+                    .label(if is_es {
+                        "Omitir configuración"
+                    } else {
+                        "Skip setup"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.complete_onboarding(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_onboarding_brand_header(is_es: bool, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .size(px(36.0))
+                    .rounded(cx.theme().radius_lg)
+                    .bg(cx.theme().primary.opacity(0.14))
+                    .border_1()
+                    .border_color(cx.theme().primary.opacity(0.3))
                     .h_flex()
                     .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(if active {
-                        cx.theme().primary
-                    } else if completed {
-                        cx.theme().primary.opacity(0.35)
-                    } else {
-                        cx.theme().border
-                    })
-                    .bg(if active {
-                        cx.theme().primary.opacity(0.14)
-                    } else {
-                        cx.theme().secondary.opacity(0.5)
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(cx.theme().primary.opacity(0.65)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.onboarding_step = idx;
-                        cx.notify();
-                    }))
+                    .justify_center()
+                    .child(
+                        Icon::new(LucideIcon::Sparkles)
+                            .small()
+                            .text_color(cx.theme().primary),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
                     .child(
                         div()
-                            .size(px(20.0))
-                            .rounded_full()
-                            .bg(if active || completed {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().muted
-                            })
-                            .text_xs()
+                            .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if active || completed {
-                                cx.theme().primary_foreground
+                            .text_color(cx.theme().foreground)
+                            .child(if is_es {
+                                "Bienvenido a Folio"
                             } else {
-                                cx.theme().muted_foreground
-                            })
-                            .h_flex()
-                            .items_center()
-                            .justify_center()
-                            .child(if completed {
-                                "✓".to_owned()
-                            } else {
-                                format!("{}", idx + 1)
+                                "Welcome to Folio"
                             }),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if active {
-                                cx.theme().foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(*label),
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Docs-as-Code Setup"),
                     ),
-            );
-        }
-        stepper.into_any_element()
+            )
+            .into_any_element()
     }
 
     fn render_onboarding_bottom_bar(
