@@ -10,22 +10,25 @@ use folio_extensions::infrastructure::design_registry::DesignLibraryPackage;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::gpui::{
+    Animation, AnimationExt as _, StatefulInteractiveElement as _, anchored, point,
+};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, ElementId, Entity, FontWeight, ImageSource,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, SharedString, Styled as _,
-    StyledImage as _, div, img, px,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Point,
+    SharedString, Styled as _, StyledImage as _, div, img, px,
 };
 
 use super::layout_section::{
     hex_to_hsla, render_callout_preset_cards, render_heading_preset_cards,
 };
 use super::model::{
-    DesignPreviewEntry, PdfActionCb, PdfClickCb, PdfStudioLabels, PdfStudioState,
+    DesignPreviewEntry, HoveredDesignUpdate, PdfActionCb, PdfClickCb, PdfStudioLabels,
+    PdfStudioState,
 };
 
 /// Renders the `Design` tab inside PDF Studio's left sidebar.
@@ -41,6 +44,7 @@ pub(super) fn render_design_tab<V: 'static>(
     on_set_category: &Rc<PdfActionCb<Option<String>>>,
     on_toggle_active: PdfClickCb,
     on_ensure_preview: &Rc<PdfActionCb<String>>,
+    on_set_hovered: &Rc<PdfActionCb<HoveredDesignUpdate>>,
     on_insert_sample: &Rc<PdfActionCb<String>>,
     cx: &Context<V>,
 ) -> AnyElement {
@@ -154,6 +158,7 @@ pub(super) fn render_design_tab<V: 'static>(
                 pkg,
                 on_toggle_lib,
                 on_ensure_preview,
+                on_set_hovered,
                 on_insert_sample,
                 cx,
             ));
@@ -269,6 +274,7 @@ fn render_design_pkg_card(
     pkg: &DesignLibraryPackage,
     on_toggle: &Rc<PdfActionCb<String>>,
     on_ensure_preview: &Rc<PdfActionCb<String>>,
+    on_set_hovered: &Rc<PdfActionCb<HoveredDesignUpdate>>,
     on_insert_sample: &Rc<PdfActionCb<String>>,
     cx: &App,
 ) -> impl IntoElement {
@@ -276,16 +282,13 @@ fn render_design_pkg_card(
     let id_click = pkg.id.clone();
     let id_insert = pkg.id.clone();
     let id_prev = pkg.id.clone();
+    let id_hover = pkg.id.clone();
     let cb = Rc::clone(on_toggle);
     let ins_cb = Rc::clone(on_insert_sample);
     let prev_cb = Rc::clone(on_ensure_preview);
-    let preview_entry = state.design_previews.get(&pkg.id).cloned();
-    let pkg_name = pkg.name.clone();
-    let pkg_ver = pkg.version.clone();
-    let pkg_import = pkg.import_statement();
-    let pkg_font = pkg.recommended_font.clone();
+    let hover_cb = Rc::clone(on_set_hovered);
 
-    let card = div()
+    div()
         .id(ElementId::Name(
             format!("pdf-design-lib-{}-{}", pkg.engine, pkg.id).into(),
         ))
@@ -305,6 +308,14 @@ fn render_design_pkg_card(
         })
         .v_flex()
         .gap_1()
+        .on_hover(move |hovered, win, app| {
+            if *hovered {
+                prev_cb(id_prev.clone(), win, app);
+                hover_cb((id_hover.clone(), Some(win.mouse_position())), win, app);
+            } else {
+                hover_cb((id_hover.clone(), None), win, app);
+            }
+        })
         .child(
             div()
                 .w_full()
@@ -402,30 +413,44 @@ fn render_design_pkg_card(
                         .as_ref()
                         .map(|f| div().truncate().child(format!("Font: {f}"))),
                 ),
+        )
+}
+
+pub(super) fn render_design_hover_popover(
+    state: &PdfStudioState,
+    pkg: &DesignLibraryPackage,
+    cursor_pos: Point<Pixels>,
+    cx: &App,
+) -> AnyElement {
+    let preview_entry = state.design_previews.get(&pkg.id);
+    let pkg_import = pkg.import_statement();
+    let card = div()
+        .p_2p5()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg()
+        .child(render_design_hover_content(
+            preview_entry,
+            &pkg.name,
+            &pkg.version,
+            &pkg_import,
+            pkg.recommended_font.as_deref(),
+            cx,
+        ))
+        .with_animation(
+            ElementId::Name(format!("pdf-design-hover-anim-{}-{}", pkg.engine, pkg.id).into()),
+            Animation::new(Duration::from_millis(140)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+            |this, delta| this.opacity(0.15 + 0.85 * delta).ml(px(6.0 * (1.0 - delta))),
         );
 
-    HoverCard::new(ElementId::Name(
-        format!("pdf-design-hover-{}-{}", pkg.engine, pkg.id).into(),
-    ))
-    .anchor(Anchor::TopRight)
-    .open_delay(Duration::from_millis(200))
-    .close_delay(Duration::from_millis(120))
-    .on_open_change(move |open, win, app| {
-        if *open {
-            prev_cb(id_prev.clone(), win, app);
-        }
-    })
-    .trigger(card)
-    .content(move |_, _, cx| {
-        render_design_hover_content(
-            preview_entry.as_ref(),
-            &pkg_name,
-            &pkg_ver,
-            &pkg_import,
-            pkg_font.as_deref(),
-            cx,
-        )
-    })
+    anchored()
+        .position(cursor_pos)
+        .anchor(Anchor::TopLeft)
+        .offset(point(px(18.0), px(-24.0)))
+        .child(card)
+        .into_any_element()
 }
 
 fn render_design_hover_content(
