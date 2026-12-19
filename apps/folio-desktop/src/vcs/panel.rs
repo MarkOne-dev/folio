@@ -10,9 +10,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::gpui::{PathBuilder, canvas, fill, point, size};
 use gpui_kit::{
-    App, ClickEvent, ClipboardItem, ElementId, Entity, FontWeight, Hsla, Image, ImageSource,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, Bounds, ClickEvent, ClipboardItem, ElementId, Entity, FontWeight, Hsla, Image,
+    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 
@@ -64,57 +65,182 @@ pub fn lane_color(lane: usize, cx: &App) -> Hsla {
     }
 }
 
-/// Renders the visual branch lane columns and node circle for a single commit row.
+/// Renders the visual branch lane curves and node circle for a single commit row.
 pub fn render_graph_lanes(row: &GraphRow, cx: &App) -> impl IntoElement {
-    let total = row.active_lanes.clamp(1, 6);
-    let mut container = div().h_flex().items_center().h(px(36.0)).flex_shrink_0();
+    render_graph_lanes_sized(row, 38.0, 14.0, cx)
+}
 
-    for lane_idx in 0..total {
-        let color = lane_color(lane_idx, cx);
-        let has_line = row.lane_lines.get(lane_idx).copied().unwrap_or(false);
-        let is_node = lane_idx == row.lane;
-        let node_size = if row.commit.is_merge() {
-            px(9.0)
+/// Renders the visual branch lane curves and node circle at a custom row height and lane width.
+#[expect(clippy::too_many_lines)]
+pub fn render_graph_lanes_sized(
+    row: &GraphRow,
+    row_height: f32,
+    lane_width: f32,
+    cx: &App,
+) -> impl IntoElement {
+    let total_lanes = row.active_lanes.clamp(1, 14);
+    #[expect(clippy::cast_precision_loss)]
+    let total_w = total_lanes as f32 * lane_width;
+    let incoming = row.incoming_lanes.clone();
+    let outgoing = row.outgoing_edges.clone();
+    let node_lane = row.lane;
+    let is_merge = row.commit.is_merge();
+    let is_head = row.commit.refs.iter().any(|r| r.contains("HEAD"));
+    let bg_color = cx.theme().background;
+    let incoming_colors: Vec<Hsla> = (0..total_lanes).map(|i| lane_color(i, cx)).collect();
+    let node_color = lane_color(node_lane, cx);
+
+    div()
+        .w(px(total_w))
+        .h(px(row_height))
+        .flex_shrink_0()
+        .child(
+            canvas(
+                move |_, _, _| (),
+                move |bounds: Bounds<_>, (), window: &mut Window, _| {
+                    let origin = bounds.origin;
+                    let h = f32::from(bounds.size.height);
+                    let mid_y = origin.y + px(h * 0.5);
+                    let top_y = origin.y;
+                    let bottom_y = origin.y + px(h);
+                    let half_h = h * 0.5;
+                    let lane_x = |idx: usize| -> gpui_kit::Pixels {
+                        #[expect(clippy::cast_precision_loss)]
+                        let center = (idx as f32 + 0.5) * lane_width;
+                        origin.x + px(center)
+                    };
+
+                    // 1. Incoming vertical lines from the row above to the row midpoint.
+                    for (idx, has_in) in incoming.iter().enumerate() {
+                        if !has_in {
+                            continue;
+                        }
+                        let x = lane_x(idx);
+                        let mut builder = PathBuilder::stroke(px(2.0));
+                        builder.move_to(point(x, top_y));
+                        builder.line_to(point(x, mid_y));
+                        if let Ok(path) = builder.build() {
+                            let color = incoming_colors
+                                .get(idx)
+                                .copied()
+                                .unwrap_or(node_color);
+                            window.paint_path(path, color.opacity(0.75));
+                        }
+                    }
+
+                    // 2. Outgoing edges from midpoint down to the next row (straight or Bezier).
+                    for edge in &outgoing {
+                        let x0 = lane_x(edge.from_lane);
+                        let x1 = lane_x(edge.to_lane);
+                        let mut builder = PathBuilder::stroke(px(2.0));
+                        builder.move_to(point(x0, mid_y));
+                        if edge.from_lane == edge.to_lane {
+                            builder.line_to(point(x1, bottom_y));
+                        } else {
+                            let ctrl1 = point(x0, mid_y + px(half_h * 0.65));
+                            let ctrl2 = point(x1, bottom_y - px(half_h * 0.65));
+                            builder.cubic_bezier_to(point(x1, bottom_y), ctrl1, ctrl2);
+                        }
+                        if let Ok(path) = builder.build() {
+                            let color = incoming_colors
+                                .get(edge.color_lane)
+                                .copied()
+                                .unwrap_or(node_color);
+                            window.paint_path(path, color.opacity(0.75));
+                        }
+                    }
+
+                    // 3. Commit node circle with crisp background halo.
+                    let cx_px = lane_x(node_lane);
+                    let radius = if is_merge || is_head { 4.5 } else { 3.5 };
+                    let halo = radius + 1.5;
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(cx_px - px(halo), mid_y - px(halo)),
+                                size(px(halo * 2.0), px(halo * 2.0)),
+                            ),
+                            bg_color,
+                        )
+                        .corner_radii(px(999.0)),
+                    );
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(cx_px - px(radius), mid_y - px(radius)),
+                                size(px(radius * 2.0), px(radius * 2.0)),
+                            ),
+                            node_color,
+                        )
+                        .corner_radii(px(999.0)),
+                    );
+                    if is_merge {
+                        let inner = 2.0;
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(cx_px - px(inner), mid_y - px(inner)),
+                                    size(px(inner * 2.0), px(inner * 2.0)),
+                                ),
+                                bg_color,
+                            )
+                            .corner_radii(px(999.0)),
+                        );
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// Renders semantic branch, remote, `HEAD`, and tag pill badges for a commit's Git refs.
+pub fn render_git_ref_badges(refs: &[String], max_badges: usize, cx: &App) -> impl IntoElement {
+    let mut strip = div().h_flex().items_center().gap_1().flex_wrap();
+    for raw in refs.iter().take(max_badges) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (bg, border, text_color) = if trimmed.starts_with("HEAD ->") || trimmed == "HEAD" {
+            (
+                cx.theme().primary.opacity(0.18),
+                cx.theme().primary.opacity(0.55),
+                cx.theme().primary,
+            )
+        } else if trimmed.starts_with("tag:") {
+            (
+                cx.theme().warning.opacity(0.15),
+                cx.theme().warning.opacity(0.45),
+                cx.theme().warning,
+            )
+        } else if trimmed.contains('/') {
+            (
+                cx.theme().info.opacity(0.14),
+                cx.theme().info.opacity(0.4),
+                cx.theme().info,
+            )
         } else {
-            px(7.0)
+            (
+                cx.theme().success.opacity(0.14),
+                cx.theme().success.opacity(0.45),
+                cx.theme().success,
+            )
         };
-
-        let mut cell = div()
-            .relative()
-            .w(px(12.0))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center();
-
-        if has_line || is_node {
-            cell = cell.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(2.0))
-                    .bg(color.opacity(0.65)),
-            );
-        }
-
-        if is_node {
-            cell = cell.child(
-                div()
-                    .relative()
-                    .w(node_size)
-                    .h(node_size)
-                    .rounded_full()
-                    .bg(color)
-                    .border_1()
-                    .border_color(cx.theme().background),
-            );
-        }
-
-        container = container.child(cell);
+        strip = strip.child(
+            div()
+                .px_1p5()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_color)
+                .child(SharedString::from(trimmed.to_owned())),
+        );
     }
-
-    container
+    strip
 }
 
 /// Loading and size-guard state for the active commit diff pane.

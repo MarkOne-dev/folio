@@ -453,6 +453,9 @@ impl FolioShell {
         if let Some(active_diff) = self.active_diff.clone() {
             return self.render_diff_pane(&active_diff, cx).into_any_element();
         }
+        if self.git_graph_open {
+            return self.render_full_git_graph_view(cx).into_any_element();
+        }
         if self.workspace.is_none() {
             return self.render_empty_canvas(cx).into_any_element();
         }
