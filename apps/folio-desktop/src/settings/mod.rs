@@ -1,6 +1,7 @@
 //! Modular Settings UI built on `gpui_kit::component::setting::Settings` with typed
 //! `FolioShell` binding helpers (no duplicated `Entity` clones per field).
 
+pub(crate) mod onboarding;
 mod pages;
 pub(crate) mod state;
 pub(crate) mod views;
