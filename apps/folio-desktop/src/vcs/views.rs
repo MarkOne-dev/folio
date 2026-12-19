@@ -21,22 +21,32 @@ use gpui_kit::gpui::{
     Anchor, Context, ElementId, FontWeight, ImageSource, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 impl FolioShell {
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn render_git_file_row(
         &self,
         path: std::path::PathBuf,
         status: FileStatus,
         staged: bool,
+        display_name: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let label: SharedString = path.to_string_lossy().into_owned().into();
-        let row_id = ElementId::Name(format!("git-row:{staged}:{label}").into());
-        let action_id = ElementId::Name(format!("git-act:{staged}:{label}").into());
+        let full_label: SharedString = path.to_string_lossy().into_owned().into();
+        let label: SharedString = display_name
+            .map_or_else(|| full_label.clone(), SharedString::from);
+        let row_id = ElementId::Name(format!("git-row:{staged}:{full_label}").into());
+        let check_id = ElementId::Name(format!("git-chk:{staged}:{full_label}").into());
+        let action_id = ElementId::Name(format!("git-act:{staged}:{full_label}").into());
+        let discard_id = ElementId::Name(format!("git-dsc:{staged}:{full_label}").into());
         let diff_path = path.clone();
-        let act_path = path;
+        let chk_path = path.clone();
+        let act_path = path.clone();
+        let dsc_path = path;
+        let untracked = status == FileStatus::Untracked;
         let badge_color = match status {
             FileStatus::Added | FileStatus::Untracked => cx.theme().success,
             FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
@@ -60,9 +70,9 @@ impl FolioShell {
             .h_flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_2()
-            .py_1()
+            .gap_1p5()
+            .px_1p5()
+            .py_0p5()
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().secondary))
@@ -73,9 +83,45 @@ impl FolioShell {
                 div()
                     .h_flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .min_w_0()
                     .flex_1()
+                    .child(
+                        div()
+                            .id(check_id)
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .flex_shrink_0()
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(if staged {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().border
+                            })
+                            .bg(if staged {
+                                cx.theme().primary.opacity(0.2)
+                            } else {
+                                cx.theme().background
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if staged {
+                                    this.unstage_git_file(&chk_path, window, cx);
+                                } else {
+                                    this.stage_git_file(&chk_path, window, cx);
+                                }
+                            }))
+                            .children(staged.then(|| {
+                                Icon::new(IconName::Check)
+                                    .xsmall()
+                                    .text_color(cx.theme().primary)
+                            })),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -85,45 +131,197 @@ impl FolioShell {
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_xs()
                             .text_color(cx.theme().foreground)
                             .truncate()
                             .child(label),
                     ),
             )
             .child(
-                Button::new(action_id)
-                    .ghost()
-                    .xsmall()
-                    .icon(action_icon)
-                    .tooltip(action_tooltip)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if staged {
-                            this.unstage_git_file(&act_path, window, cx);
-                        } else {
-                            this.stage_git_file(&act_path, window, cx);
-                        }
-                    })),
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_0p5()
+                    .flex_shrink_0()
+                    .children((!staged).then(|| {
+                        Button::new(discard_id)
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::RotateCcw)
+                            .tooltip("Discard changes")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.discard_git_file(&dsc_path, untracked, window, cx);
+                            }))
+                    }))
+                    .child(
+                        Button::new(action_id)
+                            .ghost()
+                            .xsmall()
+                            .icon(action_icon)
+                            .tooltip(action_tooltip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if staged {
+                                    this.unstage_git_file(&act_path, window, cx);
+                                } else {
+                                    this.stage_git_file(&act_path, window, cx);
+                                }
+                            })),
+                    ),
             )
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn render_git_section(
         &self,
-        heading: SharedString,
+        heading: &SharedString,
         items: Vec<(std::path::PathBuf, FileStatus)>,
         staged: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let count = items.len();
+        let bulk_id = if staged {
+            "git-unstage-all"
+        } else {
+            "git-stage-all"
+        };
+        let bulk_icon = if staged {
+            IconName::Minus
+        } else {
+            IconName::Plus
+        };
+        let bulk_tooltip = if staged {
+            "Unstage all changes"
+        } else {
+            "Stage all changes"
+        };
+
         let mut group = div().v_flex().gap_1().child(
             div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(cx.theme().muted_foreground)
-                .child(heading),
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{heading} ({count})")),
+                )
+                .child(
+                    Button::new(bulk_id)
+                        .ghost()
+                        .xsmall()
+                        .icon(bulk_icon)
+                        .tooltip(bulk_tooltip)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if staged {
+                                this.unstage_all_git_files(window, cx);
+                            } else {
+                                this.stage_all_git_files(window, cx);
+                            }
+                        })),
+                ),
         );
+
+        if !self.git_tree_view {
+            for (path, st) in items {
+                group = group.child(self.render_git_file_row(path, st, staged, None, cx));
+            }
+            return group;
+        }
+
+        let mut by_dir: BTreeMap<String, Vec<(std::path::PathBuf, FileStatus)>> = BTreeMap::new();
         for (path, st) in items {
-            group = group.child(self.render_git_file_row(path, st, staged, cx));
+            let dir_key = path
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            by_dir.entry(dir_key).or_default().push((path, st));
+        }
+
+        for (dir_key, dir_items) in by_dir {
+            if dir_key.is_empty() {
+                for (path, st) in dir_items {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                    group = group.child(self.render_git_file_row(path, st, staged, name, cx));
+                }
+                continue;
+            }
+
+            let state_key = format!("{staged}:{dir_key}");
+            let is_collapsed = self.git_collapsed_dirs.contains(&state_key);
+            let dir_count = dir_items.len();
+            let folder_id = ElementId::Name(format!("git-dir:{state_key}").into());
+            let chevron = if is_collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            };
+
+            group = group.child(
+                div()
+                    .id(folder_id)
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .px_1()
+                    .py_0p5()
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary.opacity(0.6)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.git_collapsed_dirs.remove(&state_key) {
+                            this.git_collapsed_dirs.insert(state_key.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .flex_1()
+                            .child(Icon::new(chevron).xsmall())
+                            .child(
+                                Icon::new(LucideIcon::Folder)
+                                    .xsmall()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(dir_key),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{dir_count}")),
+                    ),
+            );
+
+            if !is_collapsed {
+                let mut nested = div().w_full().v_flex().pl_3();
+                for (path, st) in dir_items {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                    nested = nested.child(self.render_git_file_row(path, st, staged, name, cx));
+                }
+                group = group.child(nested);
+            }
         }
         group
     }
@@ -548,11 +746,11 @@ impl FolioShell {
 
         if !staged.is_empty() {
             let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_STAGED));
-            files_col = files_col.child(self.render_git_section(heading, staged, true, cx));
+            files_col = files_col.child(self.render_git_section(&heading, staged, true, cx));
         }
         if !unstaged.is_empty() {
             let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_CHANGES));
-            files_col = files_col.child(self.render_git_section(heading, unstaged, false, cx));
+            files_col = files_col.child(self.render_git_section(&heading, unstaged, false, cx));
         }
         if staged_count == 0 && unstaged_count == 0 {
             files_col = files_col.child(
@@ -964,6 +1162,7 @@ impl FolioShell {
             )
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn render_source_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.t(&LocalizedMessage::new(keys::GIT_TITLE));
         let commit_label = self.t(&LocalizedMessage::new(keys::GIT_ACTION_COMMIT));
@@ -999,11 +1198,11 @@ impl FolioShell {
 
                     if !staged.is_empty() {
                         let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_STAGED));
-                        list = list.child(self.render_git_section(heading, staged, true, cx));
+                        list = list.child(self.render_git_section(&heading, staged, true, cx));
                     }
                     if !unstaged.is_empty() {
                         let heading = self.t(&LocalizedMessage::new(keys::GIT_SECTION_CHANGES));
-                        list = list.child(self.render_git_section(heading, unstaged, false, cx));
+                        list = list.child(self.render_git_section(&heading, unstaged, false, cx));
                     }
                     list.into_any_element()
                 }
@@ -1016,11 +1215,31 @@ impl FolioShell {
                 .gap_2()
                 .child(Input::new(&self.commit_input))
                 .child(
-                    Button::new("git-commit-button")
-                        .primary()
-                        .small()
-                        .label(commit_label)
-                        .on_click(cx.listener(Self::commit_git_changes)),
+                    div()
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div().flex_1().child(
+                                Button::new("git-commit-button")
+                                    .primary()
+                                    .small()
+                                    .w_full()
+                                    .label(commit_label)
+                                    .on_click(cx.listener(Self::commit_git_changes)),
+                            ),
+                        )
+                        .children(self.git_can_uncommit.then(|| {
+                            Button::new("git-uncommit-button")
+                                .outline()
+                                .small()
+                                .label("Uncommit")
+                                .tooltip("Soft reset last commit (git reset --soft HEAD^)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.uncommit_last_git_commit(window, cx);
+                                }))
+                        })),
                 )
         });
 
@@ -1048,15 +1267,57 @@ impl FolioShell {
                             .child(title),
                     )
                     .child(
-                        Button::new("git-refresh-status")
-                            .ghost()
-                            .xsmall()
-                            .icon(LucideIcon::RefreshCw)
-                            .tooltip(refresh_tooltip)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.refresh_git_status(window, cx);
-                                cx.notify();
-                            })),
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_0p5()
+                            .child(
+                                Button::new("git-toggle-tree-view")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(self.git_tree_view)
+                                    .icon(LucideIcon::FolderTree)
+                                    .tooltip(if self.git_tree_view {
+                                        "Switch to Flat list"
+                                    } else {
+                                        "Switch to Tree view"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.git_tree_view = !this.git_tree_view;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("git-pull-action")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(LucideIcon::ArrowDown)
+                                    .tooltip("Git Pull")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pull_git_changes(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("git-push-action")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(LucideIcon::ArrowUp)
+                                    .tooltip("Git Push")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.push_git_changes(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("git-refresh-status")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(LucideIcon::RefreshCw)
+                                    .tooltip(refresh_tooltip)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.refresh_git_status(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(tabs)
