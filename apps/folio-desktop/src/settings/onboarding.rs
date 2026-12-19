@@ -70,6 +70,7 @@ impl FolioShell {
                             .child(
                                 div()
                                     .w_full()
+                                    .min_w_0()
                                     .max_w(px(960.0))
                                     .mx_auto()
                                     .px_8()
@@ -310,6 +311,15 @@ impl FolioShell {
             ))
             .child(self.render_onboarding_theme_mode_row(is_es, cx))
             .child(self.render_theme_gallery(cx))
+            .child(render_zed_section_header(
+                if is_es {
+                    "Instalar Nuevos Temas (zed.dev)"
+                } else {
+                    "Install New Themes (zed.dev)"
+                },
+                cx,
+            ))
+            .child(self.render_zed_theme_catalog(cx))
             .into_any_element()
     }
 
