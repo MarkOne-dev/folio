@@ -601,6 +601,7 @@ impl FolioShell {
                                                 name,
                                                 command,
                                                 args: Vec::new(),
+                                                prompt_flag: None,
                                             },
                                         );
                                         this.agent_panel.external_agents = detect_external_agents(

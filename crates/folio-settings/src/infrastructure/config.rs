@@ -344,9 +344,12 @@ pub struct ExternalAgentConfig {
     pub name: String,
     /// Executable command (e.g., `agy`, `claude`, `codex`).
     pub command: String,
-    /// Optional default CLI arguments.
+    /// Optional default CLI arguments (supports `{prompt}` placeholder).
     #[serde(default)]
     pub args: Vec<String>,
+    /// Optional flag used to pass an initial interactive prompt (e.g., `-i` or `--prompt`).
+    #[serde(default)]
+    pub prompt_flag: Option<String>,
 }
 
 /// Side of the window where the Agent panel docks (Explorer/Tools dock uses the opposite side).

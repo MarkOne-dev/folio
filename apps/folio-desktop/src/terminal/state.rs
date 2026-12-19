@@ -3,7 +3,7 @@
 use crate::authoring::pane_tree::PaneTab;
 use crate::shell::FolioShell;
 use crate::terminal::pty::PtyTerminalSession;
-use folio_agent::infrastructure::threads::ThreadKind;
+use folio_agent::infrastructure::threads::{ThreadKind, build_cli_launch_command};
 use folio_kernel::DocumentId;
 use gpui_kit::gpui::{ClickEvent, Context, Window};
 use std::path::PathBuf;
@@ -172,10 +172,41 @@ impl FolioShell {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_pty_session_for_thread_with_prompt(
+            thread_id, title, kind, ws_root, None, window, cx,
+        );
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn ensure_pty_session_for_thread_with_prompt(
+        &mut self,
+        thread_id: &str,
+        title: &str,
+        kind: &ThreadKind,
+        ws_root: PathBuf,
+        initial_prompt: Option<&str>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         let command = match kind {
             ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. } => return,
             ThreadKind::Terminal => None,
-            ThreadKind::ExternalAgent { command, .. } => Some(command.clone()),
+            ThreadKind::ExternalAgent { command, .. } => {
+                let custom = self
+                    .config
+                    .agent
+                    .external_agents
+                    .iter()
+                    .find(|entry| entry.command == *command);
+                let base_args = custom.map_or(&[][..], |entry| entry.args.as_slice());
+                let prompt_flag = custom.and_then(|entry| entry.prompt_flag.as_deref());
+                Some(build_cli_launch_command(
+                    command,
+                    base_args,
+                    prompt_flag,
+                    initial_prompt,
+                ))
+            }
         };
 
         if !self.pty_sessions.contains_key(thread_id) {
