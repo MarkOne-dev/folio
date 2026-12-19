@@ -105,31 +105,71 @@ impl FolioShell {
         cx.notify();
     }
 
-    pub(crate) fn start_agent_migration(
+    pub(crate) fn toggle_migration_menu(
         &mut self,
         _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.migration_menu_open = !self.migration_menu_open;
+        cx.notify();
+    }
+
+    pub(crate) fn start_agent_migration_with(
+        &mut self,
+        kind: &ThreadKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ws) = &mut self.workspace {
+        let ws_root = if let Some(ws) = &mut self.workspace {
             let _ = scaffold_migration_skill(ws.root());
             let _ = ws.refresh_index();
             self.agent_panel.skills = discover_skills(ws.root());
-        }
+            ws.root().to_path_buf()
+        } else {
+            PathBuf::new()
+        };
         self.migration_banner_visible = false;
+        self.migration_menu_open = false;
         self.agent_panel.open = true;
-        self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
-        self.agent_panel
-            .threads
-            .push(AgentThread::new("Migrate project to Folio"));
+
+        let title = match kind {
+            ThreadKind::FolioAgent => "Migrate project to Folio".to_owned(),
+            ThreadKind::Terminal => "Migrate (Terminal CLI)".to_owned(),
+            ThreadKind::ExternalAgent { name, .. } | ThreadKind::AcpAgent { name, .. } => {
+                format!("Migrate ({name})")
+            }
+        };
+        let thread = AgentThread::with_kind(ws_root.clone(), title.clone(), kind.clone());
+        let thread_id = thread.id.clone();
+        self.agent_panel.threads.push(thread);
         self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
-        self.agent_prompt_input.update(cx, |state, cx| {
-            state.set_value(
-                "Analyze this workspace and restructure it into Folio's Docs-as-Code layout without losing content or assets.",
-                window,
-                cx,
-            );
-        });
+        self.agent_panel.new_thread_menu_open = false;
+        self.agent_panel.threads_open = false;
+
+        self.ensure_pty_session_for_thread(
+            &thread_id,
+            &title,
+            kind,
+            ws_root.clone(),
+            Some(window),
+            cx,
+        );
+        if let ThreadKind::AcpAgent { id, name } = kind {
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
+        }
+
+        if matches!(kind, ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. }) {
+            self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value(
+                    "Use the folio-project-migration skill to audit this workspace, ask me which engine/structure I want to use, and restructure it without losing content or assets.",
+                    window,
+                    cx,
+                );
+            });
+        }
+        self.persist_active_agent_thread();
         cx.notify();
     }
 

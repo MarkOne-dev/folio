@@ -197,6 +197,7 @@ pub struct FolioShell {
     #[allow(dead_code)]
     pub(crate) agent_poll_task: Option<Task<()>>,
     pub(crate) migration_banner_visible: bool,
+    pub(crate) migration_menu_open: bool,
     pub(crate) pdf_color_hex_input: Entity<InputState>,
     pub(crate) _pdf_color_hex_sub: Subscription,
     pub(crate) syncing_color_hex: bool,

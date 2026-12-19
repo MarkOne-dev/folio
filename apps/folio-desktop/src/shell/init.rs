@@ -640,6 +640,7 @@ impl FolioShell {
             agent_cancel: None,
             agent_poll_task: None,
             migration_banner_visible: false,
+            migration_menu_open: false,
             pdf_color_hex_input,
             _pdf_color_hex_sub: pdf_color_hex_sub,
             syncing_color_hex: false,

@@ -228,6 +228,7 @@ impl FolioShell {
         });
         let report = inspect_workspace_structure(workspace.root());
         self.migration_banner_visible = !report.is_folio_compliant;
+        self.migration_menu_open = false;
         self.agent_panel.skills = discover_skills(workspace.root());
         self.agent_panel.external_agents =
             detect_external_agents(&self.config.agent.external_agents);
