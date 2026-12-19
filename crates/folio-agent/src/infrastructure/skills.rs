@@ -7,43 +7,115 @@ use std::path::{Path, PathBuf};
 use crate::AgentError;
 
 /// Built-in `folio-project-migration` skill (`SKILL.md`) for restructuring external projects.
-pub const BUILTIN_MIGRATION_SKILL_MD: &str = r#"---
+pub const BUILTIN_MIGRATION_SKILL_MD: &str = r##"---
 name: folio-project-migration
-description: Restructure an external or legacy documentation folder into Folio's Docs-as-Code layout (.folio/, templates/style.typ, main.typ, chapters/ or markdown/ + typst/) without losing content or assets.
+description: Interactive Docs-as-Code migration skill for Folio IDE. Audits an external repository, asks the user which engine and structure to adopt, centralizes design in a single file, separates mixed syntax, and verifies builds in both built-in and CLI agents.
 ---
 
 # Folio Project Migration Skill
 
-Use this workflow when a user opens an external folder that does not yet follow Folio's standard layout.
+Use this workflow when a user opens an external folder that does not yet follow Folio's Docs-as-Code structure. Works identically from Folio's Agent Panel or from external CLI agents (`agy`, `codex`, `claude`, `gemini`) in the terminal.
 
-## Target Folio Structure
-Choose the layout that best fits the existing files:
-1. **Pure Typst** (if sources are `.typ`):
-   - `.folio/config.toml` and `.folio/pdf.toml`
-   - `templates/style.typ` (`#let project(title: "", body) = { ... }` with `set page(...)`, `set text(...)`, `set par(...)`, and `// folio:theme:start ... // folio:theme:end`)
-   - `main.typ` (`#import "templates/style.typ": project`, `#show: project.with(...)`, and ordered `#include "chapters/..."`)
-   - `chapters/*.typ` (clean content without duplicated page setup)
-   - `assets/images/`
-2. **Dual (Markdown + Typst)** (if the repo uses `.md` for GitHub/web AND needs `.typ` for PDF Studio):
-   - `markdown/` for clean `.md` files
-   - `typst/templates/style.typ`, `typst/main.typ`, `typst/chapters/*.typ`
-   - `assets/` shared across both
+## Phase 1: Audit (Read-Only)
+Before moving, creating, or editing any file:
+1. Inspect the directory tree and read key files (`.md`, `.typ`, `.tex`, `.qmd`, `book.toml`, `config.toml`, `hugo.toml`, `_quarto.yml`, images, and existing configs).
+2. Detect any **mixed syntax** (e.g., raw HTML/CSS or `{=typst}` inside `.md`, or `#set page(...)` / `#set text(...)` duplicated inside individual `.typ` chapters).
+3. Check which document engines are available in `PATH` (`typst`, `tectonic`, `quarto`, `mdbook`, `zola`, `hugo`).
 
-## Procedure
-1. Inspect existing files with `list_files` and `read_file` before moving or editing anything.
-2. Preserve all user prose, images, and git history; update relative asset paths (`assets/...`) when moving files.
-3. Create or update `.folio/config.toml`, `.folio/pdf.toml`, `templates/style.typ` (or `typst/templates/style.typ`), and `main.typ` (or `typst/main.typ`).
-4. Run `compile_typst` on the entry file (`main.typ` or `typst/main.typ`) to verify zero compilation errors before finishing.
-"#;
+## Phase 2: Ask the User Before Restructuring
+Present a brief summary of what you found and **explicitly ask the user** to choose:
+1. **Target engine & Folio structure** (recommend the closest match to their files):
+   - **Typst** (`.typ` PDF & reports):
+     - `.folio/config.toml`, `.folio/pdf.toml`
+     - `templates/style.typ`, `main.typ`, `chapters/*.typ`, `assets/images/`, `outputs/`
+   - **Markdown** (`.md` web, GitHub & live preview):
+     - `.folio/config.toml`
+     - `content/index.md`, `content/*.md`, `assets/images/`, `outputs/`
+   - **Dual (Markdown + Typst separated)** (`.md` for GitHub/web AND `.typ` for PDF Studio):
+     - `.folio/config.toml`, `.folio/pdf.toml`
+     - `markdown/index.md`, `markdown/*.md`
+     - `typst/templates/style.typ`, `typst/main.typ`, `typst/chapters/*.typ`
+     - `assets/images/`, `outputs/`
+   - **Hybrid (Markdown + Typst style)** (`.md` sources compiled via `style.typ` in PDF Studio):
+     - `.folio/config.toml`, `.folio/pdf.toml`
+     - `content/index.md`, `content/*.md`, `templates/style.typ`, `assets/images/`, `outputs/`
+   - **LaTeX (Tectonic)** (`.tex` academic PDF):
+     - `.folio/config.toml`
+     - `main.tex`, `chapters/*.tex`, `assets/images/`, `outputs/`
+   - **Quarto** (`.qmd`): `.folio/config.toml`, `_quarto.yml`, `index.qmd`
+   - **mdBook**: `.folio/config.toml`, `book.toml`, `src/SUMMARY.md`, `src/*.md`
+   - **Zola**: `.folio/config.toml`, `config.toml`, `content/_index.md`
+   - **Hugo**: `.folio/config.toml`, `hugo.toml`, `content/_index.md`
+2. **Design preference**: extract/preserve existing styling or apply Folio's default clean style.
+
+Do **not** move or rewrite files until the user confirms their choice.
+
+## Phase 3: Strict Folio Architecture Rules
+1. **Single-file centralized design**:
+   - **Typst / Dual / Hybrid**: ALL layout, typography, page setup, colors, and theme markers live **only** in `templates/style.typ` (or `typst/templates/style.typ`):
+     ```typst
+     #let project(title: "", body) = {
+       set page(paper: "a4", margin: 2.2cm, numbering: "1 / 1")
+       set text(size: 11pt, fill: rgb("#18181B"))
+       set par(leading: 0.65em, justify: false)
+       // folio:theme:start
+       // folio-theme: accent=#2563EB, heading=numbered, callout=left_bar
+       set heading(numbering: "1.1")
+       show heading: it => block(below: 0.7em)[#text(fill: rgb("#2563EB"))[#it]]
+       // folio:theme:end
+       align(center)[#text(size: 20pt, weight: "bold")[#title]]
+       v(1em)
+       body
+     }
+     ```
+   - Individual chapters (`chapters/*.typ` or `typst/chapters/*.typ`) must contain **pure content only** — strip duplicated `#set page(...)`, `#set text(...)`, `#set par(...)`, or `#import` design rules.
+   - `main.typ` (or `typst/main.typ`) only imports `style.typ`, applies `#show: project.with(title: "...")`, and `#include`s ordered chapters.
+   - **LaTeX**: centralize `\documentclass`, packages, and styling in `main.tex` (or a single `.sty`) and keep `chapters/*.tex` clean.
+2. **No mixed code in source files**:
+   - `.md` files must be clean Markdown (use `$...$` / `$$...$$` for LaTeX math and ```` ```mermaid ```` for diagrams; remove ad-hoc HTML/CSS wrappers or `{=typst}` blocks unless explicitly requested).
+   - `.typ` files must be pure Typst; `.tex` files must be pure LaTeX.
+   - In **Dual** mode, keep `markdown/` and `typst/` strictly separated; share only `assets/images/`.
+3. **Exact Folio manifests**:
+   - `.folio/config.toml`:
+     ```toml
+     [preview]
+     open_by_default = true
+     auto_compile = true
+     sync_scroll = true
+     ```
+   - `.folio/pdf.toml` (when using Typst / Dual / Hybrid):
+     ```toml
+     files = ["chapters/01-intro.typ"]
+     paper = "a4"
+     orientation = "portrait"
+     margin = "normal"
+     page_break_between_files = true
+     show_page_numbers = true
+     include_toc = false
+     font_size_tenths = 110
+     style_template = "templates/style.typ"
+     ```
+4. **Preserve content & portable assets**:
+   - Never delete user prose or git history (`git mv` when tracked).
+   - Consolidate images under `assets/images/` and update relative links in every chapter.
+
+## Phase 4: Verify
+Run the chosen engine's compiler/check from the workspace root and fix any errors before finishing:
+- Typst / Dual: `typst compile main.typ outputs/main.pdf` (or `typst/main.typ`)
+- LaTeX: `tectonic main.tex`
+- Quarto: `quarto render`
+- mdBook: `mdbook build`
+- Zola: `zola check`
+"##;
 
 /// Default `AGENTS.md` scaffolded when preparing a workspace for external or built-in agents.
 pub const DEFAULT_FOLIO_AGENTS_MD: &str = r"# Folio Docs-as-Code Workspace
 
 This repository uses **Folio** conventions:
-- Project manifests live in `.folio/config.toml` and `.folio/pdf.toml`.
-- Typst layout and typography rules live in `templates/style.typ` (or `typst/templates/style.typ`).
-- The Typst entry file `main.typ` (or `typst/main.typ`) imports `style.typ` and `#include`s ordered chapters from `chapters/` (or `typst/chapters/`).
-- Markdown files (`.md`) are kept clean for repository reading and live preview.
+- Project manifests live in `.folio/config.toml` and (for Typst/PDF Studio) `.folio/pdf.toml`.
+- **Single-file design**: all Typst layout, typography, presets, and theme rules live in `templates/style.typ` (or `typst/templates/style.typ`). Chapter files must never duplicate `#set page(...)` or design setup.
+- **No mixed syntax**: keep `.md`, `.typ`, `.tex`, and `.qmd` files in their own native syntax. In Dual projects, `markdown/` and `typst/` stay strictly separated and share only `assets/images/`.
+- Entry files by engine: `main.typ` (Typst), `typst/main.typ` (Dual), `content/index.md` (Markdown/Hybrid), `main.tex` (LaTeX), `_quarto.yml` (Quarto), `book.toml` (mdBook), `config.toml` (Zola), `hugo.toml` (Hugo).
 - Workspace skills live in `.agents/skills/<name>/SKILL.md`.
 ";
 
@@ -118,7 +190,11 @@ pub fn scaffold_migration_skill(workspace_root: &Path) -> Result<PathBuf, AgentE
         .join("folio-project-migration");
     fs::create_dir_all(&skill_dir)?;
     let skill_file = skill_dir.join("SKILL.md");
-    if !skill_file.exists() {
+    let should_write = match fs::read_to_string(&skill_file) {
+        Ok(existing) => existing.contains("Run `compile_typst` on the entry file"),
+        Err(_) => true,
+    };
+    if should_write {
         fs::write(&skill_file, BUILTIN_MIGRATION_SKILL_MD)?;
     }
     Ok(skill_file)

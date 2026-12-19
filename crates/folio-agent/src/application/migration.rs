@@ -46,9 +46,22 @@ pub fn inspect_workspace_structure(workspace_root: &Path) -> WorkspaceStructureR
 
     // Pure Markdown-only Folio projects have `.folio/config.toml` + `content/index.md`.
     let has_markdown_folio = has_folio_config && workspace_root.join("content/index.md").is_file();
+    let has_latex_folio = has_folio_config && workspace_root.join("main.tex").is_file();
+    let has_quarto_folio = has_folio_config && workspace_root.join("_quarto.yml").is_file();
+    let has_mdbook_folio = has_folio_config
+        && workspace_root.join("book.toml").is_file()
+        && workspace_root.join("src/SUMMARY.md").is_file();
+    let has_static_docs_folio = has_folio_config
+        && workspace_root.join("content/_index.md").is_file()
+        && (workspace_root.join("config.toml").is_file()
+            || workspace_root.join("hugo.toml").is_file());
     let is_folio_compliant =
         (has_folio_config && has_pdf_manifest && has_style_typ && has_entry_typ)
-            || has_markdown_folio;
+            || has_markdown_folio
+            || has_latex_folio
+            || has_quarto_folio
+            || has_mdbook_folio
+            || has_static_docs_folio;
 
     WorkspaceStructureReport {
         is_folio_compliant,
@@ -86,6 +99,23 @@ mod tests {
         let compliant = inspect_workspace_structure(&base);
         assert!(compliant.is_folio_compliant);
         assert_eq!(compliant.missing_items, Vec::<String>::new());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_latex_and_quarto_compliant_workspaces() {
+        let base = std::env::temp_dir().join(format!("folio-mig-engines-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        assert!(fs::create_dir_all(base.join(".folio")).is_ok());
+        assert!(fs::write(base.join(".folio/config.toml"), "").is_ok());
+        assert!(fs::write(base.join("main.tex"), "\\documentclass{article}").is_ok());
+        assert!(inspect_workspace_structure(&base).is_folio_compliant);
+
+        assert!(fs::remove_file(base.join("main.tex")).is_ok());
+        assert!(!inspect_workspace_structure(&base).is_folio_compliant);
+        assert!(fs::write(base.join("_quarto.yml"), "project:\n  type: book\n").is_ok());
+        assert!(inspect_workspace_structure(&base).is_folio_compliant);
 
         let _ = fs::remove_dir_all(&base);
     }
