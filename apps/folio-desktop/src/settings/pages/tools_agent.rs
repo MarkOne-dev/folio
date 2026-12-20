@@ -29,7 +29,10 @@ fn font_options(default_label: &str, families: &[String]) -> Vec<(SharedString, 
 
 impl FolioShell {
     #[expect(clippy::too_many_lines)]
-    pub(super) fn build_tools_and_agent_pages(&self, cx: &mut gpui_kit::Context<Self>) -> (SettingPage, SettingPage, SettingPage, SettingPage) {
+    pub(super) fn build_tools_and_agent_pages(
+        &self,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> (SettingPage, SettingPage, SettingPage, SettingPage, SettingPage) {
         let shell = cx.entity();
         let fonts = available_font_families();
         let default_font_label = self
@@ -332,6 +335,17 @@ impl FolioShell {
                 ),
             );
 
+        let skills_page = SettingPage::new("Skills")
+            .icon(Icon::new(SettingsCategory::Skills.icon()))
+            .group(
+                SettingGroup::new().item(
+                    custom_item(&shell, |this, cx| {
+                        this.render_skills_settings(cx).into_any_element()
+                    })
+                    .keywords(["skills", "skills.sh", "folio-skills", "typst", "latex"]),
+                ),
+            );
+
         let shortcuts = [
             ("Save active document", "Ctrl + S"),
             ("Command Palette", "Ctrl + Shift + P"),
@@ -381,6 +395,6 @@ impl FolioShell {
                         .keywords([desc, keys_label])
                     })),
             );
-        (git_page, terminal_page, agent_page, keybindings_page)
+        (git_page, terminal_page, agent_page, skills_page, keybindings_page)
     }
 }

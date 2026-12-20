@@ -30,7 +30,8 @@ impl FolioShell {
             SettingsCategory::Git => 7,
             SettingsCategory::Terminal => 8,
             SettingsCategory::Agent => 9,
-            SettingsCategory::Keybindings => 10,
+            SettingsCategory::Skills => 10,
+            SettingsCategory::Keybindings => 11,
         }
     }
 
@@ -38,7 +39,8 @@ impl FolioShell {
         let (general_page, appearance_page) = self.build_general_and_appearance_pages(cx);
         let (editor_page, preview_page, analyzer_page, engines_page, lsp_page) =
             self.build_editor_and_preview_pages(cx);
-        let (git_page, terminal_page, agent_page, keybindings_page) = self.build_tools_and_agent_pages(cx);
+        let (git_page, terminal_page, agent_page, skills_page, keybindings_page) =
+            self.build_tools_and_agent_pages(cx);
 
         vec![
             general_page,
@@ -51,6 +53,7 @@ impl FolioShell {
             git_page,
             terminal_page,
             agent_page,
+            skills_page,
             keybindings_page,
         ]
     }

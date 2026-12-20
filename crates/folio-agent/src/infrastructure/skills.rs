@@ -229,6 +229,24 @@ pub fn search_skills_sh(query: &str, limit: usize) -> Result<Vec<SkillsShSearchI
     Ok(parsed.skills)
 }
 
+/// Fetches a curated feed of popular `skills.sh` entries across Folio-relevant topics
+/// (`typst`, `latex`, `markdown`, `academic`, `git`), deduplicated and sorted by install count.
+#[must_use]
+pub fn fetch_popular_skills_sh() -> Vec<SkillsShSearchItem> {
+    let mut by_id: BTreeMap<String, SkillsShSearchItem> = BTreeMap::new();
+    for topic in ["typst", "latex", "markdown", "academic", "git"] {
+        if let Ok(items) = search_skills_sh(topic, 8) {
+            for item in items {
+                by_id.entry(item.id.clone()).or_insert(item);
+            }
+        }
+    }
+    let mut out: Vec<SkillsShSearchItem> = by_id.into_values().collect();
+    out.sort_by(|a, b| b.installs.cmp(&a.installs).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(30);
+    out
+}
+
 /// Recommends up to two context-appropriate skills based on current workspace signals.
 #[must_use]
 pub fn suggest_contextual_skills(signals: &SkillContextSignals) -> Vec<ContextualSkillSuggestion> {

@@ -47,6 +47,8 @@ pub enum FolioIcon {
     MacOs,
     /// Windows OS emblem.
     Windows,
+    /// `skills.sh` directory emblem.
+    SkillsSh,
 }
 
 impl FolioIcon {
@@ -61,6 +63,7 @@ impl FolioIcon {
             Self::Linux => "icons/folio/os-linux.svg",
             Self::MacOs => "icons/folio/os-macos.svg",
             Self::Windows => "icons/folio/os-windows.svg",
+            Self::SkillsSh => "icons/folio/skills-sh.svg",
         }
     }
 }
@@ -86,6 +89,7 @@ impl AssetSource for FolioAssets {
             "icons/folio/os-linux.svg" => Some(include_bytes!("../assets/icons/os-linux.svg")),
             "icons/folio/os-macos.svg" => Some(include_bytes!("../assets/icons/os-macos.svg")),
             "icons/folio/os-windows.svg" => Some(include_bytes!("../assets/icons/os-windows.svg")),
+            "icons/folio/skills-sh.svg" => Some(include_bytes!("../assets/icons/skills-sh.svg")),
             _ => None,
         };
         if let Some(data) = bytes {
