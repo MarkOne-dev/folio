@@ -472,6 +472,12 @@ pub(super) fn is_unauthenticated_auth_status(resp: &Value) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("unauthenticated"))
 }
 
+pub(super) fn is_acp_workspace_trust_error(err_msg: &str) -> bool {
+    err_msg
+        .to_ascii_lowercase()
+        .contains("workspace trust required")
+}
+
 pub(super) fn is_acp_auth_error(err_msg: &str) -> bool {
     let lower = err_msg.to_ascii_lowercase();
     lower.contains("auth")

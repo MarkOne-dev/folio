@@ -313,6 +313,30 @@ impl FolioShell {
                     cx.notify();
                 }
             })),
+            trust_acp_workspace_terminal: Box::new(cx.listener(|this, _, win, cx| {
+                this.trust_active_workspace(cx);
+                let active_thread = this.agent_panel.current_thread().cloned();
+                if let Some(t) = active_thread
+                    && let ThreadKind::AcpAgent { id, name } = &t.kind
+                    && let Some(resolved) = this
+                        .agent_panel
+                        .acp_registry
+                        .iter()
+                        .find(|a| a.id == *id)
+                        .and_then(folio_extensions::infrastructure::acp_registry::resolve_installed_acp_command)
+                {
+                    let program = resolved.program.to_string_lossy().into_owned();
+                    let cmd = folio_agent::infrastructure::threads::build_cli_launch_command(
+                        &program,
+                        &[],
+                        None,
+                        None,
+                    );
+                    this.launch_terminal_auth_command(&format!("Trust ({name})"), cmd, win, cx);
+                    return;
+                }
+                this.start_new_agent_thread_kind(&ThreadKind::Terminal, win, cx);
+            })),
             select_acp_model: Box::new(move |model_id: String, _, app| {
                 ent_acp_model.update(app, |this, cx| {
                     let thread_snap = this.agent_panel.current_thread();

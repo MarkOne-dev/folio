@@ -69,6 +69,13 @@ pub enum AgentEvent {
         /// Available authentication methods advertised by `initialize`.
         methods: Vec<AcpAuthMethod>,
     },
+    /// External ACP server requires trusting the workspace directory (e.g. Cursor ACP).
+    AcpWorkspaceTrustRequired {
+        /// Display name of the ACP agent.
+        agent_name: String,
+        /// Workspace path that needs trust confirmation.
+        workspace_path: String,
+    },
     /// Token usage reported for the completed provider step.
     TokenUsage {
         /// Prompt/input tokens.

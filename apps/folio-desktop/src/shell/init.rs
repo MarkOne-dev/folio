@@ -653,6 +653,8 @@ impl FolioShell {
             agent_poll_task: None,
             migration_banner_visible: false,
             migration_menu_open: false,
+            trust_banner_dismissed: false,
+            trusted_workspaces: folio_agent::infrastructure::trust::TrustedWorkspaceStore::load_default(),
             external_agent_snapshot: None,
             skills_drawer_open: false,
             skills_settings_tab: crate::agent::state::SkillsSettingsTab::default(),

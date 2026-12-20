@@ -28,6 +28,7 @@ use folio_settings::i18n::{InMemoryCatalog, LocalizedMessage, Translator};
 use folio_vcs::{BranchInfo, CommitDetail, GraphRow, RepoInsights, RepoStatus};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::input::{EditorState, InputState, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
@@ -207,6 +208,8 @@ pub struct FolioShell {
     pub(crate) agent_poll_task: Option<Task<()>>,
     pub(crate) migration_banner_visible: bool,
     pub(crate) migration_menu_open: bool,
+    pub(crate) trust_banner_dismissed: bool,
+    pub(crate) trusted_workspaces: folio_agent::infrastructure::trust::TrustedWorkspaceStore,
     pub(crate) external_agent_snapshot:
         Option<folio_agent::application::guardrails::WorkspaceGuardSnapshot>,
     pub(crate) skills_drawer_open: bool,
@@ -432,12 +435,23 @@ impl Render for FolioShell {
             self.save_all_dirty_buffers(cx);
         }
         self.was_window_active = window_active;
-        let center_with_banner = if self.migration_banner_visible && self.workspace.is_some() {
+        let show_trust_banner = !self.trust_banner_dismissed
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|ws| !self.trusted_workspaces.is_trusted(ws.root()));
+        let show_migration_banner = self.migration_banner_visible && self.workspace.is_some();
+        let center_with_banner = if show_migration_banner || show_trust_banner {
             div()
                 .relative()
                 .size_full()
                 .v_flex()
-                .child(self.render_migration_banner(cx))
+                .when(show_trust_banner, |el| {
+                    el.child(Self::render_workspace_trust_banner(cx))
+                })
+                .when(show_migration_banner, |el| {
+                    el.child(self.render_migration_banner(cx))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -446,7 +460,7 @@ impl Render for FolioShell {
                         .child(self.render_editor_area(window, cx)),
                 )
                 .children(
-                    self.migration_menu_open
+                    (show_migration_banner && self.migration_menu_open)
                         .then(|| self.render_migration_menu(cx)),
                 )
                 .into_any_element()

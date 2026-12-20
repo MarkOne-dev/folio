@@ -32,6 +32,10 @@ enum AgentFeedRow {
         agent_name: String,
         methods: Vec<AcpAuthMethod>,
     },
+    AcpTrustPrompt {
+        agent_name: String,
+        workspace_path: String,
+    },
     EmptyAcpConnected(String),
     EmptySkills(Vec<AgentSkill>),
     WorkGroup {
@@ -66,7 +70,17 @@ fn build_agent_feed_rows(state: &AgentPanelState) -> Vec<AgentFeedRow> {
                 methods: methods.clone(),
             });
         }
-        if thread.entries.is_empty() && !thread.acp_connecting && thread.acp_auth_prompt.is_none() {
+        if let Some((agent_name, workspace_path)) = &thread.acp_trust_prompt {
+            rows.push(AgentFeedRow::AcpTrustPrompt {
+                agent_name: agent_name.clone(),
+                workspace_path: workspace_path.clone(),
+            });
+        }
+        if thread.entries.is_empty()
+            && !thread.acp_connecting
+            && thread.acp_auth_prompt.is_none()
+            && thread.acp_trust_prompt.is_none()
+        {
             if matches!(thread.kind, ThreadKind::AcpAgent { .. }) {
                 rows.push(AgentFeedRow::EmptyAcpConnected(thread.title.clone()));
             } else {
@@ -185,6 +199,7 @@ pub fn agent_feed_sync_signature(state: &AgentPanelState) -> (String, usize, usi
         }
         AgentFeedRow::AcpConnecting(t) | AgentFeedRow::EmptyAcpConnected(t) => t.len(),
         AgentFeedRow::AcpAuthPrompt { methods, .. } => methods.len(),
+        AgentFeedRow::AcpTrustPrompt { workspace_path, .. } => workspace_path.len(),
         AgentFeedRow::EmptySkills(skills) => skills.len(),
         AgentFeedRow::PendingPermission { command } => command.len(),
     });
@@ -229,6 +244,7 @@ pub fn render_agent_panel<V: 'static>(
     let auth_acp_rc = Rc::new(callbacks.authenticate_acp);
     let login_term_rc = Rc::new(callbacks.login_acp_terminal);
     let cancel_acp_rc = Rc::new(callbacks.cancel_acp_connect);
+    let trust_acp_rc = Rc::new(callbacks.trust_acp_workspace_terminal);
     let select_acp_model_rc = Rc::new(callbacks.select_acp_model);
     let select_acp_mode_rc = Rc::new(callbacks.select_acp_mode);
     let copy_text_rc = Rc::new(callbacks.copy_text);
@@ -371,6 +387,7 @@ pub fn render_agent_panel<V: 'static>(
         let pulse_tick = state.pulse_tick;
 
         let cancel_acp = Rc::clone(&cancel_acp_rc);
+        let trust_acp = Rc::clone(&trust_acp_rc);
         MessageScroller::new("agent-feed-scroller", scroller.clone(), move |row_idx, _win, app| {
             let Some(row) = rows_rc.get(row_idx) else {
                 return div().into_any_element();
@@ -474,6 +491,63 @@ pub fn render_agent_panel<V: 'static>(
                         );
                     }
                     card.child(buttons_row).into_any_element()
+                }
+                AgentFeedRow::AcpTrustPrompt {
+                    agent_name,
+                    workspace_path,
+                } => {
+                    let trust_cb = Rc::clone(&trust_acp);
+                    let retry_cb = Rc::clone(&cancel_acp);
+                    div()
+                        .w_full()
+                        .v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(app.theme().radius_lg)
+                        .border_1()
+                        .border_color(app.theme().border)
+                        .bg(app.theme().background)
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(app.theme().foreground)
+                                .child(Icon::new(LucideIcon::ShieldAlert).xsmall())
+                                .child(format!("{agent_name} requires workspace trust")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(app.theme().muted_foreground)
+                                .child(format!(
+                                    "Trust \"{workspace_path}\" in {agent_name} before starting an ACP session."
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .flex_wrap()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("acp-trust-terminal")
+                                        .primary()
+                                        .xsmall()
+                                        .label("Trust in Terminal")
+                                        .on_click(move |ev, win, app| trust_cb(ev, win, app)),
+                                )
+                                .child(
+                                    Button::new("acp-trust-retry")
+                                        .outline()
+                                        .xsmall()
+                                        .label("Retry")
+                                        .on_click(move |ev, win, app| retry_cb(ev, win, app)),
+                                ),
+                        )
+                        .into_any_element()
                 }
                 AgentFeedRow::EmptyAcpConnected(title) => div()
                     .w_full()

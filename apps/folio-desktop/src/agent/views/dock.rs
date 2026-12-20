@@ -230,6 +230,56 @@ impl FolioShell {
         menu.into_any_element()
     }
 
+    pub(crate) fn render_workspace_trust_banner(cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .py_1p5()
+            .bg(cx.theme().warning.opacity(0.12))
+            .border_b_1()
+            .border_color(cx.theme().warning.opacity(0.35))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .child(Icon::new(LucideIcon::ShieldAlert).xsmall())
+                    .child("Restricted Mode: trust this workspace to enable local CLI hooks and auto-provisioned skills."),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        Button::new("trust-workspace-btn")
+                            .primary()
+                            .xsmall()
+                            .icon(Icon::new(LucideIcon::ShieldCheck).xsmall())
+                            .label("Trust Workspace")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trust_active_workspace(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("trust-workspace-dismiss")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trust_banner_dismissed = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
     pub(crate) fn render_migration_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
