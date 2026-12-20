@@ -353,6 +353,7 @@ impl FolioShell {
 
         let mut reloaded_docs = Vec::new();
         let mut pdf_needs_recompile = false;
+        let mut newly_compliant_root = None;
         if let Some(ws) = &mut self.workspace {
             if needs_tree_refresh {
                 let _ = ws.refresh_index();
@@ -366,6 +367,11 @@ impl FolioShell {
                 self.file_tree = FileTree::from_entries(entries);
                 let report = inspect_workspace_structure(ws.root());
                 self.migration_banner_visible = !report.is_folio_compliant;
+                if report.is_folio_compliant
+                    && !ws.root().join(".folio/hooks/guard-structure.sh").exists()
+                {
+                    newly_compliant_root = Some(ws.root().to_path_buf());
+                }
             }
 
             for rel in &changed_paths {
@@ -413,6 +419,10 @@ impl FolioShell {
         }
         if reloaded_docs.is_empty() && (self.preview_open || has_preview_tab) {
             self.refresh_preview_for_active(cx);
+        }
+        if let Some(ws_root) = newly_compliant_root {
+            let custom_agents = self.config.agent.external_agents.clone();
+            Self::provision_workspace_guardrails(ws_root, custom_agents, cx);
         }
         if pdf_needs_recompile {
             self.recompile_pdf_studio(cx);
