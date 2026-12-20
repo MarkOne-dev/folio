@@ -207,6 +207,8 @@ pub struct FolioShell {
     pub(crate) agent_poll_task: Option<Task<()>>,
     pub(crate) migration_banner_visible: bool,
     pub(crate) migration_menu_open: bool,
+    pub(crate) external_agent_snapshot:
+        Option<folio_agent::application::guardrails::WorkspaceGuardSnapshot>,
     pub(crate) skills_drawer_open: bool,
     pub(crate) skills_settings_tab: crate::agent::state::SkillsSettingsTab,
     pub(crate) skills_sh_query_input: Entity<InputState>,

@@ -349,6 +349,8 @@ impl FolioShell {
                             .map(|path| (DocumentId::from_path(path), path.clone())),
                     );
                 self.file_tree = FileTree::from_entries(entries);
+                let report = inspect_workspace_structure(ws.root());
+                self.migration_banner_visible = !report.is_folio_compliant;
             }
 
             for rel in &changed_paths {

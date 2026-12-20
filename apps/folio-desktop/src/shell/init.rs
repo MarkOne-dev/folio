@@ -653,6 +653,7 @@ impl FolioShell {
             agent_poll_task: None,
             migration_banner_visible: false,
             migration_menu_open: false,
+            external_agent_snapshot: None,
             skills_drawer_open: false,
             skills_settings_tab: crate::agent::state::SkillsSettingsTab::default(),
             skills_sh_query_input,

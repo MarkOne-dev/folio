@@ -378,6 +378,11 @@ impl FolioShell {
         if self.acp_sessions.contains_key(thread_id) {
             return;
         }
+        if !ws_root.as_os_str().is_empty() {
+            self.external_agent_snapshot = Some(
+                folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(&ws_root),
+            );
+        }
         let Some(agent) = self
             .agent_panel
             .acp_registry
