@@ -101,11 +101,22 @@ impl FolioShell {
     }
 
     pub(crate) fn refresh_git_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_refreshing = true;
         let placeholder = self.t(&LocalizedMessage::new(keys::GIT_COMMIT_PLACEHOLDER));
         self.commit_input.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx);
         });
         self.refresh_git_data(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(450))
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.git_refreshing = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn refresh_git_data(&mut self, cx: &mut Context<Self>) {

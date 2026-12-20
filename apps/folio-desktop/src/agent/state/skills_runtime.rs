@@ -40,6 +40,7 @@ impl FolioShell {
                 if shell.skills_sh_results.is_empty() && !popular.is_empty() {
                     shell.skills_sh_results = popular;
                 }
+                shell.skills_sh_searching = false;
                 shell.hydrate_skills_sh_descriptions(cx);
                 cx.notify();
             });

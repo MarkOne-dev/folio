@@ -191,7 +191,11 @@ impl FolioShell {
 
             let soft_wrap = self.config.editor.soft_wrap;
             self.pane_editors.entry(pane_id).or_insert_with(|| {
-                let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(soft_wrap));
+                let editor = cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .soft_wrap(soft_wrap)
+                        .searchable(true)
+                });
                 let sub = cx.subscribe_in(
                     &editor,
                     window,

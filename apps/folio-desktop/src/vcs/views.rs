@@ -1275,6 +1275,7 @@ impl FolioShell {
                                 Button::new("git-refresh-status")
                                     .ghost()
                                     .xsmall()
+                                    .loading(self.git_refreshing)
                                     .icon(LucideIcon::RefreshCw)
                                     .tooltip(refresh_tooltip)
                                     .on_click(cx.listener(|this, _, window, cx| {

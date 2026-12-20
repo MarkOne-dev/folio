@@ -237,9 +237,6 @@ pub struct FolioShell {
     pub(crate) _font_filter_sub: Subscription,
     pub(crate) palette_open: bool,
     pub(crate) app_menu_open: bool,
-    pub(crate) file_find_open: bool,
-    pub(crate) file_find_input: Entity<InputState>,
-    pub(crate) file_find_query: String,
     pub(crate) settings_open: bool,
     pub(crate) onboarding_open: bool,
     pub(crate) onboarding_step: usize,
@@ -266,6 +263,7 @@ pub struct FolioShell {
     pub(crate) file_tree: FileTree,
     pub(crate) expanded_dirs: BTreeSet<PathBuf>,
     pub(crate) git_branch: Option<String>,
+    pub(crate) git_refreshing: bool,
     pub(crate) git_status: Option<RepoStatus>,
     pub(crate) git_tab: GitSidebarTab,
     pub(crate) commit_graph: Vec<GraphRow>,
@@ -317,7 +315,6 @@ pub struct FolioShell {
     pub(crate) _palette_sub: Subscription,
     pub(crate) _branch_sub: Subscription,
     pub(crate) _search_sub: Subscription,
-    pub(crate) _file_find_sub: Subscription,
 }
 
 mod chrome;
