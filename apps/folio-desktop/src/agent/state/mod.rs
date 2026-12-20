@@ -2,6 +2,7 @@
 
 mod acp;
 mod callbacks;
+mod dispatch;
 mod runtime;
 mod voice_mentions;
 
