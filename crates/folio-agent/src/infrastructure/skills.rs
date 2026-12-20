@@ -369,6 +369,12 @@ pub fn fetch_full_skill_markdown(
     source_repo: &str,
     skill_id: &str,
 ) -> Result<String, AgentError> {
+    if !source_repo.contains('/') {
+        return Err(AgentError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("External source '{source_repo}' does not host SKILL.md on GitHub"),
+        )));
+    }
     let client = http_client(6)?;
     let candidates = [
         format!("https://raw.githubusercontent.com/{source_repo}/main/skills/{skill_id}/SKILL.md"),

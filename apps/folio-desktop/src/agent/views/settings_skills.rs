@@ -1,6 +1,6 @@
 //! Settings → Skills management & `skills.sh` directory view (Master-Detail with rendered Markdown).
 
-use crate::agent::state::SkillsSettingsTab;
+use crate::agent::state::{SkillDetailState, SkillsSettingsTab};
 use crate::icons::FolioIcon;
 use crate::shell::FolioShell;
 use folio_agent::infrastructure::skills::{
@@ -10,10 +10,11 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::sheet::Sheet;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
-    ClipboardItem, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ClipboardItem, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,6 +34,84 @@ fn skill_pill(label: impl Into<String>, primary_tint: bool, cx: &gpui_kit::App) 
         .text_size(px(10.0))
         .text_color(fg)
         .child(label.into())
+}
+
+fn render_skill_detail_markdown_area(
+    id_prefix: &'static str,
+    state: Option<&SkillDetailState>,
+    local_body: Option<&str>,
+    web_url: String,
+    cx: &gpui_kit::App,
+) -> gpui_kit::AnyElement {
+    let body_content = if let Some(local) = local_body.filter(|b| !b.trim().is_empty()) {
+        Ok(strip_yaml_frontmatter(local).to_owned())
+    } else {
+        match state {
+            Some(SkillDetailState::Loaded(raw)) => Ok(strip_yaml_frontmatter(raw).to_owned()),
+            Some(SkillDetailState::Unavailable(reason)) => Err(Some(reason.as_str())),
+            Some(SkillDetailState::Loading) | None => Err(None),
+        }
+    };
+
+    match body_content {
+        Ok(md) => div()
+            .w_full()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(TextView::markdown(id_prefix, SharedString::from(md)))
+            .into_any_element(),
+        Err(Some(reason)) => div()
+            .w_full()
+            .p_4()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child("SKILL.md preview unavailable"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{reason}. Open it on skills.sh to inspect the full instructions."
+                    )),
+            )
+            .child(
+                div().pt_1().child(
+                    Button::new((id_prefix, 1usize))
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
+                        .label("Open on skills.sh")
+                        .on_click(move |_, _, cx| {
+                            cx.open_url(&web_url);
+                        }),
+                ),
+            )
+            .into_any_element(),
+        Err(None) => div()
+            .w_full()
+            .p_4()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child("Loading SKILL.md…")
+            .into_any_element(),
+    }
 }
 
 impl FolioShell {
@@ -167,7 +246,6 @@ impl FolioShell {
             }
             SkillsSettingsTab::SkillsSh => self.render_skills_sh_results_section(&needle, cx),
         };
-        let detail_pane = self.render_selected_skill_detail_pane(cx);
 
         div()
             .w_full()
@@ -191,220 +269,57 @@ impl FolioShell {
             })
             .child(search_row)
             .child(tab_bar)
-            .child(
-                div()
-                    .w_full()
-                    .h_flex()
-                    .items_start()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().child(list_body))
-                    .when_some(detail_pane, gpui_kit::gpui::ParentElement::child),
-            )
+            .child(div().w_full().child(list_body))
     }
 
     #[expect(clippy::too_many_lines)]
-    fn render_selected_skill_detail_pane(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let selected_key = self.expanded_skill_id.as_deref()?;
+    pub(crate) fn populate_skill_detail_sheet(
+        sheet: Sheet,
+        shell_entity: &Entity<Self>,
+        cx: &gpui_kit::App,
+    ) -> Sheet {
+        let this = shell_entity.read(cx);
+        let Some(selected_key) = this.expanded_skill_id.as_deref() else {
+            return sheet.title("Skill Details");
+        };
 
-        if let Some(item) = self
+        if let Some(item) = this
             .skills_sh_results
             .iter()
             .find(|it| it.id == selected_key)
         {
-            let desc = self
+            let desc = this
                 .skills_sh_descriptions
                 .get(&item.id)
                 .and_then(|d| d.as_deref())
                 .map(str::to_owned);
-            let raw_md = self.expanded_skill_bodies.get(&item.id);
-            let md_body = raw_md.map_or_else(
-                || "*Loading SKILL.md…*".to_owned(),
-                |raw| strip_yaml_frontmatter(raw).to_owned(),
-            );
-            let is_installed = self
+            let detail_state = this.expanded_skill_bodies.get(&item.id);
+            let is_installed = this
                 .agent_panel
                 .skills
                 .iter()
                 .any(|s| s.name == item.skill_id && s.origin == SkillOrigin::Workspace);
-            let is_installing = self.skills_sh_installing.contains(&item.id);
+            let is_installing = this.skills_sh_installing.contains(&item.id);
             let item_clone = item.clone();
             let web_url = format!("https://skills.sh/{}", item.id);
+            let footer_web_url = web_url.clone();
+            let shell_for_install = shell_entity.clone();
 
-            return Some(
-                div()
-                    .w(px(360.0))
-                    .flex_shrink_0()
-                    .p_3p5()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary)
-                    .v_flex()
-                    .gap_2p5()
-                    .child(
-                        div()
-                            .w_full()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(Icon::new(FolioIcon::SkillsSh).small())
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(cx.theme().foreground)
-                                            .truncate()
-                                            .child(item.name.clone()),
-                                    ),
-                            )
-                            .child(
-                                Button::new("skill-detail-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.expanded_skill_id = None;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1p5()
-                            .child(skill_pill(format_installs_count(item.installs), true, cx))
-                            .child(skill_pill(item.source.clone(), false, cx)),
-                    )
-                    .when_some(desc, |el, d| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().foreground)
-                                .child(d),
-                        )
-                    })
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                Button::new("skill-detail-web")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
-                                    .label("View on skills.sh")
-                                    .on_click(move |_, _, cx| {
-                                        cx.open_url(&web_url);
-                                    }),
-                            )
-                            .child(if is_installed {
-                                skill_pill("Installed", true, cx).into_any_element()
-                            } else {
-                                Button::new("skill-detail-install")
-                                    .primary()
-                                    .xsmall()
-                                    .label(if is_installing { "Installing…" } else { "Install" })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.install_skills_sh_entry(item_clone.clone(), cx);
-                                    }))
-                                    .into_any_element()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("skill-detail-md-scroll")
-                            .w_full()
-                            .max_h(px(360.0))
-                            .overflow_y_scroll()
-                            .p_2p5()
-                            .rounded(cx.theme().radius)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().background)
-                            .child(TextView::markdown(
-                                "skill-detail-md-view",
-                                SharedString::from(md_body),
-                            )),
-                    )
-                    .into_any_element(),
-            );
-        }
-
-        let skill = self.agent_panel.skills.iter().find(|s| {
-            selected_key == format!("local:installed:{}", s.name)
-                || selected_key == format!("local:folio:{}", s.name)
-        })?;
-        let md_body = if skill.body.trim().is_empty() {
-            self.expanded_skill_bodies
-                .get(selected_key)
-                .map_or_else(
-                    || "*Loading SKILL.md…*".to_owned(),
-                    |raw| strip_yaml_frontmatter(raw).to_owned(),
-                )
-        } else {
-            strip_yaml_frontmatter(&skill.body).to_owned()
-        };
-        let is_remote = skill.origin == SkillOrigin::RemoteCatalog;
-        let is_workspace = skill.origin == SkillOrigin::Workspace;
-        let skill_name = skill.name.clone();
-        let remove_name = skill.name.clone();
-        let web_url = format!("https://skills.sh/markone-dev/folio-skills/{}", skill.name);
-
-        Some(
-            div()
-                .w(px(360.0))
-                .flex_shrink_0()
-                .p_3p5()
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
+            let header = div()
                 .v_flex()
-                .gap_2p5()
+                .gap_1p5()
                 .child(
                     div()
-                        .w_full()
                         .h_flex()
                         .items_center()
-                        .justify_between()
-                        .gap_2()
+                        .gap_1p5()
+                        .child(Icon::new(FolioIcon::SkillsSh).small())
                         .child(
                             div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .min_w_0()
-                                .flex_1()
-                                .child(Icon::new(LucideIcon::BookOpen).small())
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(cx.theme().foreground)
-                                        .truncate()
-                                        .child(skill.name.clone()),
-                                ),
-                        )
-                        .child(
-                            Button::new("skill-local-detail-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.expanded_skill_id = None;
-                                    cx.notify();
-                                })),
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .child(item.name.clone()),
                         ),
                 )
                 .child(
@@ -413,76 +328,188 @@ impl FolioShell {
                         .flex_wrap()
                         .items_center()
                         .gap_1p5()
-                        .child(skill_pill(skill.origin.label(), !is_remote, cx))
-                        .when_some(skill.path.as_ref(), |el, p| {
-                            el.child(skill_pill(p.display().to_string(), false, cx))
+                        .child(skill_pill(format_installs_count(item.installs), true, cx))
+                        .child(skill_pill(item.source.clone(), false, cx)),
+                );
+
+            let body = div()
+                .w_full()
+                .v_flex()
+                .gap_3()
+                .pb_3()
+                .when_some(desc, |el, d| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(d),
+                    )
+                })
+                .child(render_skill_detail_markdown_area(
+                    "skill-sheet-md-view",
+                    detail_state,
+                    None,
+                    web_url,
+                    cx,
+                ));
+
+            let footer = div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    Button::new("skill-sheet-web")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
+                        .label("View on skills.sh")
+                        .on_click(move |_, _, cx| {
+                            cx.open_url(&footer_web_url);
                         }),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().foreground)
-                        .child(skill.description.clone()),
-                )
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .when(is_remote || skill.name.starts_with("folio-"), |el| {
-                            el.child(
-                                Button::new("skill-local-detail-web")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
-                                    .label("View on skills.sh")
-                                    .on_click(move |_, _, cx| {
-                                        cx.open_url(&web_url);
-                                    }),
-                            )
+                .child(if is_installed {
+                    skill_pill("Installed", true, cx).into_any_element()
+                } else {
+                    Button::new("skill-sheet-install")
+                        .primary()
+                        .small()
+                        .label(if is_installing { "Installing…" } else { "Install" })
+                        .on_click(move |_, _, cx| {
+                            let item_for_update = item_clone.clone();
+                            shell_for_install.update(cx, |shell, cx| {
+                                shell.install_skills_sh_entry(item_for_update, cx);
+                            });
                         })
-                        .when(is_workspace, |el| {
-                            el.child(
-                                Button::new("skill-local-detail-rm")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(LucideIcon::Trash).xsmall())
-                                    .label("Remove")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.uninstall_workspace_skill(&remove_name, cx);
-                                    })),
-                            )
-                        })
-                        .when(is_remote, |el| {
-                            el.child(
-                                Button::new("skill-local-detail-install")
-                                    .primary()
-                                    .xsmall()
-                                    .label("Install")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.install_folio_remote_skill(&skill_name, cx);
-                                    })),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .id("skill-local-detail-md-scroll")
-                        .w_full()
-                        .max_h(px(360.0))
-                        .overflow_y_scroll()
-                        .p_2p5()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().background)
-                        .child(TextView::markdown(
-                            "skill-local-detail-md-view",
-                            SharedString::from(md_body),
-                        )),
-                )
-                .into_any_element(),
-        )
+                        .into_any_element()
+                });
+
+            return sheet.title(header).child(body).footer(footer);
+        }
+
+        let Some(skill) = this.agent_panel.skills.iter().find(|s| {
+            selected_key == format!("local:installed:{}", s.name)
+                || selected_key == format!("local:folio:{}", s.name)
+        }) else {
+            return sheet.title("Skill Details");
+        };
+
+        let detail_state = this.expanded_skill_bodies.get(selected_key);
+        let is_remote = skill.origin == SkillOrigin::RemoteCatalog;
+        let is_workspace = skill.origin == SkillOrigin::Workspace;
+        let skill_name = skill.name.clone();
+        let remove_name = skill.name.clone();
+        let web_url = format!("https://skills.sh/markone-dev/folio-skills/{}", skill.name);
+        let footer_web_url = web_url.clone();
+        let shell_for_rm = shell_entity.clone();
+        let shell_for_install = shell_entity.clone();
+
+        let header = div()
+            .v_flex()
+            .gap_1p5()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(Icon::new(LucideIcon::BookOpen).small())
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(skill.name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .child(skill_pill(skill.origin.label(), !is_remote, cx))
+                    .when_some(skill.path.as_ref(), |el, p| {
+                        el.child(skill_pill(p.display().to_string(), false, cx))
+                    }),
+            );
+
+        let body = div()
+            .w_full()
+            .v_flex()
+            .gap_3()
+            .pb_3()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .child(skill.description.clone()),
+            )
+            .child(render_skill_detail_markdown_area(
+                "skill-local-sheet-md-view",
+                detail_state,
+                Some(&skill.body),
+                web_url,
+                cx,
+            ));
+
+        let footer = div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div().when(is_remote || skill.name.starts_with("folio-"), |el| {
+                    el.child(
+                        Button::new("skill-local-sheet-web")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
+                            .label("View on skills.sh")
+                            .on_click(move |_, _, cx| {
+                                cx.open_url(&footer_web_url);
+                            }),
+                    )
+                }),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when(is_workspace, |el| {
+                        el.child(
+                            Button::new("skill-local-sheet-rm")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(LucideIcon::Trash).xsmall())
+                                .label("Remove")
+                                .on_click(move |_, _, cx| {
+                                    let name = remove_name.clone();
+                                    shell_for_rm.update(cx, |shell, cx| {
+                                        shell.uninstall_workspace_skill(&name, cx);
+                                    });
+                                }),
+                        )
+                    })
+                    .when(is_remote, |el| {
+                        el.child(
+                            Button::new("skill-local-sheet-install")
+                                .primary()
+                                .small()
+                                .label("Install")
+                                .on_click(move |_, _, cx| {
+                                    let name = skill_name.clone();
+                                    shell_for_install.update(cx, |shell, cx| {
+                                        shell.install_folio_remote_skill(&name, cx);
+                                    });
+                                }),
+                        )
+                    }),
+            );
+
+        sheet.title(header).child(body).footer(footer)
     }
 
     #[expect(clippy::too_many_lines)]
@@ -585,11 +612,12 @@ impl FolioShell {
                         s.bg(cx.theme().accent.opacity(0.32))
                             .border_color(cx.theme().primary.opacity(0.45))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_skill_detail(
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_skill_detail(
                             detail_key.clone(),
                             Some(detail_source.clone()),
                             detail_skill_id.clone(),
+                            window,
                             cx,
                         );
                     }))
@@ -745,11 +773,12 @@ impl FolioShell {
                         s.bg(cx.theme().accent.opacity(0.32))
                             .border_color(cx.theme().primary.opacity(0.45))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_skill_detail(
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_skill_detail(
                             detail_key.clone(),
                             None,
                             detail_skill_name.clone(),
+                            window,
                             cx,
                         );
                     }))
