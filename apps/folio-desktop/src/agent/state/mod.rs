@@ -13,5 +13,6 @@ pub(crate) enum AgentSettingsTab {
     General,
     Providers,
     AcpRegistry,
+    Skills,
 }
 

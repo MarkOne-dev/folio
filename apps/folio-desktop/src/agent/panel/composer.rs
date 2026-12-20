@@ -66,6 +66,7 @@ pub(super) fn render_composer_and_meter<V: 'static>(
     discard_voice_recording: AgentClickCb,
     toggle_attach_menu: AgentClickCb,
     toggle_mode: AgentClickCb,
+    toggle_skills_popover: AgentClickCb,
     composer_key_down: AgentKeyDownCb,
     send_or_stop: AgentClickCb,
     cx: &Context<V>,
@@ -438,8 +439,8 @@ pub(super) fn render_composer_and_meter<V: 'static>(
         || state.attach_selection
         || state.attach_git
         || !state.attached_files.is_empty();
-    let migration_skill_name = "folio-project-migration".to_owned();
-    let skill_btn_cb = Rc::clone(toggle_skill_rc);
+    let _ = toggle_skill_rc;
+    let skills_count = state.skills.len();
 
     let context_meter = active_thread
         .filter(|t| t.input_tokens > 0 || t.output_tokens > 0)
@@ -587,13 +588,12 @@ pub(super) fn render_composer_and_meter<V: 'static>(
                     .on_click(toggle_model_picker),
             )
             .child(
-                Button::new("agent-toggle-migration-skill")
+                Button::new("agent-toggle-skills-popover")
                     .ghost()
                     .xsmall()
-                    .icon(LucideIcon::Sparkles)
-                    .on_click(move |_, win, app| {
-                        skill_btn_cb(migration_skill_name.clone(), win, app);
-                    }),
+                    .icon(LucideIcon::BookOpen)
+                    .label(format!("Skills ({skills_count})"))
+                    .on_click(toggle_skills_popover),
             )
             .into_any_element()
     };

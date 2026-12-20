@@ -23,6 +23,7 @@ impl FolioShell {
         let is_general = self.agent_settings_tab == AgentSettingsTab::General;
         let is_providers = self.agent_settings_tab == AgentSettingsTab::Providers;
         let is_acp = self.agent_settings_tab == AgentSettingsTab::AcpRegistry;
+        let is_skills = self.agent_settings_tab == AgentSettingsTab::Skills;
 
         let tab_bar = div()
             .h_flex()
@@ -74,6 +75,23 @@ impl FolioShell {
                     this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
                     cx.notify();
                 })),
+            )
+            .child(
+                if is_skills {
+                    Button::new("agent-tab-skills").primary()
+                } else {
+                    Button::new("agent-tab-skills").ghost()
+                }
+                .xsmall()
+                .label(format!("Skills ({})", self.agent_panel.skills.len()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.agent_settings_tab = AgentSettingsTab::Skills;
+                    if let Some(ws) = &this.workspace {
+                        this.agent_panel.skills =
+                            folio_agent::infrastructure::skills::discover_skills(ws.root());
+                    }
+                    cx.notify();
+                })),
             );
 
         let content = match self.agent_settings_tab {
@@ -84,6 +102,7 @@ impl FolioShell {
             AgentSettingsTab::AcpRegistry => {
                 self.render_acp_registry_settings(cx).into_any_element()
             }
+            AgentSettingsTab::Skills => self.render_skills_settings(cx).into_any_element(),
         };
 
         div()
