@@ -8,6 +8,9 @@ use crate::agent::panel::{
 use crate::shell::FolioShell;
 use crate::shell::settings::views::SettingsCategory;
 use folio_agent::infrastructure::provider::AgentProviderKind;
+use folio_agent::infrastructure::skills::{
+    SkillContextSignals, discover_skills, scaffold_builtin_skill, suggest_contextual_skills,
+};
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_authoring::workspace::Workspace;
 use folio_settings::i18n::LocalizedMessage;
@@ -351,8 +354,21 @@ impl FolioShell {
         self.agent_scroller_sync = (thread_id, row_count, tail_sig);
 
         let callbacks = Self::build_agent_panel_callbacks(cx);
+        let suggestion_bar = self
+            .workspace
+            .is_some()
+            .then(|| self.render_contextual_skill_bar(&workspace_files, cx));
 
-        let mut panel_wrap = div().size_full().child(render_agent_panel(
+        let mut panel_wrap = div()
+            .size_full()
+            .v_flex()
+            .when_some(suggestion_bar, gpui_kit::gpui::ParentElement::child)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(render_agent_panel(
             &self.agent_panel,
             &labels,
             &self.agent_prompt_input,
@@ -365,7 +381,7 @@ impl FolioShell {
             pty_terminal,
             callbacks,
             cx,
-        ));
+        )));
         if let Some(ref family) = self.config.agent.ui_font_family {
             panel_wrap = panel_wrap.font_family(family.clone());
         }
@@ -373,6 +389,86 @@ impl FolioShell {
             panel_wrap = panel_wrap.text_size(px(f32::from(size_px)));
         }
         panel_wrap
+    }
+
+    fn build_skill_context_signals(&self, workspace_files: &[PathBuf]) -> SkillContextSignals {
+        let has_bib_files = workspace_files.iter().any(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("bib"))
+        });
+        let active_is_style_file = self.active_doc().is_some_and(|doc| {
+            let name = std::path::Path::new(doc.as_str())
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            matches!(
+                name,
+                "style.typ" | "preamble.tex" | "_quarto.yml" | "style.css"
+            )
+        });
+        SkillContextSignals {
+            is_folio_compliant: !self.migration_banner_visible,
+            diagnostic_error_count: self.diagnostics.len(),
+            has_bib_files,
+            active_is_style_file,
+        }
+    }
+
+    fn render_contextual_skill_bar(
+        &self,
+        workspace_files: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let signals = self.build_skill_context_signals(workspace_files);
+        let suggestions = suggest_contextual_skills(&signals);
+
+        let mut bar = div()
+            .w_full()
+            .h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .px_2p5()
+            .py_1p5()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary.opacity(0.45))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(LucideIcon::Sparkles).xsmall())
+                    .child("Suggested:"),
+            );
+
+        for (idx, suggestion) in suggestions.into_iter().enumerate() {
+            let skill_name = suggestion.skill_name;
+            let prompt = suggestion.prompt;
+            bar = bar.child(
+                Button::new(ElementId::Name(format!("ctx-skill-chip-{idx}").into()))
+                    .outline()
+                    .xsmall()
+                    .label(suggestion.label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(ws) = &mut this.workspace {
+                            let _ = scaffold_builtin_skill(ws.root(), &skill_name);
+                            let _ = ws.refresh_index();
+                            this.agent_panel.skills = discover_skills(ws.root());
+                        }
+                        this.agent_panel.active_skill = Some(skill_name.clone());
+                        this.agent_prompt_input.update(cx, |state, cx| {
+                            state.set_value(prompt.clone(), window, cx);
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
+
+        bar.into_any_element()
     }
 
     pub(crate) fn render_threads_dock(&self, cx: &mut Context<Self>) -> AnyElement {
