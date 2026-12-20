@@ -4,6 +4,7 @@ mod acp;
 mod callbacks;
 mod dispatch;
 mod runtime;
+mod skills_runtime;
 mod voice_mentions;
 
 pub(crate) use voice_mentions::{extract_at_mention_query, extract_slash_query};
