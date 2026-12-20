@@ -23,3 +23,10 @@ pub(crate) enum SkillsSettingsTab {
     SkillsSh,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SkillDetailState {
+    Loading,
+    Loaded(String),
+    Unavailable(String),
+}
+

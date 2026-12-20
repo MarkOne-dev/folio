@@ -3,6 +3,7 @@
 use crate::agent::panel::{
     AgentChatEntry, AgentThread,
 };
+use crate::agent::state::SkillDetailState;
 use crate::authoring::file_tree::FileTree;
 use crate::shell::FolioShell;
 use crate::vcs::ActiveDiff;
@@ -17,8 +18,9 @@ use folio_agent::infrastructure::threads::{
 };
 use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
 use folio_kernel::DocumentId;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::diff::DiffFile;
-use gpui_kit::gpui::{ClickEvent, Context, Window};
+use gpui_kit::gpui::{ClickEvent, Context, Window, px};
 use std::path::{Path, PathBuf};
 
 use super::voice_mentions::build_simple_unified_diff;
@@ -155,36 +157,72 @@ impl FolioShell {
         cx.notify();
     }
 
-    pub(crate) fn toggle_skill_detail(
+    pub(crate) fn open_skill_detail(
         &mut self,
         key: String,
         source_repo: Option<String>,
         skill_id: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.expanded_skill_id.as_deref() == Some(key.as_str()) {
-            self.expanded_skill_id = None;
-            cx.notify();
-            return;
-        }
         self.expanded_skill_id = Some(key.clone());
         cx.notify();
 
-        if self.expanded_skill_bodies.contains_key(&key) {
+        let shell_weak = cx.entity().downgrade();
+        let on_close_weak = shell_weak.clone();
+        window.open_sheet(cx, move |sheet, _window, cx| {
+            let sheet = sheet
+                .size(px(580.0))
+                .overlay_closable(true)
+                .on_close({
+                    let on_close_weak = on_close_weak.clone();
+                    move |_, _, cx| {
+                        let _ = on_close_weak.update(cx, |shell, cx| {
+                            shell.expanded_skill_id = None;
+                            cx.notify();
+                        });
+                    }
+                });
+            if let Some(shell_entity) = shell_weak.upgrade() {
+                Self::populate_skill_detail_sheet(sheet, &shell_entity, cx)
+            } else {
+                sheet.title("Skill Details")
+            }
+        });
+
+        let has_local_body = self.agent_panel.skills.iter().any(|s| {
+            (key == format!("local:installed:{}", s.name) || key == format!("local:folio:{}", s.name))
+                && !s.body.trim().is_empty()
+        });
+        if has_local_body {
             return;
         }
+
+        if matches!(
+            self.expanded_skill_bodies.get(&key),
+            Some(SkillDetailState::Loaded(_) | SkillDetailState::Loading)
+        ) {
+            return;
+        }
+
+        self.expanded_skill_bodies
+            .insert(key.clone(), SkillDetailState::Loading);
+        cx.notify();
+
         let repo = source_repo.unwrap_or_else(|| FOLIO_SKILLS_REPO.to_owned());
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { fetch_full_skill_markdown(&repo, &skill_id) })
                 .await;
-            if let Ok(markdown) = res {
-                let _ = this.update(cx, |shell, cx| {
-                    shell.expanded_skill_bodies.insert(key, markdown);
-                    cx.notify();
-                });
-            }
+            let state = match res {
+                Ok(markdown) => SkillDetailState::Loaded(markdown),
+                Err(err) => SkillDetailState::Unavailable(err.to_string()),
+            };
+            let _ = this.update(cx, |shell, cx| {
+                shell.expanded_skill_bodies.insert(key, state);
+                cx.notify();
+            });
         })
         .detach();
     }
