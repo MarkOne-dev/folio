@@ -257,6 +257,8 @@ impl FolioShell {
         );
         let acp_registry_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search ACP agents…"));
+        let skills_sh_query_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search skills.sh (e.g. typst, latex, academic)…"));
         let acp_mcp_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. docs)"));
         let acp_mcp_target_input = cx.new(|cx| {
@@ -643,6 +645,11 @@ impl FolioShell {
             migration_banner_visible: false,
             migration_menu_open: false,
             skills_drawer_open: false,
+            skills_sh_query_input,
+            skills_sh_results: Vec::new(),
+            skills_sh_searching: false,
+            skills_sh_installing: BTreeSet::new(),
+            skills_sh_status: None,
             pdf_color_hex_input,
             _pdf_color_hex_sub: pdf_color_hex_sub,
             syncing_color_hex: false,
