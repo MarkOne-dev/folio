@@ -5,8 +5,9 @@ use crate::authoring::preview::PreviewContent;
 use crate::authoring::project_search::search_workspace;
 use crate::shell::{FolioShell, SidebarMode};
 use folio_agent::application::migration::inspect_workspace_structure;
-use folio_agent::infrastructure::hooks::ensure_workspace_cli_hooks;
+use folio_agent::infrastructure::hooks::ensure_workspace_cli_hooks_for_agents;
 use folio_agent::infrastructure::skills::{discover_skills, ensure_essential_folio_skills};
+use folio_agent::infrastructure::threads::detect_external_agents;
 use folio_authoring::typst::{
     inspect_style_typ, parse_style_typ,
 };
@@ -256,10 +257,15 @@ impl FolioShell {
         self.migration_banner_visible = !report.is_folio_compliant;
         self.migration_menu_open = false;
         self.agent_panel.skills = discover_skills(workspace.root());
-        if report.is_folio_compliant {
-            Self::provision_workspace_guardrails(workspace.root().to_path_buf(), cx);
-        }
         self.refresh_external_agents(cx);
+        if report.is_folio_compliant {
+            let custom_agents = self.config.agent.external_agents.clone();
+            Self::provision_workspace_guardrails(
+                workspace.root().to_path_buf(),
+                custom_agents,
+                cx,
+            );
+        }
         self.agent_panel
             .thread_store
             .register_workspace(workspace.root());
@@ -293,12 +299,21 @@ impl FolioShell {
         cx.notify();
     }
 
-    fn provision_workspace_guardrails(ws_root: std::path::PathBuf, cx: &mut Context<Self>) {
+    fn provision_workspace_guardrails(
+        ws_root: std::path::PathBuf,
+        custom_agents: Vec<folio_settings::infrastructure::config::ExternalAgentConfig>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let installed = cx
                 .background_executor()
                 .spawn(async move {
-                    let _ = ensure_workspace_cli_hooks(&ws_root);
+                    let installed_cmds: Vec<String> = detect_external_agents(&custom_agents)
+                        .into_iter()
+                        .filter(|a| a.installed)
+                        .map(|a| a.command)
+                        .collect();
+                    let _ = ensure_workspace_cli_hooks_for_agents(&ws_root, &installed_cmds);
                     let added = ensure_essential_folio_skills(&ws_root);
                     (ws_root, added)
                 })

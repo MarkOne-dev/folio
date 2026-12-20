@@ -189,11 +189,10 @@ pub fn format_relative_age(epoch_secs: u64) -> String {
 /// and merges custom agents from config.
 #[must_use]
 pub fn detect_external_agents(custom: &[ExternalAgentConfig]) -> Vec<ExternalAgentSpec> {
-    let builtin: [(&str, &str, Option<&str>); 8] = [
+    let builtin: [(&str, &str, Option<&str>); 7] = [
         ("Google Antigravity", "agy", Some("antigravity-acp")),
         ("Claude Code", "claude", Some("claude-acp")),
         ("Codex CLI", "codex", Some("codex-acp")),
-        ("Gemini CLI", "gemini", Some("gemini")),
         ("OpenCode", "opencode", Some("opencode")),
         ("Goose", "goose", Some("goose")),
         ("Aider", "aider", None),
@@ -470,7 +469,7 @@ mod tests {
     fn detects_known_cli_catalog_and_checks_executable_permissions() {
         let agents = detect_external_agents(&[]);
         assert!(agents.iter().any(|a| a.command == "claude" && a.acp_agent_id.as_deref() == Some("claude-acp")));
-        assert!(agents.iter().any(|a| a.command == "gemini" && a.acp_agent_id.as_deref() == Some("gemini")));
+        assert!(agents.iter().any(|a| a.command == "codex" && a.acp_agent_id.as_deref() == Some("codex-acp")));
         assert!(agents.iter().any(|a| a.command == "opencode" && a.acp_agent_id.as_deref() == Some("opencode")));
 
         let temp_dir = std::env::temp_dir().join(format!(
