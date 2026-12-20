@@ -190,7 +190,7 @@ impl PdfStudioState {
 
     /// Inserts a rasterized page into the bounded LRU cache (max 24 pages).
     pub fn cache_page(&mut self, index: usize, zoom_pct: u16, image: Arc<Image>) {
-        const MAX_CACHED_PAGES: usize = 24;
+        const MAX_CACHED_PAGES: usize = 8;
         let key = (index, zoom_pct);
         self.page_lru.retain(|&k| k != key);
         self.page_lru.push_back(key);
