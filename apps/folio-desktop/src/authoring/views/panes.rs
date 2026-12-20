@@ -159,19 +159,18 @@ impl FolioShell {
             if is_active {
                 if is_focused || !has_splits {
                     tab_item = tab_item
-                        .bg(cx.theme().primary.opacity(0.16))
+                        .bg(cx.theme().secondary)
                         .border_b_2()
                         .border_color(cx.theme().primary)
-                        .text_color(cx.theme().foreground)
-                        .font_weight(FontWeight::MEDIUM);
+                        .font_weight(FontWeight::SEMIBOLD);
                 } else {
                     tab_item = tab_item
-                        .bg(cx.theme().secondary.opacity(0.5))
+                        .bg(cx.theme().secondary.opacity(0.45))
                         .border_b_2()
                         .border_color(cx.theme().border);
                 }
             } else {
-                tab_item = tab_item.text_color(cx.theme().muted_foreground);
+                tab_item = tab_item.opacity(0.5);
             }
             if is_terminal {
                 tab_item = tab_item.prefix(
