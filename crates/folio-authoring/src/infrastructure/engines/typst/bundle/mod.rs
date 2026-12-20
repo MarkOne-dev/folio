@@ -5,11 +5,15 @@ mod paths;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use super::super::pdf_rasterizer::{TempPdfFile, inspect_pdf_page_count, rasterize_pdf_page_png};
 use folio_kernel::{
-    CompiledDocument, CoreError, Diagnostic, DocumentEngine, DocumentFormat, DocumentId,
-    DocumentSnapshot, ExportFormat, RenderedContent, WorkspaceFileResolver,
+    CompiledDocument, CoreError, Diagnostic, DiagnosticCode, DiagnosticSource, DocumentEngine,
+    DocumentFormat, DocumentId, DocumentSnapshot, ExportFormat, Severity, SourceSpan,
+    WorkspaceFileResolver,
 };
+use folio_settings::i18n::LocalizedMessage;
 
 pub use self::markdown::markdown_to_typst;
 use self::markdown::markdown_to_typst_with_resolver;
@@ -383,10 +387,11 @@ fn sanitize_hex_color<'a>(raw: &'a str, fallback: &'static str) -> &'a str {
     }
 }
 
-/// Compiled Typst [`PagedDocument`] retained for lazy on-demand page rasterization.
+/// Compiled Typst PDF retained on disk for lazy on-demand single-page rasterization.
 #[derive(Debug)]
 pub struct CompiledPdfDocument {
-    pages_svg: Vec<Vec<u8>>,
+    pdf_file: Option<Arc<TempPdfFile>>,
+    page_count: usize,
     /// Diagnostics emitted during compilation.
     pub diagnostics: Vec<Diagnostic>,
     /// Combined Typst source used for line-level error reporting.
@@ -396,14 +401,15 @@ pub struct CompiledPdfDocument {
 impl CompiledPdfDocument {
     /// Returns the total number of compiled pages.
     #[must_use]
-    pub fn page_count(&self) -> usize {
-        self.pages_svg.len()
+    pub const fn page_count(&self) -> usize {
+        self.page_count
     }
 
-    /// Returns a single page (`0`-indexed) as SVG bytes.
+    /// Rasterizes a single page (`0`-indexed) at `dpi` as PNG bytes on demand.
     #[must_use]
-    pub fn render_page_svg(&self, page_index: usize) -> Option<Vec<u8>> {
-        self.pages_svg.get(page_index).cloned()
+    pub fn render_page_png(&self, page_index: usize, dpi: u16) -> Option<Vec<u8>> {
+        let pdf = self.pdf_file.as_ref()?;
+        rasterize_pdf_page_png(pdf.path(), page_index, dpi).ok()
     }
 }
 
@@ -441,21 +447,39 @@ pub fn compile_bundle_items(
         0,
         typst_source.clone(),
     );
-    let compiled = engine.compile(&snapshot, resolver)?;
-    let diagnostics = compiled.diagnostics().to_vec();
-    let pages_svg = compiled
-        .pages()
-        .iter()
-        .filter_map(|page| match page.content() {
-            RenderedContent::Svg(svg) => Some(svg.as_bytes().to_vec()),
-            RenderedContent::Rgba { .. } => None,
-        })
-        .collect();
-    Ok(CompiledPdfDocument {
-        pages_svg,
-        diagnostics,
-        typst_source,
-    })
+    match engine.export(&snapshot, resolver, ExportFormat::Pdf) {
+        Ok(pdf_bytes) => {
+            let pdf_file = Arc::new(TempPdfFile::from_bytes(&pdf_bytes)?);
+            let page_count = inspect_pdf_page_count(pdf_file.path())?;
+            Ok(CompiledPdfDocument {
+                pdf_file: Some(pdf_file),
+                page_count,
+                diagnostics: Vec::new(),
+                typst_source,
+            })
+        }
+        Err(export_err) => {
+            let diagnostics = match engine.compile(&snapshot, resolver) {
+                Ok(compiled) if !compiled.diagnostics().is_empty() => {
+                    compiled.diagnostics().to_vec()
+                }
+                _ => vec![Diagnostic::new(
+                    snapshot.id().clone(),
+                    SourceSpan::new(0, 0),
+                    Severity::Error,
+                    DiagnosticSource::Engine,
+                    DiagnosticCode::from_static("typst.export_error"),
+                    LocalizedMessage::new(export_err.to_string()),
+                )],
+            };
+            Ok(CompiledPdfDocument {
+                pdf_file: None,
+                page_count: 0,
+                diagnostics,
+                typst_source,
+            })
+        }
+    }
 }
 
 /// Compiles a multi-file PDF bundle into paginated SVG preview pages.
