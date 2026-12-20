@@ -192,6 +192,13 @@ impl FolioShell {
             ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. } => return,
             ThreadKind::Terminal => None,
             ThreadKind::ExternalAgent { command, .. } => {
+                if !ws_root.as_os_str().is_empty() {
+                    self.external_agent_snapshot = Some(
+                        folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(
+                            &ws_root,
+                        ),
+                    );
+                }
                 let resolved_cmd = self
                     .agent_panel
                     .external_agents

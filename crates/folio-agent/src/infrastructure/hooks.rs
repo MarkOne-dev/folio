@@ -54,8 +54,26 @@ const CLAUDE_SETTINGS_LOCAL: &str = r#"{
 }
 "#;
 
-/// Scaffolds `.folio/hooks/guard-structure.sh` and `.claude/settings.local.json` (if missing)
-/// so external CLI agents cannot silently violate Folio's directory structure.
+const GEMINI_SETTINGS: &str = r#"{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "write_file|edit_file|replace",
+        "hooks": [
+          {
+            "name": "folio-guard-structure",
+            "type": "command",
+            "command": ".folio/hooks/guard-structure.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
+/// Scaffolds `.folio/hooks/guard-structure.sh`, `.claude/settings.local.json`, and
+/// `.gemini/settings.json` (if missing) so external CLI agents cannot silently violate Folio's directory structure.
 ///
 /// # Errors
 ///
@@ -85,6 +103,13 @@ pub fn ensure_workspace_cli_hooks(workspace_root: &Path) -> Result<(), AgentErro
         fs::create_dir_all(&claude_dir)?;
         fs::write(&claude_settings, CLAUDE_SETTINGS_LOCAL)?;
     }
+
+    let gemini_dir = workspace_root.join(".gemini");
+    let gemini_settings = gemini_dir.join("settings.json");
+    if !gemini_settings.exists() {
+        fs::create_dir_all(&gemini_dir)?;
+        fs::write(&gemini_settings, GEMINI_SETTINGS)?;
+    }
     Ok(())
 }
 
@@ -107,6 +132,7 @@ mod tests {
         assert!(ensure_workspace_cli_hooks(&temp).is_ok());
         assert!(temp.join(".folio/hooks/guard-structure.sh").exists());
         assert!(temp.join(".claude/settings.local.json").exists());
+        assert!(temp.join(".gemini/settings.json").exists());
 
         let _ = fs::remove_dir_all(&temp);
     }

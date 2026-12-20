@@ -258,6 +258,28 @@ impl FolioShell {
                     .h_flex()
                     .items_center()
                     .gap_1p5()
+                    .when(self.external_agent_snapshot.is_some(), |el| {
+                        el.child(
+                            Button::new("migration-banner-revert")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::RotateCcw).xsmall())
+                                .label("Revert")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.revert_external_agent_snapshot(cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("migration-banner-fix-agent")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(LucideIcon::Wrench).xsmall())
+                            .label("Fix with Agent")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.send_structure_repair_to_active_agent(window, cx);
+                            })),
+                    )
                     .child(
                         Button::new("migration-banner-cta")
                             .primary()

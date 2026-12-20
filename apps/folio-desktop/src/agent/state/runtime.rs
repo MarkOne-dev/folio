@@ -448,6 +448,66 @@ impl FolioShell {
         self.agent_prompt_input.update(cx, |state, cx| {
             state.set_value(prompt, window, cx);
         });
+    }
+
+    pub(crate) fn send_structure_repair_to_active_agent(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        let prompt = folio_agent::application::guardrails::build_structure_repair_prompt(&ws_root);
+        self.agent_panel.open = true;
+        self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
+
+        if let Some(active) = self.agent_panel.current_thread().cloned()
+            && matches!(
+                active.kind,
+                ThreadKind::ExternalAgent { .. } | ThreadKind::Terminal
+            )
+            && let Some(session) = self.pty_sessions.get_mut(&active.id)
+        {
+            let bracketed = format!("\x1b[200~{prompt}\x1b[201~");
+            session.write_bytes(bracketed.as_bytes());
+            session.focus_handle.focus(window, cx);
+            cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(prompt));
+            cx.notify();
+            return;
+        }
+
+        self.agent_prompt_input.update(cx, |state, cx| {
+            state.set_value(prompt, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn revert_external_agent_snapshot(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.external_agent_snapshot.take() else {
+            return;
+        };
+        match snapshot.restore() {
+            Ok(_) => {
+                if let Some(ws) = &mut self.workspace {
+                    let _ = ws.refresh_index();
+                    let entries = ws
+                        .entries()
+                        .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                        .chain(
+                            ws.asset_paths()
+                                .map(|path| (DocumentId::from_path(path), path.clone())),
+                        );
+                    self.file_tree = FileTree::from_entries(entries);
+                    let report =
+                        folio_agent::application::migration::inspect_workspace_structure(ws.root());
+                    self.migration_banner_visible = !report.is_folio_compliant;
+                }
+            }
+            Err(err) => {
+                self.status_error = Some(format!("Could not revert workspace snapshot: {err}"));
+            }
+        }
         cx.notify();
     }
 

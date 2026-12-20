@@ -1,8 +1,9 @@
 //! Workspace structure Policy Gate and deterministic repair-prompt builder.
 
 use crate::application::migration::inspect_workspace_structure;
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Outcome of validating a proposed `write_file` / `edit_file` against Folio workspace rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +110,107 @@ pub fn build_structure_repair_prompt(workspace_root: &Path) -> String {
     prompt
 }
 
+/// Lightweight pre-session snapshot of text/config files in a workspace for 1-click rollback
+/// after an external CLI or ACP agent modifies the project.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceGuardSnapshot {
+    /// Workspace root captured for this snapshot.
+    pub workspace_root: PathBuf,
+    /// Relative path -> original bytes for tracked document/config files.
+    files: HashMap<PathBuf, Vec<u8>>,
+}
+
+impl WorkspaceGuardSnapshot {
+    /// Captures all document, style, and manifest files under `workspace_root` (up to 400 files).
+    #[must_use]
+    pub fn capture(workspace_root: &Path) -> Self {
+        let mut files = HashMap::new();
+        collect_snapshot_files(workspace_root, workspace_root, &mut files, 400);
+        Self {
+            workspace_root: workspace_root.to_path_buf(),
+            files,
+        }
+    }
+
+    /// Number of files captured in the snapshot.
+    #[must_use]
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Restores all captured files and removes any newly-created tracked files outside the snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` if any file cannot be restored or removed.
+    pub fn restore(&self) -> std::io::Result<usize> {
+        let mut current = HashMap::new();
+        collect_snapshot_files(&self.workspace_root, &self.workspace_root, &mut current, 400);
+
+        let mut changed = 0usize;
+        for rel in current.keys() {
+            if !self.files.contains_key(rel) {
+                let _ = fs::remove_file(self.workspace_root.join(rel));
+                changed += 1;
+            }
+        }
+        for (rel, bytes) in &self.files {
+            let abs = self.workspace_root.join(rel);
+            if let Some(parent) = abs.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(abs, bytes)?;
+            changed += 1;
+        }
+        Ok(changed)
+    }
+}
+
+fn collect_snapshot_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut HashMap<PathBuf, Vec<u8>>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(
+            name_str.as_ref(),
+            ".git" | "target" | "node_modules" | "outputs" | ".agents" | ".claude" | ".gemini"
+        ) {
+            continue;
+        }
+        if path.is_dir() {
+            collect_snapshot_files(root, &path, out, limit);
+        } else {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if matches!(
+                ext.as_str(),
+                "typ" | "tex" | "qmd" | "md" | "toml" | "bib" | "css" | "yaml" | "yml"
+            ) && let Ok(rel) = path.strip_prefix(root)
+                && let Ok(bytes) = fs::read(&path)
+            {
+                out.insert(rel.to_path_buf(), bytes);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +249,33 @@ mod tests {
             WritePolicyVerdict::Allow { warnings } => assert_eq!(warnings.len(), 1),
             WritePolicyVerdict::Deny(msg) => panic!("unexpected deny: {msg}"),
         }
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn workspace_guard_snapshot_restores_modified_and_removes_stray_files() {
+        let temp = std::env::temp_dir().join(format!(
+            "folio-snapshot-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        assert!(fs::create_dir_all(temp.join("typst")).is_ok());
+        assert!(fs::write(temp.join("typst/main.typ"), "= Original").is_ok());
+
+        let snap = WorkspaceGuardSnapshot::capture(&temp);
+        assert_eq!(snap.file_count(), 1);
+
+        assert!(fs::write(temp.join("typst/main.typ"), "= Broken").is_ok());
+        assert!(fs::write(temp.join("main.typ"), "= Stray").is_ok());
+
+        assert!(snap.restore().is_ok());
+        assert_eq!(
+            fs::read_to_string(temp.join("typst/main.typ")).ok().as_deref(),
+            Some("= Original")
+        );
+        assert!(!temp.join("main.typ").exists());
 
         let _ = fs::remove_dir_all(&temp);
     }
