@@ -9,7 +9,9 @@ use crate::vcs::ActiveDiff;
 use folio_agent::application::migration::inspect_workspace_structure;
 use folio_agent::application::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
 use folio_agent::infrastructure::acp::{AcpSessionHandle, AcpSessionOptions};
-use folio_agent::infrastructure::skills::{discover_skills, scaffold_migration_skill};
+use folio_agent::infrastructure::skills::{
+    discover_skills, scaffold_builtin_skill, scaffold_migration_skill,
+};
 use folio_agent::infrastructure::threads::{
     PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs, probe_cli_version,
 };
@@ -147,6 +149,51 @@ impl FolioShell {
             self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
         }
         self.persist_active_agent_thread();
+        cx.notify();
+    }
+
+    pub(crate) fn send_diagnostics_to_active_agent(
+        &mut self,
+        diagnostics_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = diagnostics_text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(ws) = &mut self.workspace {
+            let _ = scaffold_builtin_skill(ws.root(), "folio-fix-diagnostics");
+            let _ = ws.refresh_index();
+            self.agent_panel.skills = discover_skills(ws.root());
+        }
+        let prompt = format!(
+            "Use the folio-fix-diagnostics skill (.agents/skills/folio-fix-diagnostics/SKILL.md) to fix the following error(s)/warning(s):\n\n{trimmed}"
+        );
+
+        self.agent_panel.open = true;
+        self.agent_panel.active_skill = Some("folio-fix-diagnostics".to_owned());
+
+        let active_thread = self.agent_panel.current_thread().cloned();
+        if let Some(active) = active_thread
+            && matches!(
+                active.kind,
+                ThreadKind::ExternalAgent { .. } | ThreadKind::Terminal
+            )
+        {
+            if let Some(session) = self.pty_sessions.get_mut(&active.id) {
+                let bracketed = format!("\x1b[200~{prompt}\x1b[201~");
+                session.write_bytes(bracketed.as_bytes());
+                session.focus_handle.focus(window, cx);
+            }
+            cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(prompt));
+            cx.notify();
+            return;
+        }
+
+        self.agent_prompt_input.update(cx, |state, cx| {
+            state.set_value(prompt, window, cx);
+        });
         cx.notify();
     }
 
