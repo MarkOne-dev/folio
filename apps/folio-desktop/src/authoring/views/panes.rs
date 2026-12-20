@@ -156,8 +156,22 @@ impl FolioShell {
             let mut tab_item = Tab::new()
                 .label(display)
                 .selected(is_active && (is_focused || !has_splits));
-            if is_active && has_splits && is_focused {
-                tab_item = tab_item.border_b_2().border_color(cx.theme().primary);
+            if is_active {
+                if is_focused || !has_splits {
+                    tab_item = tab_item
+                        .bg(cx.theme().primary.opacity(0.16))
+                        .border_b_2()
+                        .border_color(cx.theme().primary)
+                        .text_color(cx.theme().foreground)
+                        .font_weight(FontWeight::MEDIUM);
+                } else {
+                    tab_item = tab_item
+                        .bg(cx.theme().secondary.opacity(0.5))
+                        .border_b_2()
+                        .border_color(cx.theme().border);
+                }
+            } else {
+                tab_item = tab_item.text_color(cx.theme().muted_foreground);
             }
             if is_terminal {
                 tab_item = tab_item.prefix(
