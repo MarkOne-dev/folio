@@ -273,13 +273,22 @@ impl FolioShell {
             })),
             select_acp_model: Box::new(move |model_id: String, _, app| {
                 ent_acp_model.update(app, |this, cx| {
-                    let tid = this
-                        .agent_panel
-                        .current_thread()
-                        .map(|t| t.id.clone())
-                        .unwrap_or_default();
+                    let thread_snap = this.agent_panel.current_thread();
+                    let tid = thread_snap.map(|t| t.id.clone()).unwrap_or_default();
+                    let config_model_id = thread_snap.and_then(|t| {
+                        t.acp_models.is_empty().then(|| {
+                            t.acp_config_options
+                                .iter()
+                                .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
+                                .map(|o| o.id.clone())
+                        })?
+                    });
                     if let Some(session) = this.acp_sessions.get(&tid) {
-                        session.set_model(model_id.clone());
+                        if let Some(cfg_id) = config_model_id {
+                            session.set_config_option(cfg_id, model_id.clone());
+                        } else {
+                            session.set_model(model_id.clone());
+                        }
                     }
                     this.agent_panel.current_thread_mut().acp_current_model = Some(model_id);
                     this.agent_panel.model_picker_open = false;

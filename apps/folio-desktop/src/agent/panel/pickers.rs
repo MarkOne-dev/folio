@@ -332,9 +332,14 @@ pub(super) fn render_acp_model_picker_popover<V: 'static>(
     let model_opt = config_options
         .iter()
         .find(|o| o.id == "model" || o.category.as_deref() == Some("model"));
-    let thought_opt = config_options
-        .iter()
-        .find(|o| o.id == "thought_level" || o.category.as_deref() == Some("thought_level"));
+    let thought_opt = config_options.iter().find(|o| {
+        o.id == "thought_level"
+            || o.id == "reasoning_effort"
+            || matches!(
+                o.category.as_deref(),
+                Some("thought_level" | "reasoning_effort")
+            )
+    });
     let active_thought_label = thought_opt.and_then(|t| {
         t.options
             .iter()
