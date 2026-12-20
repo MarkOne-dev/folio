@@ -313,18 +313,10 @@ impl FolioShell {
             {
                 pe.editor.update(cx, |state, _cx| {
                     let lsp = state.lsp_mut();
-                    if lsp.completion_provider.is_none() {
-                        lsp.completion_provider = Some(provider.clone());
-                    }
-                    if lsp.hover_provider.is_none() {
-                        lsp.hover_provider = Some(provider.clone());
-                    }
-                    if lsp.definition_provider.is_none() {
-                        lsp.definition_provider = Some(provider.clone());
-                    }
-                    if lsp.semantic_tokens_provider.is_none() {
-                        lsp.semantic_tokens_provider = Some(provider.clone());
-                    }
+                    lsp.completion_provider = Some(provider.clone());
+                    lsp.hover_provider = Some(provider.clone());
+                    lsp.definition_provider = Some(provider.clone());
+                    lsp.semantic_tokens_provider = Some(provider.clone());
                 });
             }
         }

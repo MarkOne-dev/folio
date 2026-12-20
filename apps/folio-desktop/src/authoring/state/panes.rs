@@ -224,6 +224,11 @@ impl FolioShell {
                     self.syncing_editor = true;
                     let text_clone = text.clone();
                     pe.editor.update(cx, |state, cx| {
+                        let lsp = state.lsp_mut();
+                        lsp.completion_provider = None;
+                        lsp.hover_provider = None;
+                        lsp.definition_provider = None;
+                        lsp.semantic_tokens_provider = None;
                         let lang = editor_language_for(&format, Some(&doc_path));
                         state.set_value(text, window, cx);
                         state.set_highlighter(lang, cx);
