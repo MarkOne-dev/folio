@@ -71,12 +71,23 @@ impl Drop for TempRasterDir {
     }
 }
 
-/// Returns the total page count of `pdf_path` without rasterizing any pages.
+/// Lightweight PDF document metadata extracted without rasterizing pages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PdfMetadata {
+    /// Total number of pages in the PDF.
+    pub page_count: usize,
+    /// Page width in typographic points (`72pt = 1in`).
+    pub width_pt: f32,
+    /// Page height in typographic points (`72pt = 1in`).
+    pub height_pt: f32,
+}
+
+/// Returns page count and page dimensions of `pdf_path` without rasterizing any pages.
 ///
 /// # Errors
 ///
 /// Returns [`CoreError::EngineFailure`] if `pdfinfo` is unavailable or fails.
-pub fn inspect_pdf_page_count(pdf_path: &Path) -> Result<usize, CoreError> {
+pub fn inspect_pdf_metadata(pdf_path: &Path) -> Result<PdfMetadata, CoreError> {
     let output = Command::new("pdfinfo")
         .arg(pdf_path)
         .output()
@@ -96,10 +107,25 @@ pub fn inspect_pdf_page_count(pdf_path: &Path) -> Result<usize, CoreError> {
         });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_pdfinfo_page_count(&stdout).ok_or_else(|| CoreError::EngineFailure {
+    let page_count = parse_pdfinfo_page_count(&stdout).ok_or_else(|| CoreError::EngineFailure {
         engine: "pdfinfo".to_owned(),
         reason: "Could not determine page count from pdfinfo output".to_owned(),
+    })?;
+    let (width_pt, height_pt) = parse_pdfinfo_page_size(&stdout).unwrap_or((595.28, 841.89));
+    Ok(PdfMetadata {
+        page_count,
+        width_pt,
+        height_pt,
     })
+}
+
+/// Returns the total page count of `pdf_path` without rasterizing any pages.
+///
+/// # Errors
+///
+/// Returns [`CoreError::EngineFailure`] if `pdfinfo` is unavailable or fails.
+pub fn inspect_pdf_page_count(pdf_path: &Path) -> Result<usize, CoreError> {
+    Ok(inspect_pdf_metadata(pdf_path)?.page_count)
 }
 
 /// Rasterizes a single `0`-indexed page from `pdf_path` at `dpi` into PNG bytes.
@@ -160,13 +186,28 @@ fn parse_pdfinfo_page_count(stdout: &str) -> Option<usize> {
     })
 }
 
+fn parse_pdfinfo_page_size(stdout: &str) -> Option<(f32, f32)> {
+    stdout.lines().find_map(|line| {
+        let rest = line.strip_prefix("Page size:")?.trim();
+        let mut parts = rest.split_whitespace();
+        let w: f32 = parts.next()?.parse().ok()?;
+        let x = parts.next()?;
+        if x != "x" {
+            return None;
+        }
+        let h: f32 = parts.next()?.parse().ok()?;
+        (w > 1.0 && h > 1.0).then_some((w, h))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_pdfinfo_page_count;
+    use super::{parse_pdfinfo_page_count, parse_pdfinfo_page_size};
 
     #[test]
     fn parses_page_count_from_pdfinfo_output() {
         let sample = "Title: Demo\nAuthor: Folio\nPages:          142\nPage size:      595.28 x 841.89 pts (A4)\n";
         assert_eq!(parse_pdfinfo_page_count(sample), Some(142));
+        assert_eq!(parse_pdfinfo_page_size(sample), Some((595.28, 841.89)));
     }
 }

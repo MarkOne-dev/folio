@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use folio_kernel::{PreviewPage, RenderedContent};
+use folio_authoring::engines::pdf_rasterizer::TempPdfFile;
+use folio_kernel::{DocumentId, PreviewPage, RenderedContent};
+use gpui_kit::gpui::{UniformListScrollHandle, uniform_list};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -42,8 +44,21 @@ pub enum PreviewContent {
     Compiling,
     /// Live Markdown source pre-parsed into segments (with Pandoc image attrs stripped).
     Markdown(Arc<[MarkdownSegment]>),
-    /// Compiled SVG pages produced by a document engine such as Typst.
+    /// Compiled SVG/PNG pages produced by a document engine.
     Pages(Vec<PreviewRenderedPage>),
+    /// Compiled PDF retained on disk for lazy on-demand single-page rasterization.
+    LazyPdf {
+        /// Owning document identifier.
+        doc_id: DocumentId,
+        /// Temporary compiled PDF handle cleaned up on drop.
+        pdf: Arc<TempPdfFile>,
+        /// Total number of pages in the PDF.
+        page_count: usize,
+        /// Page width in typographic points.
+        width_pt: f32,
+        /// Page height in typographic points.
+        height_pt: f32,
+    },
     /// No registered preview engine supports the active format.
     Unsupported,
     /// Required external compiler toolchain is not installed.
@@ -483,6 +498,9 @@ fn typst_block_key(source: &str) -> String {
 /// Shared click callback type used by preview header controls.
 pub type PreviewClickCb = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// Shared callback type for requesting lazy PDF page rasterizations.
+pub type PreviewPdfPageRequestCb = Rc<dyn Fn(DocumentId, std::ops::Range<usize>, &mut App) + 'static>;
+
 /// Context passed into the Markdown preview pane for resolving local and remote images.
 #[derive(Clone, Default)]
 pub struct PreviewImageContext {
@@ -510,6 +528,12 @@ pub struct PreviewImageContext {
     pub on_zoom_in: Option<PreviewClickCb>,
     /// Click handler to reset zoom to `100%`.
     pub on_zoom_reset: Option<PreviewClickCb>,
+    /// Virtualized scroll handle for lazy PDF previews.
+    pub pdf_scroll_handle: UniformListScrollHandle,
+    /// Cached rasterized pages for lazy PDF previews keyed by `(DocumentId, page_index)`.
+    pub lazy_pdf_pages: Arc<HashMap<(DocumentId, usize), Arc<Image>>>,
+    /// Callback to request on-demand rasterization of visible PDF pages.
+    pub on_request_pdf_pages: Option<PreviewPdfPageRequestCb>,
 }
 
 /// Renders the preview pane header and body using semantic theme tokens.
@@ -771,6 +795,22 @@ pub fn render_preview_pane(
 
             stack.into_any_element()
         }
+        PreviewContent::LazyPdf {
+            doc_id,
+            page_count,
+            width_pt,
+            height_pt,
+            ..
+        } => render_lazy_pdf_preview(
+            doc_id,
+            *page_count,
+            *width_pt,
+            *height_pt,
+            image_ctx,
+            empty_label,
+            cx,
+        )
+        .into_any_element(),
         PreviewContent::Pages(pages) => {
             if pages.is_empty() {
                 centered_message(empty_label, cx).into_any_element()
@@ -843,7 +883,10 @@ pub fn render_preview_pane(
     } else {
         image_ctx.zoom_pct.clamp(25, 250)
     };
-    let show_zoom = matches!(content, PreviewContent::Pages(_));
+    let show_zoom = matches!(
+        content,
+        PreviewContent::Pages(_) | PreviewContent::LazyPdf { .. }
+    );
     let zoom_controls = show_zoom.then(|| {
         let on_out = image_ctx.on_zoom_out.clone();
         let on_in = image_ctx.on_zoom_in.clone();
@@ -926,6 +969,100 @@ pub fn render_preview_pane(
                 .children(zoom_controls),
         )
         .child(div().flex_1().min_h_0().w_full().child(body))
+}
+
+fn render_lazy_pdf_preview(
+    doc_id: &DocumentId,
+    page_count: usize,
+    width_pt: f32,
+    height_pt: f32,
+    image_ctx: &PreviewImageContext,
+    empty_label: SharedString,
+    cx: &App,
+) -> impl IntoElement {
+    if page_count == 0 {
+        return centered_message(empty_label, cx).into_any_element();
+    }
+    let zoom_pct = if image_ctx.zoom_pct == 0 {
+        100
+    } else {
+        image_ctx.zoom_pct.clamp(25, 250)
+    };
+    let zoom_factor = f32::from(zoom_pct) / 100.0;
+    let scale = (640.0_f32 / width_pt.max(1.0)) * zoom_factor;
+    let card_w = width_pt * scale;
+    let card_h = height_pt * scale;
+
+    let doc_id = doc_id.clone();
+    let pages_cache = Arc::clone(&image_ctx.lazy_pdf_pages);
+    let request_cb = image_ctx.on_request_pdf_pages.clone();
+
+    div()
+        .size_full()
+        .bg(cx.theme().muted)
+        .child(
+            uniform_list(
+                "preview-lazy-pdf-list",
+                page_count,
+                move |range, _window, cx| {
+                    if let Some(ref cb) = request_cb {
+                        cb(doc_id.clone(), range.clone(), cx);
+                    }
+                    range
+                        .map(|idx| {
+                            let page_num = idx + 1;
+                            let cached_img = pages_cache.get(&(doc_id.clone(), idx));
+                            let inner = if let Some(image) = cached_img {
+                                img(ImageSource::Image(Arc::clone(image)))
+                                    .size_full()
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(Spinner::new().small().color(cx.theme().primary))
+                                    .into_any_element()
+                            };
+
+                            div()
+                                .w_full()
+                                .pb_4()
+                                .pt_3()
+                                .v_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(card_w))
+                                        .h(px(card_h))
+                                        .bg(gpui_kit::rgb(0x00FF_FFFF))
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .rounded(cx.theme().radius)
+                                        .shadow_sm()
+                                        .overflow_hidden()
+                                        .child(inner),
+                                )
+                                .children((page_count > 1).then(|| {
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(cx.theme().radius)
+                                        .bg(cx.theme().secondary)
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("{page_num} / {page_count}"))
+                                }))
+                        })
+                        .collect()
+                },
+            )
+            .size_full()
+            .track_scroll(&image_ctx.pdf_scroll_handle),
+        )
+        .into_any_element()
 }
 
 fn centered_message(text: SharedString, cx: &App) -> impl IntoElement {
