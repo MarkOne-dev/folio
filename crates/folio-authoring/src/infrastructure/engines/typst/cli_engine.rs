@@ -252,10 +252,10 @@ fn run_typst_compile(
     out_path: &Path,
 ) -> Result<std::process::Output, CoreError> {
     let doc_path = document.path();
-    let use_disk_file = ws_root.is_some_and(|root| {
-        doc_path.starts_with(root)
-            && doc_path.is_file()
-            && fs::read_to_string(doc_path).ok().as_deref() == Some(document.text())
+    let resolved_doc = super::super::resolve_doc_path_in_workspace(doc_path, ws_root);
+    let use_disk_file = resolved_doc.as_ref().is_some_and(|disk_path| {
+        disk_path.is_file()
+            && fs::read_to_string(disk_path).ok().as_deref() == Some(document.text())
     });
 
     let mut cmd = Command::new(binary_path);
@@ -264,8 +264,8 @@ fn run_typst_compile(
         cmd.arg("--root").arg(root);
     }
 
-    if use_disk_file {
-        cmd.arg(doc_path).arg(out_path);
+    if use_disk_file && let Some(ref disk_path) = resolved_doc {
+        cmd.arg(disk_path).arg(out_path);
         return cmd.output().map_err(|err| CoreError::EngineFailure {
             engine: "typst".to_owned(),
             reason: format!("Failed to execute '{}': {err}", binary_path.display()),
