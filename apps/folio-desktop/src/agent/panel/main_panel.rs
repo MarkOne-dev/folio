@@ -434,7 +434,12 @@ pub fn render_agent_panel<V: 'static>(
                             .on_click(move |_, win, app| cb(method_id.clone(), win, app)),
                         );
                     }
-                    div()
+                    let descriptions: Vec<String> = methods
+                        .iter()
+                        .filter_map(|m| m.description.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                        .map(str::to_owned)
+                        .collect();
+                    let mut card = div()
                         .w_full()
                         .v_flex()
                         .gap_2()
@@ -459,9 +464,16 @@ pub fn render_agent_panel<V: 'static>(
                                 .text_xs()
                                 .text_color(app.theme().muted_foreground)
                                 .child("Choose one of the following authentication options:"),
-                        )
-                        .child(buttons_row)
-                        .into_any_element()
+                        );
+                    for desc in descriptions {
+                        card = card.child(
+                            div()
+                                .text_xs()
+                                .text_color(app.theme().muted_foreground)
+                                .child(desc),
+                        );
+                    }
+                    card.child(buttons_row).into_any_element()
                 }
                 AgentFeedRow::EmptyAcpConnected(title) => div()
                     .w_full()
