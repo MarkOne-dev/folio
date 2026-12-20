@@ -111,7 +111,7 @@ impl FolioShell {
     ) -> impl IntoElement {
         let is_active = self.active_doc().as_ref() == Some(id);
         let background_color = if is_active {
-            cx.theme().primary.opacity(0.16)
+            cx.theme().secondary
         } else {
             cx.theme().sidebar
         };
@@ -163,11 +163,8 @@ impl FolioShell {
             .py_1()
             .rounded(cx.theme().radius)
             .bg(background_color)
-            .when(is_active, |el| {
-                el.border_l_2()
-                    .border_color(cx.theme().primary)
-                    .font_weight(FontWeight::MEDIUM)
-            })
+            .when(is_active, |el| el.font_weight(FontWeight::SEMIBOLD))
+            .when(!is_active, |el| el.opacity(0.7))
             .text_sm()
             .text_color(text_color)
             .cursor_pointer()
