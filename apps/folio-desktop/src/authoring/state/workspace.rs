@@ -316,7 +316,15 @@ impl FolioShell {
                     reloaded_docs.push(doc_id.clone());
                     self.pending_editor_reloads.insert(doc_id);
                 }
-                if self.pdf_studio.open && rel.extension().and_then(|e| e.to_str()) == Some("typ") {
+                let ext = rel
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase);
+                let is_studio_input = matches!(
+                    ext.as_deref(),
+                    Some("typ" | "md" | "markdown" | "tex" | "bib" | "png" | "jpg" | "jpeg" | "svg")
+                );
+                if self.pdf_studio.open && is_studio_input {
                     pdf_needs_recompile = true;
                     if self.pdf_studio.style_template.as_deref() == Some(rel.as_path()) {
                         let style_src = ws
@@ -332,10 +340,18 @@ impl FolioShell {
             }
         }
 
-        for doc_id in reloaded_docs {
-            if self.preview_open {
-                self.refresh_preview_for_doc(&doc_id, cx);
+        let has_preview_tab = self.pane_tree.pane_ids().into_iter().any(|pid| {
+            self.pane_tree
+                .active_tab_of(pid)
+                .is_some_and(crate::authoring::pane_tree::PaneTab::is_preview)
+        });
+        for doc_id in &reloaded_docs {
+            if self.preview_open || has_preview_tab {
+                self.refresh_preview_for_doc(doc_id, cx);
             }
+        }
+        if reloaded_docs.is_empty() && (self.preview_open || has_preview_tab) {
+            self.refresh_preview_for_active(cx);
         }
         if pdf_needs_recompile {
             self.recompile_pdf_studio(cx);
