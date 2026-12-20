@@ -571,7 +571,7 @@ impl FolioShell {
                 None,
                 cx,
             );
-            self.render_pty_session_element(&active.id, window, cx)
+            self.render_pty_session_element_with_header(&active.id, false, window, cx)
         } else {
             None
         };

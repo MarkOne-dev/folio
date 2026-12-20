@@ -428,5 +428,9 @@ pub struct AgentPanelCallbacks {
     pub toggle_voice_playback: AgentArgCb<PathBuf>,
     /// Cycle through available microphone input devices.
     pub cycle_voice_device: AgentClickCb,
+    /// Send `Ctrl+C` (`0x03`) to the active terminal thread PTY.
+    pub send_terminal_ctrl_c: AgentClickCb,
+    /// Restart the active terminal thread PTY.
+    pub restart_terminal_thread: AgentClickCb,
 }
 

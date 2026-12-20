@@ -611,6 +611,19 @@ impl FolioShell {
             cycle_voice_device: Box::new(cx.listener(|this, _, _, cx| {
                 this.cycle_agent_voice_device(cx);
             })),
+            send_terminal_ctrl_c: Box::new(cx.listener(|this, _, _, cx| {
+                if let Some(tid) = this.agent_panel.current_thread().map(|t| t.id.clone())
+                    && let Some(s) = this.pty_sessions.get_mut(&tid)
+                {
+                    s.write_bytes(b"\x03");
+                    cx.notify();
+                }
+            })),
+            restart_terminal_thread: Box::new(cx.listener(|this, _, win, cx| {
+                if let Some(tid) = this.agent_panel.current_thread().map(|t| t.id.clone()) {
+                    this.restart_pty_session(&tid, win, cx);
+                }
+            })),
         }
     }
 
