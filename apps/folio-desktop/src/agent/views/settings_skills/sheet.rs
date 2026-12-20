@@ -4,6 +4,7 @@ use super::skill_pill;
 use crate::agent::state::SkillDetailState;
 use crate::icons::FolioIcon;
 use crate::shell::FolioShell;
+use folio_agent::application::guardrails::{PromptLocale, build_adapt_skill_prompt_for_locale};
 use folio_agent::infrastructure::skills::{
     SkillOrigin, detect_external_skill_conflicts, format_installs_count, strip_yaml_frontmatter,
 };
@@ -12,15 +13,194 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::sheet::Sheet;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::gpui::{
-    Entity, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    ClipboardItem, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use gpui_kit::prelude::FluentBuilder as _;
+
+fn locale_toggle_btn(
+    id: &'static str,
+    label: &'static str,
+    target: PromptLocale,
+    active: PromptLocale,
+    shell_entity: Entity<FolioShell>,
+) -> impl IntoElement {
+    let btn = Button::new(id).xsmall().label(label);
+    let btn = if active == target {
+        btn.primary()
+    } else {
+        btn.outline()
+    };
+    btn.on_click(move |_, _, cx| {
+        shell_entity.update(cx, |shell, cx| {
+            shell.adapt_prompt_locale = target;
+            shell.adapt_prompt_preview_open = true;
+            cx.notify();
+        });
+    })
+}
+
+fn render_adapt_prompt_body(
+    skill_name: &str,
+    prompt_text: String,
+    shell_entity: Entity<FolioShell>,
+    cx: &gpui_kit::App,
+) -> gpui_kit::AnyElement {
+    let name_for_send = skill_name.to_owned();
+    div()
+        .v_flex()
+        .gap_2()
+        .child(
+            div()
+                .w_full()
+                .p_2p5()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(prompt_text),
+        )
+        .child(
+            div()
+                .w_full()
+                .h_flex()
+                .items_center()
+                .justify_end()
+                .gap_1p5()
+                .child(
+                    Button::new("adapt-prompt-send")
+                        .primary()
+                        .xsmall()
+                        .icon(Icon::new(LucideIcon::Wrench).xsmall())
+                        .label("Send to Agent")
+                        .on_click(move |_, window, cx| {
+                            let name = name_for_send.clone();
+                            window.close_sheet(cx);
+                            shell_entity.update(cx, |shell, cx| {
+                                shell.adapt_skill_to_folio(&name, window, cx);
+                            });
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_adapt_prompt_collapsible(
+    skill_name: &str,
+    shell_entity: Entity<FolioShell>,
+    this: &FolioShell,
+    cx: &gpui_kit::App,
+) -> gpui_kit::AnyElement {
+    let locale = this.adapt_prompt_locale;
+    let is_open = this.adapt_prompt_preview_open;
+    let ws_root = this
+        .workspace
+        .as_ref()
+        .map_or_else(std::path::PathBuf::new, |w| w.root().to_path_buf());
+    let prompt_text = build_adapt_skill_prompt_for_locale(&ws_root, skill_name, locale);
+    let prompt_for_copy = prompt_text.clone();
+    let shell_toggle = shell_entity.clone();
+    let english_btn = locale_toggle_btn(
+        "adapt-prompt-locale-en",
+        "EN",
+        PromptLocale::En,
+        locale,
+        shell_entity.clone(),
+    );
+    let spanish_btn = locale_toggle_btn(
+        "adapt-prompt-locale-es",
+        "ES",
+        PromptLocale::Es,
+        locale,
+        shell_entity.clone(),
+    );
+    let shell_send = shell_entity;
+
+    let header = div()
+        .w_full()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .id("adapt-prompt-toggle")
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    shell_toggle.update(cx, |shell, cx| {
+                        shell.adapt_prompt_preview_open = !shell.adapt_prompt_preview_open;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    Icon::new(if is_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall(),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().foreground)
+                        .child("Adaptation prompt (EN / ES)"),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(english_btn)
+                .child(spanish_btn)
+                .child(
+                    Button::new("adapt-prompt-copy-header")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(LucideIcon::Copy).xsmall())
+                        .label("Copy")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                prompt_for_copy.clone(),
+                            ));
+                        }),
+                ),
+        );
+
+    div()
+        .w_full()
+        .p_2p5()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .v_flex()
+        .gap_2()
+        .child(header)
+        .when(is_open, |el| {
+            el.child(render_adapt_prompt_body(
+                skill_name,
+                prompt_text,
+                shell_send,
+                cx,
+            ))
+        })
+        .into_any_element()
+}
 
 fn build_sheet_body(
     description: Option<String>,
     conflict_warnings: &[&'static str],
+    adapt_prompt: Option<(String, Entity<FolioShell>, &FolioShell)>,
     md_area: gpui_kit::AnyElement,
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
@@ -34,6 +214,9 @@ fn build_sheet_body(
         })
         .when(!conflict_warnings.is_empty(), |el| {
             el.child(render_guardrail_notice(conflict_warnings, cx))
+        })
+        .when_some(adapt_prompt, |el, (name, entity, this)| {
+            el.child(render_adapt_prompt_collapsible(&name, entity, this, cx))
         })
         .child(md_area)
 }
@@ -276,9 +459,17 @@ impl FolioShell {
             cx,
         );
 
+        let adapt_prompt = can_adapt.then(|| {
+            (
+                adapt_skill_id.clone(),
+                shell_entity.clone(),
+                this,
+            )
+        });
         let body = build_sheet_body(
             desc,
             &conflict_warnings,
+            adapt_prompt,
             render_skill_detail_markdown_area(
                 "skill-sheet-md-view",
                 detail_state,
@@ -364,9 +555,11 @@ impl FolioShell {
             cx,
         );
 
+        let adapt_prompt = can_adapt.then(|| (adapt_name.clone(), shell_entity.clone(), this));
         let body = build_sheet_body(
             Some(skill.description.clone()),
             &conflict_warnings,
+            adapt_prompt,
             render_skill_detail_markdown_area(
                 "skill-local-sheet-md-view",
                 detail_state,
