@@ -11,6 +11,7 @@ use folio_agent::infrastructure::skills::{
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::sheet::Sheet;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
@@ -33,12 +34,13 @@ fn locale_toggle_btn(
     } else {
         btn.outline()
     };
-    btn.on_click(move |_, _, cx| {
+    btn.on_click(move |_, window, cx| {
         shell_entity.update(cx, |shell, cx| {
             shell.adapt_prompt_locale = target;
             shell.adapt_prompt_preview_open = true;
             cx.notify();
         });
+        window.refresh();
     })
 }
 
@@ -133,11 +135,12 @@ fn render_adapt_prompt_collapsible(
                 .items_center()
                 .gap_1p5()
                 .cursor_pointer()
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     shell_toggle.update(cx, |shell, cx| {
                         shell.adapt_prompt_preview_open = !shell.adapt_prompt_preview_open;
                         cx.notify();
                     });
+                    window.refresh();
                 })
                 .child(
                     Icon::new(if is_open {
@@ -232,9 +235,130 @@ fn build_skills_sh_web_button(id: &'static str, url: String) -> impl IntoElement
         })
 }
 
+fn open_adapt_prompt_dialog(
+    name: String,
+    shell_for_dialog: Entity<FolioShell>,
+    window: &mut gpui_kit::gpui::Window,
+    cx: &mut gpui_kit::App,
+) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let shell = shell_for_dialog.clone();
+        let this = shell.read(cx);
+        let locale = this.adapt_prompt_locale;
+        let ws_root = this
+            .workspace
+            .as_ref()
+            .map_or_else(std::path::PathBuf::new, |w| w.root().to_path_buf());
+        let prompt_text = build_adapt_skill_prompt_for_locale(&ws_root, &name, locale);
+        let prompt_copy = prompt_text.clone();
+        let name_send = name.clone();
+        let shell_send = shell.clone();
+        let english_btn = locale_toggle_btn(
+            "adapt-dialog-en",
+            "EN",
+            PromptLocale::En,
+            locale,
+            shell.clone(),
+        );
+        let spanish_btn = locale_toggle_btn(
+            "adapt-dialog-es",
+            "ES",
+            PromptLocale::Es,
+            locale,
+            shell,
+        );
+        dialog
+            .w(gpui_kit::gpui::px(560.0))
+            .title(format!("Adapt `{name}` to Folio"))
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Copy this prompt for your CLI/ACP agent, or send it directly:"),
+                            )
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(english_btn)
+                                    .child(spanish_btn),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_h(gpui_kit::gpui::px(280.0))
+                            .overflow_y_scrollbar()
+                            .p_3()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(prompt_text),
+                    ),
+            )
+            .footer(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("adapt-dialog-copy")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(LucideIcon::Copy).xsmall())
+                            .label("Copy")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    prompt_copy.clone(),
+                                ));
+                            }),
+                    )
+                    .child(render_send_to_agent_btn("adapt-dialog-send", name_send, shell_send, true)),
+            )
+    });
+}
+
+fn render_send_to_agent_btn(
+    id: &'static str,
+    skill_name: String,
+    shell_entity: Entity<FolioShell>,
+    close_dialogs: bool,
+) -> impl IntoElement {
+    Button::new(id)
+        .primary()
+        .small()
+        .icon(Icon::new(LucideIcon::Wrench).xsmall())
+        .label("Send to Agent")
+        .on_click(move |_, window, cx| {
+            let skill = skill_name.clone();
+            if close_dialogs {
+                window.close_all_dialogs(cx);
+            }
+            window.close_sheet(cx);
+            shell_entity.update(cx, |s, cx| {
+                s.adapt_skill_to_folio(&skill, window, cx);
+            });
+        })
+}
+
 fn build_adapt_button(
     id: &'static str,
-    _skill_name: String,
+    skill_name: String,
     shell_entity: Entity<FolioShell>,
 ) -> impl IntoElement {
     Button::new(id)
@@ -242,11 +366,15 @@ fn build_adapt_button(
         .small()
         .icon(Icon::new(LucideIcon::Wrench).xsmall())
         .label("Adapt to Folio")
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
+            let name = skill_name.clone();
+            let shell_for_dialog = shell_entity.clone();
             shell_entity.update(cx, |shell, cx| {
-                shell.adapt_prompt_preview_open = !shell.adapt_prompt_preview_open;
+                shell.adapt_prompt_preview_open = true;
                 cx.notify();
             });
+            window.refresh();
+            open_adapt_prompt_dialog(name, shell_for_dialog, window, cx);
         })
 }
 
