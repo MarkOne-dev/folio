@@ -83,6 +83,17 @@ impl PreviewContent {
                         height_pt: if h > 1.0 { h } else { 841.89 },
                     })
                 }
+                RenderedContent::Png(png) => {
+                    #[expect(clippy::cast_possible_truncation)]
+                    let w = page.width_pt() as f32;
+                    #[expect(clippy::cast_possible_truncation)]
+                    let h = page.height_pt() as f32;
+                    Some(PreviewRenderedPage {
+                        image: Arc::new(Image::from_bytes(ImageFormat::Png, png.clone())),
+                        width_pt: if w > 1.0 { w } else { 595.28 },
+                        height_pt: if h > 1.0 { h } else { 841.89 },
+                    })
+                }
                 RenderedContent::Rgba { .. } => None,
             })
             .collect();
