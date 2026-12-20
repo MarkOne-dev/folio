@@ -140,6 +140,7 @@ impl FolioShell {
             };
 
             let is_active = active == Some(tab);
+            let has_splits = self.pane_tree.pane_ids().len() > 1;
             let select_tab = tab.clone();
             let close_tab = tab.clone();
             let drag_payload = DraggedTab {
@@ -152,7 +153,12 @@ impl FolioShell {
                 format!("tab-close:{}:{}:{}", pane_id.0, is_preview, doc_id).into(),
             );
 
-            let mut tab_item = Tab::new().label(display).selected(is_active);
+            let mut tab_item = Tab::new()
+                .label(display)
+                .selected(is_active && (is_focused || !has_splits));
+            if is_active && has_splits && is_focused {
+                tab_item = tab_item.border_b_2().border_color(cx.theme().primary);
+            }
             if is_terminal {
                 tab_item = tab_item.prefix(
                     div().pr_1().h_flex().items_center().child(
@@ -320,9 +326,12 @@ impl FolioShell {
         let has_splits = self.pane_tree.pane_ids().len() > 1;
         if has_splits {
             if is_focused {
-                bar = bar.border_t_2().border_color(cx.theme().primary);
+                bar = bar
+                    .bg(cx.theme().background)
+                    .border_t_2()
+                    .border_color(cx.theme().primary);
             } else {
-                bar = bar.opacity(0.72);
+                bar = bar.bg(cx.theme().sidebar).opacity(0.5);
             }
         }
         bar
@@ -678,13 +687,17 @@ impl FolioShell {
                     .relative()
                     .v_flex()
                     .overflow_hidden()
-                    .bg(cx.theme().background)
+                    .bg(if has_splits && !is_focused {
+                        cx.theme().sidebar
+                    } else {
+                        cx.theme().background
+                    })
                     .when(has_splits, |el| {
-                        el.border_1().border_color(if is_focused {
-                            cx.theme().primary.opacity(0.65)
+                        if is_focused {
+                            el.border_2().border_color(cx.theme().primary)
                         } else {
-                            cx.theme().border
-                        })
+                            el.border_1().border_color(cx.theme().border)
+                        }
                     })
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
@@ -705,6 +718,7 @@ impl FolioShell {
                             .w_full()
                             .relative()
                             .overflow_hidden()
+                            .when(has_splits && !is_focused, |el| el.opacity(0.72))
                             .on_drag_move(cx.listener(
                                 move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                                     if event.bounds.contains(&event.event.position) {
