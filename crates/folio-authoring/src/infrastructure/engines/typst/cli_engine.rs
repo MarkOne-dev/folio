@@ -96,10 +96,10 @@ impl DocumentEngine for TypstCliEngine {
         let binary_path = self.resolve_binary()?;
         let ws_root = self.workspace_root.read().ok().and_then(|g| g.clone());
         let work = TempCompileDir::new()?;
-        let out_pattern = work.path.join("page-{p}.png");
+        let out_pattern = work.path.join("page-{p}.svg");
         let output = run_typst_compile(
             &binary_path,
-            "png",
+            "svg",
             document,
             ws_root.as_deref(),
             &out_pattern,
@@ -128,10 +128,10 @@ impl DocumentEngine for TypstCliEngine {
             ));
         }
 
-        let mut png_files: Vec<(usize, PathBuf)> = fs::read_dir(&work.path)
+        let mut svg_files: Vec<(usize, PathBuf)> = fs::read_dir(&work.path)
             .map_err(|err| CoreError::EngineFailure {
                 engine: "typst".to_owned(),
-                reason: format!("Failed to read compiled PNG directory: {err}"),
+                reason: format!("Failed to read compiled SVG directory: {err}"),
             })?
             .flatten()
             .filter_map(|entry| {
@@ -139,27 +139,26 @@ impl DocumentEngine for TypstCliEngine {
                 let name = path.file_name()?.to_str()?;
                 let num = name
                     .strip_prefix("page-")?
-                    .strip_suffix(".png")?
+                    .strip_suffix(".svg")?
                     .parse::<usize>()
                     .ok()?;
                 Some((num, path))
             })
             .collect();
-        png_files.sort_by_key(|(num, _)| *num);
+        svg_files.sort_by_key(|(num, _)| *num);
 
-        let mut pages = Vec::with_capacity(png_files.len());
-        for (page_num, path) in png_files {
-            let png = fs::read(&path).map_err(|err| CoreError::EngineFailure {
+        let mut pages = Vec::with_capacity(svg_files.len());
+        for (page_num, path) in svg_files {
+            let svg = fs::read_to_string(&path).map_err(|err| CoreError::EngineFailure {
                 engine: "typst".to_owned(),
-                reason: format!("Failed to read PNG page: {err}"),
+                reason: format!("Failed to read SVG page: {err}"),
             })?;
-            let (width_pt, height_pt) =
-                parse_png_pt_dimensions(&png, 144.0).unwrap_or((595.28, 841.89));
+            let (width_pt, height_pt) = parse_svg_pt_dimensions(&svg).unwrap_or((595.28, 841.89));
             pages.push(PreviewPage::new(
                 page_num,
                 width_pt,
                 height_pt,
-                RenderedContent::Png(png),
+                RenderedContent::Svg(svg),
             ));
         }
 
@@ -261,9 +260,6 @@ fn run_typst_compile(
 
     let mut cmd = Command::new(binary_path);
     cmd.arg("compile").arg("--format").arg(format);
-    if format == "png" {
-        cmd.arg("--ppi").arg("144");
-    }
     if let Some(root) = ws_root {
         cmd.arg("--root").arg(root);
     }
@@ -316,14 +312,19 @@ fn run_typst_compile(
         })
 }
 
-fn parse_png_pt_dimensions(png: &[u8], ppi: f64) -> Option<(f64, f64)> {
-    if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" {
-        return None;
-    }
-    let w_px = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-    let h_px = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-    let scale = 72.0 / ppi;
-    Some((f64::from(w_px) * scale, f64::from(h_px) * scale))
+fn parse_svg_pt_dimensions(svg: &str) -> Option<(f64, f64)> {
+    let header = svg.get(..svg.len().min(512))?;
+    let width = extract_pt_attr(header, "width=\"")?;
+    let height = extract_pt_attr(header, "height=\"")?;
+    Some((width, height))
+}
+
+fn extract_pt_attr(header: &str, prefix: &str) -> Option<f64> {
+    let start = header.find(prefix)? + prefix.len();
+    let rest = &header[start..];
+    let end = rest.find('"')?;
+    let raw = rest[..end].trim().strip_suffix("pt")?;
+    raw.parse::<f64>().ok()
 }
 
 /// Convenience helper for diagnostic IDs when an engine is missing.

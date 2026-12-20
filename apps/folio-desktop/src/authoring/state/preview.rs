@@ -487,24 +487,13 @@ impl FolioShell {
             let engine = TypstCliEngine::from_shared(typst_bin, ws_root_shared);
             match engine.compile(&snapshot, &resolver) {
                 Ok(compiled) => {
-                    if let Some(page) = compiled.pages().first() {
-                        match page.content() {
-                            folio_kernel::RenderedContent::Svg(svg) => Ok(Arc::new(
-                                gpui_kit::Image::from_bytes(
-                                    gpui_kit::ImageFormat::Svg,
-                                    svg.as_bytes().to_vec(),
-                                ),
-                            )),
-                            folio_kernel::RenderedContent::Png(png) => Ok(Arc::new(
-                                gpui_kit::Image::from_bytes(
-                                    gpui_kit::ImageFormat::Png,
-                                    png.clone(),
-                                ),
-                            )),
-                            folio_kernel::RenderedContent::Rgba { .. } => {
-                                Err(Err("Typst produced unsupported page format".to_owned()))
-                            }
-                        }
+                    if let Some(page) = compiled.pages().first()
+                        && let folio_kernel::RenderedContent::Svg(svg) = page.content()
+                    {
+                        Ok(Arc::new(gpui_kit::Image::from_bytes(
+                            gpui_kit::ImageFormat::Svg,
+                            svg.as_bytes().to_vec(),
+                        )))
                     } else if let Some(first_diag) = compiled.diagnostics().first() {
                         Err(Ok(first_diag.message().clone()))
                     } else {

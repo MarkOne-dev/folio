@@ -64,8 +64,6 @@ pub struct EngineCapabilities {
 pub enum RenderedContent {
     /// Vector SVG markup.
     Svg(String),
-    /// Encoded PNG image bytes.
-    Png(Vec<u8>),
     /// Raster RGBA8 pixel buffer.
     Rgba {
         /// Image width in pixels.

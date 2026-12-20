@@ -126,12 +126,7 @@ impl FolioShell {
                             let zoom_pct = shell.pdf_studio.zoom_pct;
                             for idx in 0..count.min(24) {
                                 if let Some(svg) = doc.render_page_svg(idx) {
-                                    let fmt = if svg.starts_with(b"\x89PNG\r\n\x1a\n") {
-                                        ImageFormat::Png
-                                    } else {
-                                        ImageFormat::Svg
-                                    };
-                                    let image = Arc::new(Image::from_bytes(fmt, svg));
+                                    let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg));
                                     shell.pdf_studio.cache_page(idx, zoom_pct, image);
                                 }
                             }
@@ -185,12 +180,7 @@ impl FolioShell {
                     }
                     shell.pdf_studio.in_flight_pages.remove(&key);
                     if let Some(svg) = svg_opt {
-                        let fmt = if svg.starts_with(b"\x89PNG\r\n\x1a\n") {
-                            ImageFormat::Png
-                        } else {
-                            ImageFormat::Svg
-                        };
-                        let image = Arc::new(Image::from_bytes(fmt, svg));
+                        let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg));
                         shell.pdf_studio.cache_page(idx, zoom_pct, image);
                         cx.notify();
                     }
