@@ -14,7 +14,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 
 use super::markdown_plugins::folio_markdown_extensions;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{
     App, ClickEvent, Entity, FontWeight, Image, ImageFormat, ImageSource,
     InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle, SharedString,
@@ -53,13 +53,20 @@ pub enum PreviewContent {
         /// Human-readable engine name (e.g. `"Typst"`).
         engine_name: String,
     },
+    /// Preview compilation or loading failed with a specific reason.
+    Error {
+        /// Short error headline.
+        summary: String,
+        /// Detailed diagnostic or engine error message.
+        detail: String,
+    },
 }
 
 impl PreviewContent {
     /// Converts engine preview pages into GPU-cacheable SVG [`Image`] handles.
     #[must_use]
     pub fn from_pages(pages: &[PreviewPage]) -> Self {
-        let rendered = pages
+        let rendered: Vec<PreviewRenderedPage> = pages
             .iter()
             .filter_map(|page| match page.content() {
                 RenderedContent::Svg(svg) => {
@@ -79,7 +86,14 @@ impl PreviewContent {
                 RenderedContent::Rgba { .. } => None,
             })
             .collect();
-        Self::Pages(rendered)
+        if rendered.is_empty() {
+            Self::Error {
+                summary: "No pages were rendered".to_owned(),
+                detail: "The engine finished without producing any preview pages. Check your document content or Diagnostics.".to_owned(),
+            }
+        } else {
+            Self::Pages(rendered)
+        }
     }
 }
 
@@ -562,6 +576,55 @@ pub fn render_preview_pane(
             cx,
         )
         .into_any_element(),
+        PreviewContent::Error { summary, detail } => div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(540.0))
+                    .p_4()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().danger.opacity(0.45))
+                    .bg(cx.theme().danger.opacity(0.08))
+                    .v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(LucideIcon::TriangleAlert)
+                                    .small()
+                                    .text_color(cx.theme().danger),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(summary.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .p_2p5()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background.opacity(0.7))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(detail.clone()),
+                    ),
+            )
+            .into_any_element(),
         PreviewContent::Markdown(segments) => {
             let mut stack = div()
                 .id("preview-markdown-scroll")

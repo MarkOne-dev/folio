@@ -329,7 +329,16 @@ impl FolioShell {
                 diagnostics,
                 ..
             } => {
-                let content = PreviewContent::from_pages(compiled.pages());
+                let content = if compiled.pages().is_empty()
+                    && let Some(first_diag) = diagnostics.first()
+                {
+                    PreviewContent::Error {
+                        summary: "Preview could not be rendered".to_owned(),
+                        detail: self.t(first_diag.message()).to_string(),
+                    }
+                } else {
+                    PreviewContent::from_pages(compiled.pages())
+                };
                 self.doc_previews
                     .insert(document_id.clone(), content.clone());
                 if active.as_ref() == Some(&document_id) {
@@ -352,10 +361,16 @@ impl FolioShell {
             RuntimeEvent::CompileFailed {
                 document_id, error, ..
             } => {
+                let err_content = PreviewContent::Error {
+                    summary: "Preview compilation failed".to_owned(),
+                    detail: error.clone(),
+                };
+                self.doc_previews.insert(document_id.clone(), err_content.clone());
                 if active.as_ref() == Some(&document_id) {
+                    self.preview = err_content;
                     self.status_error = Some(error);
-                    cx.notify();
                 }
+                cx.notify();
             }
             RuntimeEvent::DocumentClosed { document_id } => {
                 self.doc_previews.remove(&document_id);

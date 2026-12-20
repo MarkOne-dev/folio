@@ -44,14 +44,21 @@ impl FolioShell {
         let is_active = self.active_doc().as_ref() == Some(doc_id);
         let Some(workspace) = &self.workspace else {
             if is_active {
-                self.preview = PreviewContent::Empty;
+                self.preview = PreviewContent::Error {
+                    summary: "No workspace open".to_owned(),
+                    detail: "Open a folder or project to preview documents.".to_owned(),
+                };
                 self.diagnostics.clear();
             }
             return;
         };
         let Some(snapshot) = workspace.snapshot(doc_id) else {
             if is_active {
-                self.preview = PreviewContent::Empty;
+                self.preview = PreviewContent::Error {
+                    summary: "Document not loaded".to_owned(),
+                    detail: "The active document could not be read from the workspace."
+                        .to_owned(),
+                };
             }
             return;
         };
@@ -175,10 +182,22 @@ impl FolioShell {
             return;
         }
 
+        let unsupported = PreviewContent::Error {
+            summary: if ext.is_empty() {
+                "Unsupported file format".to_owned()
+            } else {
+                format!("Unsupported file format (.{ext})")
+            },
+            detail: if ext.is_empty() {
+                "This file has no extension and no preview engine is registered for it.".to_owned()
+            } else {
+                format!("No preview engine is registered for '.{ext}' files.")
+            },
+        };
         self.doc_previews
-            .insert(doc_id.clone(), PreviewContent::Unsupported);
+            .insert(doc_id.clone(), unsupported.clone());
         if is_active {
-            self.preview = PreviewContent::Unsupported;
+            self.preview = unsupported;
         }
     }
 
