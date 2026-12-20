@@ -60,8 +60,14 @@ pub struct ExternalAgentSpec {
     pub name: String,
     /// Command binary name or path (e.g., `agy`).
     pub command: String,
-    /// Whether the executable was found on `PATH`.
+    /// Whether the executable was found on `PATH` or standard user bin directories.
     pub installed: bool,
+    /// Resolved executable path on disk when found.
+    pub resolved_path: Option<PathBuf>,
+    /// Optional ACP registry ID when this CLI has a known ACP adapter/mode.
+    pub acp_agent_id: Option<String>,
+    /// Optional version string populated by a background `--version` probe.
+    pub version: Option<String>,
 }
 
 /// Persistent collection of agent threads grouped across workspaces.
@@ -179,45 +185,160 @@ pub fn format_relative_age(epoch_secs: u64) -> String {
     }
 }
 
-/// Detects standard CLI/ACP agents on `PATH` and merges custom agents from config.
+/// Detects standard CLI/ACP agents on `PATH` and common user bin directories,
+/// and merges custom agents from config.
 #[must_use]
 pub fn detect_external_agents(custom: &[ExternalAgentConfig]) -> Vec<ExternalAgentSpec> {
-    let builtin = [
-        ("Google Antigravity", "agy"),
-        ("Claude Code", "claude"),
-        ("Codex CLI", "codex"),
-        ("Gemini CLI", "gemini"),
+    let builtin: [(&str, &str, Option<&str>); 8] = [
+        ("Google Antigravity", "agy", Some("antigravity-acp")),
+        ("Claude Code", "claude", Some("claude-acp")),
+        ("Codex CLI", "codex", Some("codex-acp")),
+        ("Gemini CLI", "gemini", Some("gemini")),
+        ("OpenCode", "opencode", Some("opencode")),
+        ("Goose", "goose", Some("goose")),
+        ("Aider", "aider", None),
+        ("GitHub Copilot CLI", "copilot", Some("github-copilot-cli")),
     ];
     let mut out: Vec<ExternalAgentSpec> = builtin
         .into_iter()
-        .map(|(name, cmd)| ExternalAgentSpec {
-            name: name.to_owned(),
-            command: cmd.to_owned(),
-            installed: command_in_path(cmd),
+        .map(|(name, cmd, acp_id)| {
+            let resolved = resolve_command_path(cmd);
+            ExternalAgentSpec {
+                name: name.to_owned(),
+                command: cmd.to_owned(),
+                installed: resolved.is_some(),
+                resolved_path: resolved,
+                acp_agent_id: acp_id.map(str::to_owned),
+                version: None,
+            }
         })
         .collect();
 
     for entry in custom {
         if !entry.name.trim().is_empty() && !entry.command.trim().is_empty() {
+            let resolved = resolve_command_path(&entry.command);
             out.push(ExternalAgentSpec {
                 name: entry.name.clone(),
                 command: entry.command.clone(),
-                installed: command_in_path(&entry.command),
+                installed: resolved.is_some(),
+                resolved_path: resolved,
+                acp_agent_id: None,
+                version: None,
             });
         }
     }
     out
 }
 
-fn command_in_path(cmd: &str) -> bool {
-    let candidate = Path::new(cmd);
-    if candidate.is_absolute() {
-        return candidate.is_file();
+/// Resolves an executable command across `PATH` and common user/package-manager bin directories.
+#[must_use]
+pub fn resolve_command_path(cmd: &str) -> Option<PathBuf> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    let Some(path_var) = std::env::var_os("PATH") else {
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        return is_executable_file(candidate).then(|| candidate.to_path_buf());
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let full = dir.join(trimmed);
+            if is_executable_file(&full) {
+                return Some(full);
+            }
+        }
+    }
+
+    for dir in extra_user_bin_dirs() {
+        let full = dir.join(trimmed);
+        if is_executable_file(&full) {
+            return Some(full);
+        }
+    }
+
+    None
+}
+
+fn extra_user_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs_to_check = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        dirs_to_check.push(home.join(".local/bin"));
+        dirs_to_check.push(home.join(".cargo/bin"));
+        dirs_to_check.push(home.join(".npm-global/bin"));
+        dirs_to_check.push(home.join(".bun/bin"));
+        dirs_to_check.push(home.join(".local/share/pnpm"));
+        let nvm_node = home.join(".nvm/versions/node");
+        if let Ok(entries) = fs::read_dir(nvm_node) {
+            for entry in entries.flatten() {
+                let bin = entry.path().join("bin");
+                if bin.is_dir() {
+                    dirs_to_check.push(bin);
+                }
+            }
+        }
+    }
+    dirs_to_check.push(PathBuf::from("/usr/local/bin"));
+    dirs_to_check.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs_to_check
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    std::env::split_paths(&path_var).any(|dir| dir.join(cmd).is_file())
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Probes `<executable> --version` with a short timeout and returns the first non-empty line.
+#[must_use]
+pub fn probe_cli_version(executable: &Path) -> Option<String> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(executable)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let deadline = Instant::now() + Duration::from_millis(750);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let output = child.wait_with_output().ok()?;
+                let text = String::from_utf8_lossy(&output.stdout);
+                let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+                return Some(line.chars().take(64).collect());
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 fn shell_escape(arg: &str) -> String {
@@ -343,5 +464,36 @@ mod tests {
             build_cli_launch_command("unknown-cli", &[], None, Some("Migrate")),
             "unknown-cli"
         );
+    }
+
+    #[test]
+    fn detects_known_cli_catalog_and_checks_executable_permissions() {
+        let agents = detect_external_agents(&[]);
+        assert!(agents.iter().any(|a| a.command == "claude" && a.acp_agent_id.as_deref() == Some("claude-acp")));
+        assert!(agents.iter().any(|a| a.command == "gemini" && a.acp_agent_id.as_deref() == Some("gemini")));
+        assert!(agents.iter().any(|a| a.command == "opencode" && a.acp_agent_id.as_deref() == Some("opencode")));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "folio-cli-detect-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&temp_dir);
+        let non_exec = temp_dir.join("non_exec_tool");
+        let _ = fs::write(&non_exec, "#!/bin/sh\necho hi\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644));
+            assert_eq!(
+                resolve_command_path(non_exec.to_string_lossy().as_ref()),
+                None
+            );
+            let _ = fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o755));
+            assert_eq!(
+                resolve_command_path(non_exec.to_string_lossy().as_ref()),
+                Some(non_exec.clone())
+            );
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

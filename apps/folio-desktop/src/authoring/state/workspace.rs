@@ -6,7 +6,6 @@ use crate::authoring::project_search::search_workspace;
 use crate::shell::{FolioShell, SidebarMode};
 use folio_agent::application::migration::inspect_workspace_structure;
 use folio_agent::infrastructure::skills::discover_skills;
-use folio_agent::infrastructure::threads::detect_external_agents;
 use folio_authoring::typst::{
     inspect_style_typ, parse_style_typ,
 };
@@ -237,8 +236,7 @@ impl FolioShell {
         self.migration_banner_visible = !report.is_folio_compliant;
         self.migration_menu_open = false;
         self.agent_panel.skills = discover_skills(workspace.root());
-        self.agent_panel.external_agents =
-            detect_external_agents(&self.config.agent.external_agents);
+        self.refresh_external_agents(cx);
         self.agent_panel
             .thread_store
             .register_workspace(workspace.root());

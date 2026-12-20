@@ -1,10 +1,12 @@
 //! Presentation views for the Agent bounded context.
 
+use crate::agent::AgentSettingsTab;
 use crate::agent::panel::{
     AgentPanelLabels, AgentThread, agent_feed_sync_signature, render_agent_panel,
     render_threads_sidebar_panel,
 };
 use crate::shell::FolioShell;
+use crate::shell::settings::views::SettingsCategory;
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_authoring::workspace::Workspace;
@@ -66,13 +68,14 @@ impl FolioShell {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn render_migration_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut menu = div()
             .id("migration-agent-menu")
             .absolute()
             .top(px(34.0))
             .right(px(8.0))
-            .w(px(248.0))
+            .w(px(288.0))
             .v_flex()
             .gap_0p5()
             .p_1p5()
@@ -115,10 +118,10 @@ impl FolioShell {
                         .text_color(cx.theme().muted_foreground)
                         .child("ACP Agents"),
                 );
-            for (idx, agent) in installed_acp.into_iter().enumerate() {
+            for (idx, agent) in installed_acp.iter().enumerate() {
                 menu = menu.child(Self::render_migration_menu_item(
                     format!("migration-opt-acp-{idx}"),
-                    Icon::new(LucideIcon::Bot).xsmall().into_any_element(),
+                    crate::icons::acp_agent_icon_element(&agent.id, 14.0, cx),
                     agent.name.clone(),
                     Some("ACP"),
                     ThreadKind::AcpAgent {
@@ -147,20 +150,78 @@ impl FolioShell {
                         .text_color(cx.theme().muted_foreground)
                         .child("CLI Agents"),
                 );
-            for (idx, cli) in installed_cli.into_iter().enumerate() {
+            for (idx, cli) in installed_cli.iter().enumerate() {
+                let has_acp = cli
+                    .acp_agent_id
+                    .as_ref()
+                    .is_some_and(|id| self.agent_panel.installed_acp_ids.contains(id));
+                let badge = match (has_acp, cli.version.as_deref()) {
+                    (true, Some(ver)) => format!("ACP · {ver}"),
+                    (true, None) => "ACP".to_owned(),
+                    (false, Some(ver)) => format!("CLI · {ver}"),
+                    (false, None) => "CLI".to_owned(),
+                };
+                let kind = if has_acp && let Some(acp_id) = &cli.acp_agent_id {
+                    ThreadKind::AcpAgent {
+                        id: acp_id.clone(),
+                        name: cli.name.clone(),
+                    }
+                } else {
+                    ThreadKind::ExternalAgent {
+                        name: cli.name.clone(),
+                        command: cli.command.clone(),
+                    }
+                };
                 menu = menu.child(Self::render_migration_menu_item(
                     format!("migration-opt-cli-{idx}"),
                     Icon::new(LucideIcon::Terminal).xsmall().into_any_element(),
                     format!("{} ({})", cli.name, cli.command),
-                    Some("CLI"),
-                    ThreadKind::ExternalAgent {
-                        name: cli.name.clone(),
-                        command: cli.command.clone(),
-                    },
+                    Some(badge.as_str()),
+                    kind,
                     cx,
                 ));
             }
         }
+
+        if installed_acp.is_empty() && installed_cli.is_empty() {
+            menu = menu
+                .child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No external CLI or ACP agents detected"),
+                );
+        }
+
+        menu = menu
+            .child(div().w_full().h(px(1.0)).my_1().bg(cx.theme().border))
+            .child(
+                div()
+                    .id("migration-opt-configure-agents")
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary).text_color(cx.theme().foreground))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.migration_menu_open = false;
+                        this.settings_category = SettingsCategory::Agent;
+                        this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
+                        this.settings_open = true;
+                        cx.notify();
+                    }))
+                    .child(Icon::new(LucideIcon::Settings2).xsmall())
+                    .child("Configure / Install ACP & CLI Agents…"),
+            );
 
         menu.into_any_element()
     }
