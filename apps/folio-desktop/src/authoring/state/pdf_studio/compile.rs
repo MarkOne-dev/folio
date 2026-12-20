@@ -124,7 +124,7 @@ impl FolioShell {
                             shell.pdf_studio.error = None;
                             shell.pdf_studio.page_count = count;
                             let zoom_pct = shell.pdf_studio.zoom_pct;
-                            for idx in 0..count.min(24) {
+                            for idx in 0..count.min(3) {
                                 if let Some(svg) = doc.render_page_svg(idx) {
                                     let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg));
                                     shell.pdf_studio.cache_page(idx, zoom_pct, image);
