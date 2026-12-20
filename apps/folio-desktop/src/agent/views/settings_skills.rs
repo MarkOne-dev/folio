@@ -1,9 +1,8 @@
-//! Settings → Agent → Skills management & `skills.sh` search view.
+//! Settings → Skills management & `skills.sh` directory view.
 
+use crate::icons::FolioIcon;
 use crate::shell::FolioShell;
-use folio_agent::infrastructure::skills::{
-    SkillOrigin, discover_skills, format_installs_count, install_remote_skill,
-};
+use folio_agent::infrastructure::skills::{SkillOrigin, format_installs_count};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -42,16 +41,23 @@ impl FolioShell {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().foreground)
-                                    .child("Agent Skills (skills.sh)"),
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(Icon::new(FolioIcon::SkillsSh).small())
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(cx.theme().foreground)
+                                            .child("Agent Skills (skills.sh)"),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("Search the public skills.sh directory or manage Folio, global, and workspace skills."),
+                                    .child("Browse and install skills from skills.sh, MarkOne-dev/folio-skills, or manage workspace skills."),
                             ),
                     )
                     .child(
@@ -59,6 +65,16 @@ impl FolioShell {
                             .h_flex()
                             .items_center()
                             .gap_1p5()
+                            .child(
+                                Button::new("settings-skills-open-web")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
+                                    .label("skills.sh")
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url("https://www.skills.sh/markone-dev/folio-skills");
+                                    }),
+                            )
                             .child(
                                 Button::new("settings-skills-sync")
                                     .outline()
@@ -74,7 +90,7 @@ impl FolioShell {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(LucideIcon::Copy).xsmall())
-                                    .label("Copy skills.sh CLI")
+                                    .label("Copy CLI")
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             install_cmd.to_owned(),
@@ -98,7 +114,7 @@ impl FolioShell {
                             .label(if self.skills_sh_searching {
                                 "Searching…"
                             } else {
-                                "Search skills.sh"
+                                "Search"
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.search_skills_sh_catalog(cx);
@@ -117,27 +133,34 @@ impl FolioShell {
         div()
             .w_full()
             .v_flex()
-            .gap_3()
+            .gap_4()
             .child(header_card)
+            .child(self.render_installed_skills_section(cx))
             .when(!self.skills_sh_results.is_empty(), |el| {
                 el.child(self.render_skills_sh_results_section(cx))
             })
-            .child(self.render_installed_skills_section(cx))
     }
 
+    #[expect(clippy::too_many_lines)]
     fn render_skills_sh_results_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div().w_full().v_flex().gap_2().child(
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("skills.sh Results ({})", self.skills_sh_results.len())),
+                .child(format!("skills.sh Directory ({})", self.skills_sh_results.len())),
         );
 
         for (idx, item) in self.skills_sh_results.iter().enumerate() {
             let is_installing = self.skills_sh_installing.contains(&item.id);
+            let is_installed = self
+                .agent_panel
+                .skills
+                .iter()
+                .any(|s| s.name == item.skill_id && s.origin == SkillOrigin::Workspace);
             let item_clone = item.clone();
             let installs_label = format_installs_count(item.installs);
+            let web_url = format!("https://skills.sh/{}", item.id);
             col = col.child(
                 div()
                     .w_full()
@@ -188,13 +211,38 @@ impl FolioShell {
                             ),
                     )
                     .child(
-                        Button::new(ElementId::Name(format!("skills-sh-install-{idx}").into()))
-                            .outline()
-                            .xsmall()
-                            .label(if is_installing { "Installing…" } else { "Install" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.install_skills_sh_entry(item_clone.clone(), cx);
-                            })),
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new(ElementId::Name(format!("skills-sh-web-{idx}").into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
+                                    .tooltip("View on skills.sh")
+                                    .on_click(move |_, _, cx| {
+                                        cx.open_url(&web_url);
+                                    }),
+                            )
+                            .child(if is_installed {
+                                Button::new(ElementId::Name(
+                                    format!("skills-sh-installed-{idx}").into(),
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .label("Installed")
+                            } else {
+                                Button::new(ElementId::Name(
+                                    format!("skills-sh-install-{idx}").into(),
+                                ))
+                                .outline()
+                                .xsmall()
+                                .label(if is_installing { "Installing…" } else { "Install" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.install_skills_sh_entry(item_clone.clone(), cx);
+                                }))
+                            }),
                     ),
             );
         }
@@ -203,7 +251,6 @@ impl FolioShell {
 
     #[expect(clippy::too_many_lines)]
     fn render_installed_skills_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_ws = self.workspace.is_some();
         let mut list = div().w_full().v_flex().gap_2().child(
             div()
                 .text_xs()
@@ -217,13 +264,14 @@ impl FolioShell {
 
         for (idx, skill) in self.agent_panel.skills.iter().enumerate() {
             let scope = skill.origin.label();
-            let is_active = self.agent_panel.active_skill.as_deref() == Some(skill.name.as_str());
             let is_remote = skill.origin == SkillOrigin::RemoteCatalog;
             let is_workspace = skill.origin == SkillOrigin::Workspace;
             let skill_name = skill.name.clone();
             let remove_name = skill.name.clone();
+            let folio_skills_url =
+                format!("https://skills.sh/markone-dev/folio-skills/{}", skill.name);
             let path_label = skill.path.as_ref().map_or_else(
-                || "Remote MarkOne-dev/folio-skills (installed on demand)".to_owned(),
+                || "Remote MarkOne-dev/folio-skills".to_owned(),
                 |p| p.display().to_string(),
             );
 
@@ -235,11 +283,7 @@ impl FolioShell {
                     .p_3()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
-                    .border_color(if is_active {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().border
-                    })
+                    .border_color(cx.theme().border)
                     .bg(cx.theme().popover)
                     .child(
                         div()
@@ -276,6 +320,20 @@ impl FolioShell {
                                     .h_flex()
                                     .items_center()
                                     .gap_1()
+                                    .when(is_remote || skill.name.starts_with("folio-"), |el| {
+                                        el.child(
+                                            Button::new(ElementId::Name(
+                                                format!("settings-skill-web-{idx}").into(),
+                                            ))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
+                                            .tooltip("View on skills.sh")
+                                            .on_click(move |_, _, cx| {
+                                                cx.open_url(&folio_skills_url);
+                                            }),
+                                        )
+                                    })
                                     .when(is_workspace, |el| {
                                         el.child(
                                             Button::new(ElementId::Name(
@@ -289,38 +347,24 @@ impl FolioShell {
                                             })),
                                         )
                                     })
-                                    .child(
+                                    .child(if is_remote {
                                         Button::new(ElementId::Name(
-                                            format!("settings-skill-use-{idx}").into(),
+                                            format!("settings-skill-install-{idx}").into(),
                                         ))
                                         .xsmall()
                                         .outline()
-                                        .label(if is_remote && has_ws {
-                                            "Install & Use"
-                                        } else if is_active {
-                                            "Active"
-                                        } else {
-                                            "Activate"
-                                        })
+                                        .label("Install")
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if is_remote && let Some(ws) = &mut this.workspace {
-                                                if let Err(err) =
-                                                    install_remote_skill(ws.root(), &skill_name)
-                                                {
-                                                    this.skills_sh_status = Some(format!(
-                                                        "Install failed for {skill_name}: {err}"
-                                                    ));
-                                                }
-                                                let _ = ws.refresh_index();
-                                                this.agent_panel.skills =
-                                                    discover_skills(ws.root());
-                                            }
-                                            this.agent_panel.active_skill =
-                                                Some(skill_name.clone());
-                                            this.agent_panel.open = true;
-                                            cx.notify();
-                                        })),
-                                    ),
+                                            this.install_folio_remote_skill(&skill_name, cx);
+                                        }))
+                                    } else {
+                                        Button::new(ElementId::Name(
+                                            format!("settings-skill-installed-{idx}").into(),
+                                        ))
+                                        .xsmall()
+                                        .ghost()
+                                        .label("Installed")
+                                    }),
                             ),
                     )
                     .child(

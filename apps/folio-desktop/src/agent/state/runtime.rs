@@ -7,8 +7,8 @@ use crate::authoring::file_tree::FileTree;
 use crate::shell::FolioShell;
 use crate::vcs::ActiveDiff;
 use folio_agent::infrastructure::skills::{
-    SkillsShSearchItem, discover_skills, install_remote_skill, install_skill_from_repo,
-    remove_workspace_skill, scaffold_migration_skill, search_skills_sh,
+    SkillsShSearchItem, discover_skills, fetch_popular_skills_sh, install_remote_skill,
+    install_skill_from_repo, remove_workspace_skill, scaffold_migration_skill, search_skills_sh,
     sync_remote_skills_manifest,
 };
 use folio_agent::infrastructure::threads::{
@@ -82,22 +82,48 @@ impl FolioShell {
 
     pub(crate) fn refresh_remote_skills_catalog(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let res = cx
+            let (manifest_res, popular) = cx
                 .background_executor()
-                .spawn(async move { sync_remote_skills_manifest() })
+                .spawn(async move {
+                    let m = sync_remote_skills_manifest();
+                    let p = fetch_popular_skills_sh();
+                    (m, p)
+                })
                 .await;
-            if res.is_ok() {
-                let _ = this.update(cx, |shell, cx| {
+            let _ = this.update(cx, |shell, cx| {
+                if manifest_res.is_ok() {
                     let root = shell
                         .workspace
                         .as_ref()
                         .map_or_else(PathBuf::new, |ws| ws.root().to_path_buf());
                     shell.agent_panel.skills = discover_skills(&root);
-                    cx.notify();
-                });
-            }
+                }
+                if shell.skills_sh_results.is_empty() && !popular.is_empty() {
+                    shell.skills_sh_results = popular;
+                }
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    pub(crate) fn install_folio_remote_skill(&mut self, skill_name: &str, cx: &mut Context<Self>) {
+        let Some(ws) = &mut self.workspace else {
+            self.skills_sh_status = Some("Open a workspace before installing a skill.".to_owned());
+            cx.notify();
+            return;
+        };
+        match install_remote_skill(ws.root(), skill_name) {
+            Ok(_) => {
+                let _ = ws.refresh_index();
+                self.agent_panel.skills = discover_skills(ws.root());
+                self.skills_sh_status = Some(format!("Installed {skill_name} into .agents/skills/"));
+            }
+            Err(err) => {
+                self.skills_sh_status = Some(format!("Install failed for {skill_name}: {err}"));
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn search_skills_sh_catalog(&mut self, cx: &mut Context<Self>) {
@@ -172,7 +198,6 @@ impl FolioShell {
                             let _ = ws.refresh_index();
                             shell.agent_panel.skills = discover_skills(ws.root());
                         }
-                        shell.agent_panel.active_skill = Some(skill_id);
                         shell.skills_sh_status = Some(format!("Installed {name} into .agents/skills/"));
                     }
                     Err(err) => {

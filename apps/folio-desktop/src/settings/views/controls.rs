@@ -33,6 +33,8 @@ pub enum SettingsCategory {
     Terminal,
     /// AI Agent provider and model settings.
     Agent,
+    /// Agent Skills & `skills.sh` directory.
+    Skills,
     /// Keyboard shortcuts reference.
     Keybindings,
 }
@@ -71,6 +73,7 @@ impl SettingsCategory {
             Self::Git => LucideIcon::GitBranch,
             Self::Terminal => LucideIcon::Terminal,
             Self::Agent => LucideIcon::Sparkles,
+            Self::Skills => LucideIcon::BookOpen,
             Self::Keybindings => LucideIcon::Command,
         }
     }

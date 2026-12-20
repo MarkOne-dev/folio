@@ -605,8 +605,7 @@ impl FolioShell {
                             .label("Manage…")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.skills_drawer_open = false;
-                                this.settings_category = SettingsCategory::Agent;
-                                this.agent_settings_tab = AgentSettingsTab::Skills;
+                                this.settings_category = SettingsCategory::Skills;
                                 this.settings_open = true;
                                 cx.notify();
                             })),
