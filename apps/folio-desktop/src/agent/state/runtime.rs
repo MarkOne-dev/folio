@@ -80,6 +80,9 @@ impl FolioShell {
         };
         let ws_root = ws.root().to_path_buf();
         let thread = self.agent_panel.current_thread_mut();
+        if thread.ephemeral {
+            return;
+        }
         if thread.workspace_root.as_os_str().is_empty() {
             thread.workspace_root.clone_from(&ws_root);
         }
@@ -102,6 +105,29 @@ impl FolioShell {
             messages,
         };
         self.agent_panel.thread_store.upsert_thread(persisted);
+    }
+
+    pub(crate) fn delete_agent_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.agent_panel.thread_store.remove_thread(id);
+        if let Some(handle) = self.acp_sessions.remove(id) {
+            handle.abort();
+        }
+        self.pty_sessions.remove(id);
+        self.agent_panel.threads.retain(|t| t.id != id);
+        if self.agent_panel.threads.is_empty() {
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.agent_panel
+                .threads
+                .push(AgentThread::with_kind(ws_root, "New thread", ThreadKind::FolioAgent));
+            self.agent_panel.active_thread = 0;
+        } else if self.agent_panel.active_thread >= self.agent_panel.threads.len() {
+            self.agent_panel.active_thread = self.agent_panel.threads.len() - 1;
+        }
+        cx.notify();
     }
 
     pub(crate) fn start_new_agent_thread_kind(
@@ -354,6 +380,9 @@ impl FolioShell {
     pub(crate) fn compact_active_agent_thread(&mut self, cx: &mut Context<Self>) {
         use std::fmt::Write as _;
         let thread = self.agent_panel.current_thread_mut();
+        if thread.ephemeral {
+            return;
+        }
         if thread.entries.len() <= 2 {
             return;
         }

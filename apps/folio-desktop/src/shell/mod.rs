@@ -551,46 +551,19 @@ impl Render for FolioShell {
         };
 
         let agent_dock_side = self.config.agent.dock_side;
-        let show_threads = self.workspace.is_some() && self.agent_panel.threads_open;
-        let center_and_agent = if self.agent_panel.open || show_threads {
+        let center_and_agent = if self.agent_panel.open {
             let center_res = resizable_panel().child(center_with_bottom);
-            let threads_res = show_threads.then(|| {
-                resizable_panel()
-                    .size(px(230.0))
-                    .size_range(px(180.0)..px(360.0))
-                    .child(self.render_threads_dock(cx))
-            });
-            let agent_res = self.agent_panel.open.then(|| {
-                resizable_panel()
-                    .size(px(360.0))
-                    .size_range(px(280.0)..px(560.0))
-                    .child(self.render_agent_dock(window, cx))
-            });
-            let split_id = match (self.agent_panel.open, show_threads) {
-                (true, true) => "shell-agent-and-threads-split",
-                (true, false) => "shell-agent-split",
-                (false, true) => "shell-threads-split",
-                (false, false) => unreachable!(),
-            };
-            let mut split = h_resizable(split_id);
+            let agent_res = resizable_panel()
+                .size(px(360.0))
+                .size_range(px(280.0)..px(560.0))
+                .child(self.render_agent_dock(window, cx));
+            let mut split = h_resizable("shell-agent-split");
             match agent_dock_side {
                 DockSide::Right => {
-                    split = split.child(center_res);
-                    if let Some(t) = threads_res {
-                        split = split.child(t);
-                    }
-                    if let Some(a) = agent_res {
-                        split = split.child(a);
-                    }
+                    split = split.child(center_res).child(agent_res);
                 }
                 DockSide::Left => {
-                    if let Some(t) = threads_res {
-                        split = split.child(t);
-                    }
-                    if let Some(a) = agent_res {
-                        split = split.child(a);
-                    }
-                    split = split.child(center_res);
+                    split = split.child(agent_res).child(center_res);
                 }
             }
             split.into_any_element()

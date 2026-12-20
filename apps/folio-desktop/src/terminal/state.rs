@@ -269,11 +269,12 @@ impl FolioShell {
             .as_ref()
             .map(|ws| ws.root().to_path_buf())
             .unwrap_or_default();
-        let thread = crate::agent::panel::AgentThread::with_kind(
+        let mut thread = crate::agent::panel::AgentThread::with_kind(
             ws_root.clone(),
             title.to_owned(),
             ThreadKind::Terminal,
         );
+        thread.ephemeral = true;
         let thread_id = thread.id.clone();
         self.agent_panel.threads.push(thread);
         self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);

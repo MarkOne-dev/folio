@@ -109,6 +109,8 @@ pub struct AgentThread {
     pub acp_plan: Vec<AcpPlanEntry>,
     /// Whether the live plan checklist card is expanded.
     pub plan_expanded: bool,
+    /// Temporary threads (such as auth/trust terminals) that should not persist in Threads history.
+    pub ephemeral: bool,
 }
 
 impl AgentThread {
@@ -146,6 +148,7 @@ impl AgentThread {
             acp_capabilities: AcpServerCapabilities::default(),
             acp_plan: Vec::new(),
             plan_expanded: true,
+            ephemeral: false,
         }
     }
 }

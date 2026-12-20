@@ -616,31 +616,32 @@ impl FolioShell {
             .skills_drawer_open
             .then(|| self.render_skills_drawer(cx));
 
+        let body_el = if self.agent_panel.threads_open {
+            self.render_threads_dock(cx)
+        } else {
+            render_agent_panel(
+                &self.agent_panel,
+                &labels,
+                &self.agent_prompt_input,
+                &self.agent_scroller,
+                &workspace_files,
+                active_ws,
+                active_provider,
+                &active_model,
+                &configured_providers,
+                pty_terminal,
+                callbacks,
+                cx,
+            )
+        };
+
         let mut panel_wrap = div()
             .relative()
             .size_full()
             .v_flex()
             .when_some(suggestion_bar, gpui_kit::gpui::ParentElement::child)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(render_agent_panel(
-            &self.agent_panel,
-            &labels,
-            &self.agent_prompt_input,
-            &self.agent_scroller,
-            &workspace_files,
-            active_ws,
-            active_provider,
-            &active_model,
-            &configured_providers,
-            pty_terminal,
-            callbacks,
-            cx,
-        )))
-        .when_some(skills_popover, gpui_kit::gpui::ParentElement::child);
+            .child(div().flex_1().min_h_0().w_full().child(body_el))
+            .when_some(skills_popover, gpui_kit::gpui::ParentElement::child);
         if let Some(ref family) = self.config.agent.ui_font_family {
             panel_wrap = panel_wrap.font_family(family.clone());
         }
@@ -870,6 +871,7 @@ impl FolioShell {
         let active_ws = self.workspace.as_ref().map(Workspace::root);
         let entity = cx.entity();
         let ent_sel = entity.clone();
+        let ent_remove = entity.clone();
         let ent_new_in_ws = entity.clone();
         let ent_resume_acp = entity;
         render_threads_sidebar_panel(
@@ -881,6 +883,11 @@ impl FolioShell {
                     this.select_persisted_agent_thread(&id, win, cx);
                 });
             }),
+            Box::new(move |id: String, _, app| {
+                ent_remove.update(app, |this, cx| {
+                    this.delete_agent_thread(&id, cx);
+                });
+            }),
             Box::new(move |ws_path: PathBuf, _, app| {
                 ent_new_in_ws.update(app, |this, cx| {
                     let thread =
@@ -888,6 +895,7 @@ impl FolioShell {
                     this.agent_panel.threads.push(thread);
                     this.agent_panel.active_thread = this.agent_panel.threads.len() - 1;
                     this.agent_panel.open = true;
+                    this.agent_panel.threads_open = false;
                     this.agent_panel.new_thread_menu_open = false;
                     this.persist_active_agent_thread();
                     cx.notify();
@@ -922,6 +930,7 @@ impl FolioShell {
                     this.agent_panel.active_thread =
                         this.agent_panel.threads.len().saturating_sub(1);
                     this.agent_panel.open = true;
+                    this.agent_panel.threads_open = false;
                     if let ThreadKind::AcpAgent { id, name } = active_kind {
                         this.ensure_acp_session_for_thread(&thread_id, &id, &name, ws_root, cx);
                     }
@@ -931,8 +940,13 @@ impl FolioShell {
             }),
             Box::new(cx.listener(|this, _, _, cx| {
                 this.agent_panel.open = true;
+                this.agent_panel.threads_open = false;
                 this.agent_panel.new_thread_menu_open = true;
                 this.agent_panel.settings_menu_open = false;
+                cx.notify();
+            })),
+            Box::new(cx.listener(|this, _, _, cx| {
+                this.agent_panel.threads_open = false;
                 cx.notify();
             })),
             cx,
