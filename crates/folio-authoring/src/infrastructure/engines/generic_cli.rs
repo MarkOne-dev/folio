@@ -295,10 +295,10 @@ fn execute_cli(
     out_file: &Path,
 ) -> Result<std::process::Output, CoreError> {
     let doc_path = document.path();
-    let use_disk_file = ws_root.is_some_and(|root| {
-        doc_path.starts_with(root)
-            && doc_path.is_file()
-            && fs::read_to_string(doc_path).ok().as_deref() == Some(document.text())
+    let resolved_doc = super::resolve_doc_path_in_workspace(doc_path, ws_root);
+    let use_disk_file = resolved_doc.as_ref().is_some_and(|disk_path| {
+        disk_path.is_file()
+            && fs::read_to_string(disk_path).ok().as_deref() == Some(document.text())
     });
 
     let shadow = if use_disk_file {
@@ -321,8 +321,8 @@ fn execute_cli(
         None
     };
 
-    let input_arg = if use_disk_file {
-        doc_path.to_path_buf()
+    let input_arg = if use_disk_file && let Some(ref disk_path) = resolved_doc {
+        disk_path.clone()
     } else if let Some(ref s) = shadow {
         s.path.clone()
     } else if let Some(ref p) = staged_temp {
