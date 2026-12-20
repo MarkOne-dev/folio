@@ -459,19 +459,14 @@ pub fn compile_bundle_items(
             })
         }
         Err(export_err) => {
-            let diagnostics = match engine.compile(&snapshot, resolver) {
-                Ok(compiled) if !compiled.diagnostics().is_empty() => {
-                    compiled.diagnostics().to_vec()
-                }
-                _ => vec![Diagnostic::new(
-                    snapshot.id().clone(),
-                    SourceSpan::new(0, 0),
-                    Severity::Error,
-                    DiagnosticSource::Engine,
-                    DiagnosticCode::from_static("typst.export_error"),
-                    LocalizedMessage::new(export_err.to_string()),
-                )],
-            };
+            let diagnostics = vec![Diagnostic::new(
+                snapshot.id().clone(),
+                SourceSpan::new(0, 0),
+                Severity::Error,
+                DiagnosticSource::Engine,
+                DiagnosticCode::from_static("typst.export_error"),
+                LocalizedMessage::new(export_err.to_string()),
+            )];
             Ok(CompiledPdfDocument {
                 pdf_file: None,
                 page_count: 0,

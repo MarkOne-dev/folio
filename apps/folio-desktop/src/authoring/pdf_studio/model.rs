@@ -134,8 +134,12 @@ pub struct PdfStudioState {
     pub page_lru: VecDeque<(usize, u16)>,
     /// `(page index, zoom_pct)` pairs currently being rasterized on background threads.
     pub in_flight_pages: HashSet<(usize, u16)>,
+    /// `(page index, zoom_pct)` pairs that failed rasterization (prevents infinite retry loops).
+    pub failed_pages: HashSet<(usize, u16)>,
     /// Monotonic generation counter to drop stale compile/raster results.
     pub generation: u64,
+    /// Last requested visible page span (used to ensure LRU never evicts visible pages).
+    pub last_visible_span: usize,
     /// Debounce task for coalescing rapid option/order changes.
     pub debounce_task: Option<Task<()>>,
     /// Virtualized list scroll handle.
@@ -190,12 +194,13 @@ impl PdfStudioState {
 
     /// Inserts a rasterized page into the bounded LRU cache (max 24 pages).
     pub fn cache_page(&mut self, index: usize, zoom_pct: u16, image: Arc<Image>) {
-        const MAX_CACHED_PAGES: usize = 8;
+        const MIN_CACHED_PAGES: usize = 24;
+        let max_pages = MIN_CACHED_PAGES.max(self.last_visible_span.saturating_add(8));
         let key = (index, zoom_pct);
         self.page_lru.retain(|&k| k != key);
         self.page_lru.push_back(key);
         self.page_cache.insert(key, image);
-        while self.page_lru.len() > MAX_CACHED_PAGES {
+        while self.page_lru.len() > max_pages {
             if let Some(oldest) = self.page_lru.pop_front() {
                 self.page_cache.remove(&oldest);
             }
@@ -207,6 +212,7 @@ impl PdfStudioState {
         self.page_cache.clear();
         self.page_lru.clear();
         self.in_flight_pages.clear();
+        self.failed_pages.clear();
     }
 }
 

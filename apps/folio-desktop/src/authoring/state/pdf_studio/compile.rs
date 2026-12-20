@@ -139,6 +139,8 @@ impl FolioShell {
     }
 
     pub(crate) fn request_pdf_pages(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        const MAX_CONCURRENT_RASTERS: usize = 2;
+
         let Some(doc) = self.pdf_studio.document.clone() else {
             return;
         };
@@ -150,15 +152,22 @@ impl FolioShell {
         let zoom_pct = self.pdf_studio.zoom_pct;
         let start = range.start.saturating_sub(1);
         let end = (range.end + 1).min(total);
+        self.pdf_studio.last_visible_span = end.saturating_sub(start);
 
         for idx in start..end {
+            if self.pdf_studio.in_flight_pages.len() >= MAX_CONCURRENT_RASTERS {
+                break;
+            }
             let key = (idx, zoom_pct);
             let already_cached_any_zoom = self
                 .pdf_studio
                 .page_cache
                 .keys()
                 .any(|(p, _)| *p == idx);
-            if already_cached_any_zoom || self.pdf_studio.in_flight_pages.contains(&key) {
+            if already_cached_any_zoom
+                || self.pdf_studio.in_flight_pages.contains(&key)
+                || self.pdf_studio.failed_pages.contains(&key)
+            {
                 continue;
             }
             self.pdf_studio.in_flight_pages.insert(key);
@@ -178,6 +187,8 @@ impl FolioShell {
                         let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
                         shell.pdf_studio.cache_page(idx, zoom_pct, image);
                         cx.notify();
+                    } else {
+                        shell.pdf_studio.failed_pages.insert(key);
                     }
                 });
             })
