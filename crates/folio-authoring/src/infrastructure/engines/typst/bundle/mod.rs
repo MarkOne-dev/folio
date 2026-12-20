@@ -448,6 +448,7 @@ pub fn compile_bundle_items(
         .iter()
         .filter_map(|page| match page.content() {
             RenderedContent::Svg(svg) => Some(svg.as_bytes().to_vec()),
+            RenderedContent::Png(png) => Some(png.clone()),
             RenderedContent::Rgba { .. } => None,
         })
         .collect();
