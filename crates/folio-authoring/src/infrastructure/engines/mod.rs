@@ -1,6 +1,7 @@
 //! Hexagonal compiler/rendering engine adapters (Typst, Tectonic, Pandoc, and custom CLI engines).
 
 pub mod generic_cli;
+pub mod pdf_rasterizer;
 pub mod typst;
 
 use std::fs;

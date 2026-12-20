@@ -123,14 +123,8 @@ impl FolioShell {
                         } else {
                             shell.pdf_studio.error = None;
                             shell.pdf_studio.page_count = count;
-                            let zoom_pct = shell.pdf_studio.zoom_pct;
-                            for idx in 0..count.min(3) {
-                                if let Some(svg) = doc.render_page_svg(idx) {
-                                    let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg));
-                                    shell.pdf_studio.cache_page(idx, zoom_pct, image);
-                                }
-                            }
                             shell.pdf_studio.document = Some(Arc::new(doc));
+                            shell.request_pdf_pages(0..count.min(2), cx);
                         }
                     }
                     Err(err) => {
@@ -169,18 +163,19 @@ impl FolioShell {
             }
             self.pdf_studio.in_flight_pages.insert(key);
             let doc_ref = Arc::clone(&doc);
+            let dpi = ((u32::from(zoom_pct.max(50)) * 144) / 100).clamp(72, 288) as u16;
             cx.spawn(async move |this, cx| {
-                let svg_opt = cx
+                let png_opt = cx
                     .background_executor()
-                    .spawn(async move { doc_ref.render_page_svg(idx) })
+                    .spawn(async move { doc_ref.render_page_png(idx, dpi) })
                     .await;
                 let _ = this.update(cx, |shell, cx| {
                     if shell.pdf_studio.generation != generation {
                         return;
                     }
                     shell.pdf_studio.in_flight_pages.remove(&key);
-                    if let Some(svg) = svg_opt {
-                        let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg));
+                    if let Some(png) = png_opt {
+                        let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
                         shell.pdf_studio.cache_page(idx, zoom_pct, image);
                         cx.notify();
                     }
