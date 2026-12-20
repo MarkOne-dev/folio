@@ -313,6 +313,7 @@ impl FolioShell {
         let ent_in = cx.entity();
         let ent_reset = cx.entity();
         let ent_pages = cx.entity();
+        let ent_send_err = cx.entity();
         PreviewImageContext {
             doc_dir,
             workspace_root,
@@ -345,6 +346,11 @@ impl FolioShell {
             on_request_pdf_pages: Some(Rc::new(move |doc_id, range, app| {
                 ent_pages.update(app, |this, cx| {
                     this.request_editor_preview_pages(&doc_id, range, cx);
+                });
+            })),
+            on_send_error_to_agent: Some(Rc::new(move |err_text, window, app| {
+                ent_send_err.update(app, |this, cx| {
+                    this.send_diagnostics_to_active_agent(&err_text, window, cx);
                 });
             })),
         }

@@ -444,10 +444,18 @@ impl Render for FolioShell {
                 .iter()
                 .map(DiagnosticRow::from_unified)
                 .collect();
+            let shell_entity = cx.entity();
+            let on_send: crate::intelligence::diagnostics_panel::DiagnosticSendCb =
+                std::rc::Rc::new(move |text, win, app| {
+                    shell_entity.update(app, |this, cx| {
+                        this.send_diagnostics_to_active_agent(&text, win, cx);
+                    });
+                });
             render_diagnostics_panel(
                 self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
                 self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
                 rows,
+                on_send,
                 cx.listener(Self::toggle_diagnostics),
                 cx,
             )

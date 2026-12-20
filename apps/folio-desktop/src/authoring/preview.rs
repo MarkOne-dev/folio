@@ -18,7 +18,7 @@ use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use super::markdown_plugins::folio_markdown_extensions;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{
-    App, ClickEvent, Entity, FontWeight, Image, ImageFormat, ImageSource,
+    App, ClickEvent, ClipboardItem, Entity, FontWeight, Image, ImageFormat, ImageSource,
     InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
@@ -501,6 +501,9 @@ pub type PreviewClickCb = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'stati
 /// Shared callback type for requesting lazy PDF page rasterizations.
 pub type PreviewPdfPageRequestCb = Rc<dyn Fn(DocumentId, std::ops::Range<usize>, &mut App) + 'static>;
 
+/// Shared callback type for sending a preview compiler error to the active AI agent.
+pub type PreviewSendErrorCb = Rc<dyn Fn(String, &mut Window, &mut App) + 'static>;
+
 /// Context passed into the Markdown preview pane for resolving local and remote images.
 #[derive(Clone, Default)]
 pub struct PreviewImageContext {
@@ -534,6 +537,8 @@ pub struct PreviewImageContext {
     pub lazy_pdf_pages: Arc<HashMap<(DocumentId, usize), Arc<Image>>>,
     /// Callback to request on-demand rasterization of visible PDF pages.
     pub on_request_pdf_pages: Option<PreviewPdfPageRequestCb>,
+    /// Callback to send a preview compiler error to the active AI agent.
+    pub on_send_error_to_agent: Option<PreviewSendErrorCb>,
 }
 
 /// Renders the preview pane header and body using semantic theme tokens.
@@ -600,55 +605,100 @@ pub fn render_preview_pane(
             cx,
         )
         .into_any_element(),
-        PreviewContent::Error { summary, detail } => div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_6()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(540.0))
-                    .p_4()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().danger.opacity(0.45))
-                    .bg(cx.theme().danger.opacity(0.08))
-                    .v_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Icon::new(LucideIcon::TriangleAlert)
-                                    .small()
-                                    .text_color(cx.theme().danger),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().foreground)
-                                    .child(summary.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .p_2p5()
-                            .rounded(cx.theme().radius)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().background.opacity(0.7))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(detail.clone()),
-                    ),
-            )
-            .into_any_element(),
+        PreviewContent::Error { summary, detail } => {
+            let full_error = format!("{summary}\n\n{detail}");
+            let copy_error = full_error.clone();
+            let send_cb = image_ctx.on_send_error_to_agent.clone();
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(540.0))
+                        .p_4()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().danger.opacity(0.45))
+                        .bg(cx.theme().danger.opacity(0.08))
+                        .v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(LucideIcon::TriangleAlert)
+                                                .small()
+                                                .text_color(cx.theme().danger),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().foreground)
+                                                .child(summary.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new("preview-error-copy")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(Icon::new(LucideIcon::Copy).xsmall())
+                                                .label("Copy")
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(
+                                                            copy_error.clone(),
+                                                        ),
+                                                    );
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("preview-error-send-agent")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(Icon::new(LucideIcon::Sparkles).xsmall())
+                                                .label("Send to Agent")
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(cb) = &send_cb {
+                                                        cb(full_error.clone(), window, cx);
+                                                    }
+                                                }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .p_2p5()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .bg(cx.theme().background.opacity(0.7))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail.clone()),
+                        ),
+                )
+                .into_any_element()
+        }
         PreviewContent::Markdown(segments) => {
             let mut stack = div()
                 .id("preview-markdown-scroll")
