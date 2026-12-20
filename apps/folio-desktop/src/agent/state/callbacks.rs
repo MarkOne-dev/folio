@@ -271,6 +271,27 @@ impl FolioShell {
             login_acp_terminal: Box::new(cx.listener(|this, _, win, cx| {
                 this.start_new_agent_thread_kind(&ThreadKind::Terminal, win, cx);
             })),
+            cancel_acp_connect: Box::new(cx.listener(|this, _, _, cx| {
+                let thread_snap = this.agent_panel.current_thread().cloned();
+                if let Some(t) = thread_snap {
+                    if let Some(handle) = this.acp_sessions.remove(&t.id) {
+                        handle.abort();
+                    }
+                    let thread_mut = this.agent_panel.current_thread_mut();
+                    thread_mut.acp_connecting = false;
+                    this.agent_panel.running = false;
+                    if let ThreadKind::AcpAgent { id, name } = &t.kind {
+                        this.ensure_acp_session_for_thread(
+                            &t.id,
+                            id,
+                            name,
+                            t.workspace_root.clone(),
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }
+            })),
             select_acp_model: Box::new(move |model_id: String, _, app| {
                 ent_acp_model.update(app, |this, cx| {
                     let thread_snap = this.agent_panel.current_thread();

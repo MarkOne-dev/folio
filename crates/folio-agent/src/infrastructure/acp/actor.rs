@@ -3,7 +3,7 @@
 use std::io::BufReader;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -31,6 +31,7 @@ pub(super) fn run_acp_actor(
     permission_rx: &Receiver<bool>,
     cancelled: &Arc<AtomicBool>,
     active_writer: &ActiveSessionWriter,
+    child_pid: &Arc<AtomicU32>,
 ) {
     let mut process = Command::new(&cmd.program);
     process
@@ -54,6 +55,7 @@ pub(super) fn run_acp_actor(
             return;
         }
     };
+    child_pid.store(child.id(), Ordering::Relaxed);
 
     let Some(stdin) = child.stdin.take() else {
         let _ = event_tx.send(AgentEvent::Error("ACP stdin unavailable".to_owned()));
