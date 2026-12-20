@@ -9,7 +9,6 @@ use folio_agent::infrastructure::threads::{
     PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs, probe_cli_version,
 };
 use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
-use folio_kernel::DocumentId;
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::gpui::{ClickEvent, Context, Window};
 use std::path::{Path, PathBuf};
@@ -245,14 +244,7 @@ impl FolioShell {
         };
         if restore_checkpoint(ws.root(), &cp).is_ok() {
             let _ = ws.refresh_index();
-            let entries = ws
-                .entries()
-                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
-                .chain(
-                    ws.asset_paths()
-                        .map(|path| (DocumentId::from_path(path), path.clone())),
-                );
-            self.file_tree = FileTree::from_entries(entries);
+            self.file_tree = FileTree::from_workspace(ws);
             self.refresh_git_data(cx);
             self.persist_active_agent_thread();
         }

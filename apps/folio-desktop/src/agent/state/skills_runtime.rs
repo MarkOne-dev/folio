@@ -14,7 +14,6 @@ use folio_agent::infrastructure::skills::{
     sync_remote_skills_manifest,
 };
 use folio_agent::infrastructure::threads::ThreadKind;
-use folio_kernel::DocumentId;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::gpui::{ClipboardItem, Context, Window, px};
 use std::path::PathBuf;
@@ -379,14 +378,7 @@ impl FolioShell {
             Ok(_) => {
                 if let Some(ws) = &mut self.workspace {
                     let _ = ws.refresh_index();
-                    let entries = ws
-                        .entries()
-                        .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
-                        .chain(
-                            ws.asset_paths()
-                                .map(|path| (DocumentId::from_path(path), path.clone())),
-                        );
-                    self.file_tree = FileTree::from_entries(entries);
+                    self.file_tree = FileTree::from_workspace(ws);
                     let report = inspect_workspace_structure(ws.root());
                     self.migration_banner_visible = !report.is_folio_compliant;
                 }

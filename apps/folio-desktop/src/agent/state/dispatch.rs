@@ -8,7 +8,6 @@ use folio_agent::application::runtime::{AgentEvent, AgentTurnRequest, run_agent_
 use folio_agent::infrastructure::acp::{AcpSessionHandle, AcpSessionOptions};
 use folio_agent::infrastructure::threads::{ThreadKind, now_epoch_secs};
 use folio_extensions::infrastructure::acp_registry::resolve_installed_acp_command;
-use folio_kernel::DocumentId;
 use gpui_kit::gpui::{Context, Window};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -357,14 +356,7 @@ impl FolioShell {
 
         if finished && let Some(ws) = &mut self.workspace {
             let _ = ws.refresh_index();
-            let entries = ws
-                .entries()
-                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
-                .chain(
-                    ws.asset_paths()
-                        .map(|path| (DocumentId::from_path(path), path.clone())),
-                );
-            self.file_tree = FileTree::from_entries(entries);
+            self.file_tree = FileTree::from_workspace(ws);
             let report = inspect_workspace_structure(ws.root());
             if report.is_folio_compliant {
                 self.migration_banner_visible = false;

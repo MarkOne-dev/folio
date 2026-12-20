@@ -348,14 +348,7 @@ impl FolioShell {
             }
         }
         let _ = ws.refresh_index();
-        let entries = ws
-            .entries()
-            .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
-            .chain(
-                ws.asset_paths()
-                    .map(|path| (DocumentId::from_path(path), path.clone())),
-            );
-        let tree = FileTree::from_entries(entries);
+        let tree = FileTree::from_workspace(ws);
         self.expanded_dirs = tree.all_dir_paths();
         self.file_tree = tree;
         self.open_document_path(&target_rel, window, cx);
