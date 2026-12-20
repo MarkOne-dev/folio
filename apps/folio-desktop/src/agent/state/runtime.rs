@@ -7,7 +7,9 @@ use crate::authoring::file_tree::FileTree;
 use crate::shell::FolioShell;
 use crate::vcs::ActiveDiff;
 use folio_agent::infrastructure::skills::{
-    discover_skills, scaffold_builtin_skill, scaffold_migration_skill, sync_remote_skills_manifest,
+    SkillsShSearchItem, discover_skills, install_remote_skill, install_skill_from_repo,
+    remove_workspace_skill, scaffold_migration_skill, search_skills_sh,
+    sync_remote_skills_manifest,
 };
 use folio_agent::infrastructure::threads::{
     PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs, probe_cli_version,
@@ -98,6 +100,113 @@ impl FolioShell {
         .detach();
     }
 
+    pub(crate) fn search_skills_sh_catalog(&mut self, cx: &mut Context<Self>) {
+        let query = self.skills_sh_query_input.read(cx).value().trim().to_owned();
+        if query.is_empty() {
+            self.skills_sh_results.clear();
+            self.skills_sh_status = None;
+            cx.notify();
+            return;
+        }
+        self.skills_sh_searching = true;
+        self.skills_sh_status = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { search_skills_sh(&query, 24) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.skills_sh_searching = false;
+                match res {
+                    Ok(items) => {
+                        if items.is_empty() {
+                            shell.skills_sh_status = Some("No skills found on skills.sh.".to_owned());
+                        }
+                        shell.skills_sh_results = items;
+                    }
+                    Err(err) => {
+                        shell.skills_sh_status = Some(format!("skills.sh search failed: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn install_skills_sh_entry(
+        &mut self,
+        item: SkillsShSearchItem,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self.workspace.as_ref().map(|w| w.root().to_path_buf()) else {
+            self.skills_sh_status = Some("Open a workspace before installing a skill.".to_owned());
+            cx.notify();
+            return;
+        };
+        let key = item.id.clone();
+        if self.skills_sh_installing.contains(&key) {
+            return;
+        }
+        self.skills_sh_installing.insert(key.clone());
+        self.skills_sh_status = Some(format!("Installing {}…", item.name));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let source = item.source.clone();
+            let skill_id = item.skill_id.clone();
+            let skill_id_for_install = skill_id.clone();
+            let name = item.name.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    install_skill_from_repo(&ws_root, &source, &skill_id_for_install)
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.skills_sh_installing.remove(&key);
+                match res {
+                    Ok(_) => {
+                        if let Some(ws) = &mut shell.workspace {
+                            let _ = ws.refresh_index();
+                            shell.agent_panel.skills = discover_skills(ws.root());
+                        }
+                        shell.agent_panel.active_skill = Some(skill_id);
+                        shell.skills_sh_status = Some(format!("Installed {name} into .agents/skills/"));
+                    }
+                    Err(err) => {
+                        shell.skills_sh_status = Some(format!("Install failed for {name}: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn uninstall_workspace_skill(
+        &mut self,
+        skill_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        if let Err(err) = remove_workspace_skill(ws.root(), skill_name) {
+            self.skills_sh_status = Some(format!("Remove failed: {err}"));
+            cx.notify();
+            return;
+        }
+        let _ = ws.refresh_index();
+        self.agent_panel.skills = discover_skills(ws.root());
+        if self.agent_panel.active_skill.as_deref() == Some(skill_name) {
+            self.agent_panel.active_skill = None;
+        }
+        self.skills_sh_status = Some(format!("Removed {skill_name} from workspace."));
+        cx.notify();
+    }
+
     pub(crate) fn persist_active_agent_thread(&mut self) {
         let Some(ws) = &self.workspace else {
             return;
@@ -178,7 +287,9 @@ impl FolioShell {
             return;
         }
         if let Some(ws) = &mut self.workspace {
-            let _ = scaffold_builtin_skill(ws.root(), "folio-fix-diagnostics");
+            if let Err(err) = install_remote_skill(ws.root(), "folio-fix-diagnostics") {
+                self.status_error = Some(format!("Could not install folio-fix-diagnostics: {err}"));
+            }
             let _ = ws.refresh_index();
             self.agent_panel.skills = discover_skills(ws.root());
         }

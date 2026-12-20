@@ -9,7 +9,8 @@ use crate::shell::FolioShell;
 use crate::shell::settings::views::SettingsCategory;
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::skills::{
-    SkillContextSignals, discover_skills, scaffold_builtin_skill, suggest_contextual_skills,
+    SkillContextSignals, SkillOrigin, discover_skills, install_remote_skill,
+    suggest_contextual_skills,
 };
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_authoring::workspace::Workspace;
@@ -458,7 +459,10 @@ impl FolioShell {
                     .label(suggestion.label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(ws) = &mut this.workspace {
-                            let _ = scaffold_builtin_skill(ws.root(), &skill_name);
+                            if let Err(err) = install_remote_skill(ws.root(), &skill_name) {
+                                this.status_error =
+                                    Some(format!("Failed to install {skill_name}: {err}"));
+                            }
                             let _ = ws.refresh_index();
                             this.agent_panel.skills = discover_skills(ws.root());
                         }
@@ -488,7 +492,6 @@ impl FolioShell {
 
     #[expect(clippy::too_many_lines)]
     fn render_skills_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ws_root = self.workspace.as_ref().map(Workspace::root);
         let mut list = div()
             .id("workspace-skills-popover-list")
             .w_full()
@@ -499,14 +502,9 @@ impl FolioShell {
 
         for (idx, skill) in self.agent_panel.skills.iter().enumerate() {
             let is_active = self.agent_panel.active_skill.as_deref() == Some(skill.name.as_str());
-            let scope = match (&skill.path, ws_root) {
-                (Some(p), Some(root)) if p.starts_with(root) => "Workspace",
-                (Some(_), _) => "Global",
-                (None, _) => "Built-in",
-            };
+            let scope = skill.origin.label();
             let skill_name = skill.name.clone();
-            let is_builtin = skill.builtin;
-            let has_disk_path = skill.path.is_some();
+            let is_remote = skill.origin == SkillOrigin::RemoteCatalog;
             list = list.child(
                 div()
                     .id(ElementId::Name(format!("ws-skill-row-{idx}").into()))
@@ -522,11 +520,13 @@ impl FolioShell {
                     .cursor_pointer()
                     .hover(|s| s.bg(cx.theme().secondary))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if is_builtin
-                            && !has_disk_path
+                        if is_remote
                             && let Some(ws) = &mut this.workspace
                         {
-                            let _ = scaffold_builtin_skill(ws.root(), &skill_name);
+                            if let Err(err) = install_remote_skill(ws.root(), &skill_name) {
+                                this.status_error =
+                                    Some(format!("Failed to install {skill_name}: {err}"));
+                            }
                             let _ = ws.refresh_index();
                             this.agent_panel.skills = discover_skills(ws.root());
                         }

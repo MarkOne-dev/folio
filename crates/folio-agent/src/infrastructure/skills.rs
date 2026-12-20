@@ -1,5 +1,5 @@
 //! Open-standard workspace instructions (`AGENTS.md`) and Agent Skills (`.agents/skills/`),
-//! backed by the remote `MarkOne-dev/folio-skills` (`skills.sh`) repository with local caching.
+//! backed by `MarkOne-dev/folio-skills` and the public `skills.sh` directory.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -19,6 +19,7 @@ const FOLIO_SKILLS_RAW_BASE: &str =
     "https://raw.githubusercontent.com/MarkOne-dev/folio-skills/main";
 const FOLIO_SKILLS_API_BASE: &str =
     "https://api.github.com/repos/MarkOne-dev/folio-skills/contents";
+const SKILLS_SH_SEARCH_API: &str = "https://www.skills.sh/api/search";
 
 /// Default `AGENTS.md` scaffolded when preparing a workspace for external or built-in agents.
 pub const DEFAULT_FOLIO_AGENTS_MD: &str = r"# Folio Docs-as-Code Workspace
@@ -29,6 +30,29 @@ This repository uses **Folio** conventions:
 - **Strict engine directory vs. Markdown**: engine files (`.typ`, `.tex`, `.qmd`) must use pure native syntax; `.md` files may include light HTML/CSS when targeting web/preview. In Dual mode, `markdown/` and `<engine>/` stay separated and share only `assets/images/`.
 - Workspace skills live in `.agents/skills/<name>/SKILL.md`.
 ";
+
+/// Origin of a discovered [`AgentSkill`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillOrigin {
+    /// Installed inside the current workspace (`.agents/skills`, `.folio/skills`, or `.claude/skills`).
+    Workspace,
+    /// Installed globally in `~/.agents/skills`.
+    Global,
+    /// Listed in the cached remote `MarkOne-dev/folio-skills` catalog (installed on demand).
+    RemoteCatalog,
+}
+
+impl SkillOrigin {
+    /// Human-readable badge label for UI rendering.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace",
+            Self::Global => "Global",
+            Self::RemoteCatalog => "Remote",
+        }
+    }
+}
 
 /// Remote manifest entry in `skills-manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +79,47 @@ pub struct RemoteSkillManifest {
     pub skills: Vec<RemoteSkillEntry>,
 }
 
+/// Search hit returned by `https://www.skills.sh/api/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillsShSearchItem {
+    /// Composite identifier (`owner/repo/skillId`).
+    pub id: String,
+    /// GitHub `owner/repo` slug.
+    pub source: String,
+    /// Skill identifier within the repository.
+    pub skill_id: String,
+    /// Display name.
+    pub name: String,
+    /// Total install count reported by `skills.sh`.
+    #[serde(default)]
+    pub installs: u64,
+}
+
+#[derive(Deserialize)]
+struct SkillsShSearchResponse {
+    #[serde(default)]
+    skills: Vec<SkillsShSearchItem>,
+}
+
+/// Formats an install count concisely (e.g., `2451` -> `"2.4k installs"`).
+#[must_use]
+pub fn format_installs_count(installs: u64) -> String {
+    if installs >= 1_000 {
+        let whole = installs / 1_000;
+        let tenths = (installs % 1_000) / 100;
+        if tenths == 0 {
+            format!("{whole}k installs")
+        } else {
+            format!("{whole}.{tenths}k installs")
+        }
+    } else if installs == 1 {
+        "1 install".to_owned()
+    } else {
+        format!("{installs} installs")
+    }
+}
+
 /// A discovered Agent Skill following the open `SKILL.md` standard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSkill {
@@ -66,8 +131,8 @@ pub struct AgentSkill {
     pub body: String,
     /// Path to `SKILL.md` on disk (`None` for remote catalog skills not yet installed locally).
     pub path: Option<PathBuf>,
-    /// `true` when provided from the remote `MarkOne-dev/folio-skills` catalog rather than installed on disk.
-    pub builtin: bool,
+    /// Where this skill was discovered.
+    pub origin: SkillOrigin,
 }
 
 /// Context signals used to recommend relevant skills without writing `.agents/skills` upfront.
@@ -108,18 +173,21 @@ pub fn load_cached_manifest() -> Option<RemoteSkillManifest> {
     serde_json::from_str(&raw).ok()
 }
 
+fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, AgentError> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent("Folio-Desktop/0.1")
+        .build()
+        .map_err(|e| AgentError::Io(std::io::Error::other(e)))
+}
+
 /// Fetches the latest `skills-manifest.json` from `MarkOne-dev/folio-skills` and updates local cache.
 ///
 /// # Errors
 ///
 /// Returns [`AgentError::Io`] when network/JSON/filesystem operations fail.
 pub fn sync_remote_skills_manifest() -> Result<RemoteSkillManifest, AgentError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .user_agent("Folio-Desktop/0.1")
-        .build()
-        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
-
+    let client = http_client(6)?;
     let resp = client
         .get(FOLIO_SKILLS_MANIFEST_URL)
         .send()
@@ -136,6 +204,29 @@ pub fn sync_remote_skills_manifest() -> Result<RemoteSkillManifest, AgentError> 
         }
     }
     Ok(manifest)
+}
+
+/// Queries the public `skills.sh` search API (`https://www.skills.sh/api/search`).
+///
+/// # Errors
+///
+/// Returns [`AgentError::Io`] if the HTTP request or JSON parsing fails.
+pub fn search_skills_sh(query: &str, limit: usize) -> Result<Vec<SkillsShSearchItem>, AgentError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let client = http_client(8)?;
+    let resp = client
+        .get(SKILLS_SH_SEARCH_API)
+        .query(&[("q", trimmed), ("limit", &limit.clamp(1, 50).to_string())])
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
+    let parsed: SkillsShSearchResponse = resp
+        .json()
+        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
+    Ok(parsed.skills)
 }
 
 /// Recommends up to two context-appropriate skills based on current workspace signals.
@@ -219,18 +310,26 @@ pub fn discover_skills(workspace_root: &Path) -> Vec<AgentSkill> {
                     description: entry.description,
                     body: cached_body,
                     path: None,
-                    builtin: true,
+                    origin: SkillOrigin::RemoteCatalog,
                 },
             );
         }
     }
 
     if let Some(home) = dirs::home_dir() {
-        scan_skill_dir(&home.join(".agents").join("skills"), &mut by_name);
+        scan_skill_dir(
+            &home.join(".agents").join("skills"),
+            SkillOrigin::Global,
+            &mut by_name,
+        );
     }
 
     for rel in [".claude/skills", ".folio/skills", ".agents/skills"] {
-        scan_skill_dir(&workspace_root.join(rel), &mut by_name);
+        scan_skill_dir(
+            &workspace_root.join(rel),
+            SkillOrigin::Workspace,
+            &mut by_name,
+        );
     }
 
     by_name.into_values().collect()
@@ -250,12 +349,7 @@ fn fetch_and_cache_remote_skill(skill_name: &str) -> Result<PathBuf, AgentError>
         .join(skill_name);
     let cache_skill_md = cache_skill_dir.join("SKILL.md");
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .user_agent("Folio-Desktop/0.1")
-        .build()
-        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
-
+    let client = http_client(8)?;
     let skill_url = format!("{FOLIO_SKILLS_RAW_BASE}/skills/{skill_name}/SKILL.md");
     match client
         .get(&skill_url)
@@ -316,7 +410,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AgentError> {
 /// # Errors
 ///
 /// Returns [`AgentError::Io`] if downloading or writing files fails.
-pub fn scaffold_builtin_skill(
+pub fn install_remote_skill(
     workspace_root: &Path,
     skill_name: &str,
 ) -> Result<PathBuf, AgentError> {
@@ -336,16 +430,86 @@ pub fn scaffold_builtin_skill(
     Ok(skill_file)
 }
 
+/// Installs any skill from a public GitHub `owner/repo` listed on `skills.sh` into
+/// `<workspace>/.agents/skills/<skill_id>/SKILL.md`.
+///
+/// # Errors
+///
+/// Returns [`AgentError::Io`] if no `SKILL.md` can be fetched or written.
+pub fn install_skill_from_repo(
+    workspace_root: &Path,
+    source_repo: &str,
+    skill_id: &str,
+) -> Result<PathBuf, AgentError> {
+    if source_repo == FOLIO_SKILLS_REPO {
+        return install_remote_skill(workspace_root, skill_id);
+    }
+    let client = http_client(8)?;
+    let candidates = [
+        format!("https://raw.githubusercontent.com/{source_repo}/main/skills/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/main/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/main/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/master/skills/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/master/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/master/SKILL.md"),
+    ];
+
+    let mut fetched = None;
+    for url in candidates {
+        if let Ok(resp) = client.get(&url).send()
+            && resp.status().is_success()
+            && let Ok(text) = resp.text()
+            && !text.trim().is_empty()
+        {
+            fetched = Some(text);
+            break;
+        }
+    }
+
+    let Some(content) = fetched else {
+        return Err(AgentError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Could not fetch SKILL.md for {source_repo}/{skill_id}"),
+        )));
+    };
+
+    let agents_md = workspace_root.join("AGENTS.md");
+    if !agents_md.exists() {
+        fs::write(&agents_md, DEFAULT_FOLIO_AGENTS_MD)?;
+    }
+
+    let skill_dir = workspace_root.join(".agents").join("skills").join(skill_id);
+    fs::create_dir_all(&skill_dir)?;
+    let skill_file = skill_dir.join("SKILL.md");
+    fs::write(&skill_file, content)?;
+    Ok(skill_file)
+}
+
+/// Removes an installed workspace skill directory from `.agents/skills/<skill_name>` (or `.folio/skills`).
+///
+/// # Errors
+///
+/// Returns [`AgentError::Io`] if deletion fails.
+pub fn remove_workspace_skill(workspace_root: &Path, skill_name: &str) -> Result<(), AgentError> {
+    for rel in [".agents/skills", ".folio/skills"] {
+        let dir = workspace_root.join(rel).join(skill_name);
+        if dir.is_dir() {
+            fs::remove_dir_all(dir)?;
+        }
+    }
+    Ok(())
+}
+
 /// Installs `folio-project-migration` from `MarkOne-dev/folio-skills` (or cache) into the workspace.
 ///
 /// # Errors
 ///
 /// Returns [`AgentError::Io`] if downloading or writing files fails.
 pub fn scaffold_migration_skill(workspace_root: &Path) -> Result<PathBuf, AgentError> {
-    scaffold_builtin_skill(workspace_root, "folio-project-migration")
+    install_remote_skill(workspace_root, "folio-project-migration")
 }
 
-fn scan_skill_dir(dir: &Path, out: &mut BTreeMap<String, AgentSkill>) {
+fn scan_skill_dir(dir: &Path, origin: SkillOrigin, out: &mut BTreeMap<String, AgentSkill>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -357,7 +521,7 @@ fn scan_skill_dir(dir: &Path, out: &mut BTreeMap<String, AgentSkill>) {
         let skill_md = path.join("SKILL.md");
         if let Ok(raw) = fs::read_to_string(&skill_md) {
             let fallback = entry.file_name().to_string_lossy().into_owned();
-            if let Some(skill) = parse_skill_markdown(&raw, Some(skill_md), false, &fallback) {
+            if let Some(skill) = parse_skill_markdown(&raw, Some(skill_md), origin, &fallback) {
                 out.insert(skill.name.clone(), skill);
             }
         }
@@ -367,7 +531,7 @@ fn scan_skill_dir(dir: &Path, out: &mut BTreeMap<String, AgentSkill>) {
 fn parse_skill_markdown(
     raw: &str,
     path: Option<PathBuf>,
-    builtin: bool,
+    origin: SkillOrigin,
     fallback_name: &str,
 ) -> Option<AgentSkill> {
     let mut name = fallback_name.to_owned();
@@ -403,7 +567,7 @@ fn parse_skill_markdown(
         description,
         body,
         path,
-        builtin,
+        origin,
     })
 }
 
@@ -412,7 +576,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovers_workspace_skills_and_suggests_contextually() {
+    fn discovers_and_removes_workspace_skills_and_suggests_contextually() {
         let temp = std::env::temp_dir().join(format!("folio-skills-test-{}", std::process::id()));
         let custom_dir = temp.join(".agents").join("skills").join("custom-doc");
         let _ = fs::remove_dir_all(&temp);
@@ -426,11 +590,14 @@ mod tests {
         );
 
         let skills = discover_skills(&temp);
-        assert!(
-            skills.iter().any(|s| s.name == "custom-doc"
+        assert!(skills.iter().any(|s| {
+            s.name == "custom-doc"
                 && s.description == "Custom workflow"
-                && !s.builtin)
-        );
+                && s.origin == SkillOrigin::Workspace
+        }));
+
+        assert!(remove_workspace_skill(&temp, "custom-doc").is_ok());
+        assert!(!custom_dir.exists());
 
         let non_compliant = suggest_contextual_skills(&SkillContextSignals {
             is_folio_compliant: false,
@@ -448,5 +615,31 @@ mod tests {
         assert_eq!(healthy[0].skill_name, "folio-document-review");
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn parses_skills_sh_search_response_and_formats_installs() {
+        let json = r#"{
+            "query": "typst",
+            "skills": [
+                {
+                    "id": "lucifer1004/claude-skill-typst/typst",
+                    "source": "lucifer1004/claude-skill-typst",
+                    "skillId": "typst",
+                    "name": "typst",
+                    "installs": 2451
+                }
+            ]
+        }"#;
+        let parsed: Result<SkillsShSearchResponse, _> = serde_json::from_str(json);
+        assert!(parsed.is_ok());
+        if let Ok(res) = parsed {
+            assert_eq!(res.skills.len(), 1);
+            assert_eq!(res.skills[0].source, "lucifer1004/claude-skill-typst");
+            assert_eq!(res.skills[0].installs, 2451);
+        }
+        assert_eq!(format_installs_count(2451), "2.4k installs");
+        assert_eq!(format_installs_count(301), "301 installs");
+        assert_eq!(format_installs_count(1), "1 install");
     }
 }
