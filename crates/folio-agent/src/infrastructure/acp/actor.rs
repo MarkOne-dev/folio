@@ -351,18 +351,24 @@ pub(super) fn run_acp_actor(
                     let _ = event_tx.send(AgentEvent::TurnFinished);
                     continue;
                 };
-                send_prompt_turn(
+                let prompt_ok = send_prompt_turn(
                     &mut reader,
                     &writer,
                     &next_id,
                     sid,
                     &text,
                     &attachments,
+                    agent_name,
+                    &auth_methods,
                     &capabilities,
                     event_tx,
                     permission_rx,
                     cancelled,
                 );
+                if !prompt_ok {
+                    session_id = None;
+                    update_active_writer(active_writer, None, &writer);
+                }
             }
         }
     }
@@ -411,6 +417,17 @@ fn send_session_config_rpc(
     }
 }
 
+fn is_acp_auth_error(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("auth")
+        || lower.contains("login")
+        || lower.contains("sign in")
+        || lower.contains("unauthorized")
+        || lower.contains("credential")
+        || lower.contains("401")
+        || lower.contains("-32000")
+}
+
 #[expect(clippy::too_many_arguments)]
 fn send_prompt_turn(
     reader: &mut BufReader<ChildStdout>,
@@ -419,11 +436,13 @@ fn send_prompt_turn(
     session_id: &str,
     text: &str,
     attachments: &[std::path::PathBuf],
+    agent_name: &str,
+    auth_methods: &[AcpAuthMethod],
     capabilities: &AcpServerCapabilities,
     event_tx: &Sender<AgentEvent>,
     permission_rx: &Receiver<bool>,
     cancelled: &Arc<AtomicBool>,
-) {
+) -> bool {
     let prompt_blocks = build_prompt_blocks(text, attachments, capabilities);
     let prompt_id = next_id.fetch_add(1, Ordering::Relaxed);
     if let Err(err) = send_rpc_line(
@@ -437,11 +456,34 @@ fn send_prompt_turn(
     ) {
         let _ = event_tx.send(AgentEvent::Error(err.to_string()));
         let _ = event_tx.send(AgentEvent::TurnFinished);
-        return;
+        return true;
     }
+    let mut keep_session = true;
     if let Err(err) = wait_for_response(reader, writer, prompt_id, event_tx, permission_rx, cancelled)
     {
-        let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+        let msg = err.to_string();
+        if !auth_methods.is_empty() && is_acp_auth_error(&msg) {
+            let _ = event_tx.send(AgentEvent::AcpAuthRequired {
+                agent_name: agent_name.to_owned(),
+                methods: auth_methods.to_vec(),
+            });
+            keep_session = false;
+        } else {
+            let _ = event_tx.send(AgentEvent::Error(msg));
+        }
     }
     let _ = event_tx.send(AgentEvent::TurnFinished);
+    keep_session
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_acp_auth_error;
+
+    #[test]
+    fn detects_acp_authentication_errors() {
+        assert!(is_acp_auth_error("Authentication required (-32000)"));
+        assert!(is_acp_auth_error("401 Unauthorized: please sign in"));
+        assert!(!is_acp_auth_error("File not found in workspace"));
+    }
 }
