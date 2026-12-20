@@ -188,17 +188,19 @@ impl FolioShell {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            kind,
+            ThreadKind::Terminal | ThreadKind::ExternalAgent { .. }
+        ) && !ws_root.as_os_str().is_empty()
+        {
+            self.external_agent_snapshot = Some(
+                folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(&ws_root),
+            );
+        }
         let command = match kind {
             ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. } => return,
             ThreadKind::Terminal => None,
             ThreadKind::ExternalAgent { command, .. } => {
-                if !ws_root.as_os_str().is_empty() {
-                    self.external_agent_snapshot = Some(
-                        folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(
-                            &ws_root,
-                        ),
-                    );
-                }
                 let resolved_cmd = self
                     .agent_panel
                     .external_agents
@@ -212,7 +214,14 @@ impl FolioShell {
                     .external_agents
                     .iter()
                     .find(|entry| entry.command == *command);
-                let base_args = custom.map_or(&[][..], |entry| entry.args.as_slice());
+                let mut combined_args =
+                    folio_agent::infrastructure::threads::default_cli_guard_args(
+                        &resolved_cmd,
+                        &ws_root,
+                    );
+                if let Some(entry) = custom {
+                    combined_args.extend(entry.args.iter().cloned());
+                }
                 let prompt_flag = custom.and_then(|entry| entry.prompt_flag.as_deref());
                 let guarded_prompt = initial_prompt.map(|p| {
                     format!(
@@ -221,7 +230,7 @@ impl FolioShell {
                 });
                 Some(build_cli_launch_command(
                     &resolved_cmd,
-                    base_args,
+                    &combined_args,
                     prompt_flag,
                     guarded_prompt.as_deref(),
                 ))

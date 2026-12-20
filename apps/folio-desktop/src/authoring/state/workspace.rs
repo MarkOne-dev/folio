@@ -369,6 +369,9 @@ impl FolioShell {
             }
 
             for rel in &changed_paths {
+                if Self::workspace_file_violates_policy(ws.root(), rel) {
+                    self.migration_banner_visible = true;
+                }
                 let doc_id = DocumentId::from_path(rel);
                 if ws.reload_clean_buffer(&doc_id) {
                     reloaded_docs.push(doc_id.clone());
@@ -416,6 +419,21 @@ impl FolioShell {
         }
         self.refresh_git_data(cx);
         cx.notify();
+    }
+
+    fn workspace_file_violates_policy(ws_root: &Path, rel: &Path) -> bool {
+        let abs = ws_root.join(rel);
+        let Ok(content) = std::fs::read_to_string(&abs) else {
+            return false;
+        };
+        match folio_agent::application::guardrails::validate_workspace_write(
+            ws_root, rel, &content,
+        ) {
+            folio_agent::application::guardrails::WritePolicyVerdict::Deny(_) => true,
+            folio_agent::application::guardrails::WritePolicyVerdict::Allow { warnings } => {
+                !warnings.is_empty()
+            }
+        }
     }
 
     pub(crate) fn flush_pending_editor_reloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {

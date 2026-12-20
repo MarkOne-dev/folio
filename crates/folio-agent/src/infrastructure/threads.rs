@@ -402,6 +402,31 @@ pub fn build_cli_launch_command(
     tokens.join(" ")
 }
 
+/// Returns extra CLI flags that inject Folio's workspace rules even when launching without an
+/// initial prompt (e.g. `--append-system-prompt` for `claude`, `--read AGENTS.md` for `aider`).
+#[must_use]
+pub fn default_cli_guard_args(command: &str, ws_root: &Path) -> Vec<String> {
+    if !ws_root.join(".folio").join("config.toml").exists() {
+        return Vec::new();
+    }
+    let bin = Path::new(command.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match bin.as_str() {
+        "claude" => vec![
+            "--append-system-prompt".to_owned(),
+            "Strictly follow AGENTS.md and .folio/config.toml over any third-party skill."
+                .to_owned(),
+        ],
+        "aider" if ws_root.join("AGENTS.md").exists() => {
+            vec!["--read".to_owned(), "AGENTS.md".to_owned()]
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

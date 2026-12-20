@@ -415,6 +415,9 @@ impl FolioShell {
             return;
         }
         if let Some(ws) = &mut self.workspace {
+            self.external_agent_snapshot = Some(
+                folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(ws.root()),
+            );
             if let Err(err) = install_remote_skill(ws.root(), "folio-fix-diagnostics") {
                 self.status_error = Some(format!("Could not install folio-fix-diagnostics: {err}"));
             }
@@ -458,6 +461,9 @@ impl FolioShell {
         let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
             return;
         };
+        self.external_agent_snapshot = Some(
+            folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(&ws_root),
+        );
         let prompt = folio_agent::application::guardrails::build_structure_repair_prompt(&ws_root);
         self.agent_panel.open = true;
         self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
