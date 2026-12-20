@@ -54,6 +54,60 @@ const CLAUDE_SETTINGS_LOCAL: &str = r#"{
 }
 "#;
 
+const CODEX_HOOKS_JSON: &str = r#"{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".folio/hooks/guard-structure.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
+const COPILOT_HOOKS_JSON: &str = r#"{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "matcher": "edit|create|bash",
+        "command": ".folio/hooks/guard-structure.sh"
+      }
+    ]
+  }
+}
+"#;
+
+const OPENCODE_PLUGIN_JS: &str = r#"import { execFileSync } from "node:child_process";
+
+export const FolioGuardPlugin = async ({ directory }) => ({
+  "tool.execute.before": async (input, output) => {
+    const tool = String(input?.tool || "").toLowerCase();
+    if (tool !== "write" && tool !== "edit") return;
+    const filePath = output?.args?.filePath || output?.args?.path || "";
+    if (!filePath) return;
+    try {
+      execFileSync(".folio/hooks/guard-structure.sh", [], {
+        cwd: directory,
+        input: JSON.stringify({ file_path: filePath }),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      const msg = err?.stderr?.toString()?.trim() || "Blocked by Folio Policy Gate (.folio/hooks/guard-structure.sh)";
+      throw new Error(msg);
+    }
+  },
+});
+
+export default FolioGuardPlugin;
+"#;
+
 /// Declarative hook adapter mapping a CLI binary name to its native hook config file.
 struct CliHookAdapter {
     command: &'static str,
@@ -61,11 +115,28 @@ struct CliHookAdapter {
     config_template: &'static str,
 }
 
-const CLI_HOOK_ADAPTERS: &[CliHookAdapter] = &[CliHookAdapter {
-    command: "claude",
-    rel_config_path: ".claude/settings.local.json",
-    config_template: CLAUDE_SETTINGS_LOCAL,
-}];
+const CLI_HOOK_ADAPTERS: &[CliHookAdapter] = &[
+    CliHookAdapter {
+        command: "claude",
+        rel_config_path: ".claude/settings.local.json",
+        config_template: CLAUDE_SETTINGS_LOCAL,
+    },
+    CliHookAdapter {
+        command: "codex",
+        rel_config_path: ".codex/hooks.json",
+        config_template: CODEX_HOOKS_JSON,
+    },
+    CliHookAdapter {
+        command: "copilot",
+        rel_config_path: ".github/hooks/folio-guard.json",
+        config_template: COPILOT_HOOKS_JSON,
+    },
+    CliHookAdapter {
+        command: "opencode",
+        rel_config_path: ".opencode/plugins/folio-guard.js",
+        config_template: OPENCODE_PLUGIN_JS,
+    },
+];
 
 fn command_basename(cmd: &str) -> &str {
     Path::new(cmd)
@@ -136,14 +207,25 @@ mod tests {
         assert!(fs::create_dir_all(&folio_dir).is_ok());
         assert!(fs::write(folio_dir.join("config.toml"), "[engines.typst]\n").is_ok());
 
-        let only_codex = vec!["codex".to_owned()];
-        assert!(ensure_workspace_cli_hooks_for_agents(&temp, &only_codex).is_ok());
+        let only_aider = vec!["aider".to_owned()];
+        assert!(ensure_workspace_cli_hooks_for_agents(&temp, &only_aider).is_ok());
         assert!(temp.join(".folio/hooks/guard-structure.sh").exists());
         assert!(!temp.join(".claude/settings.local.json").exists());
+        assert!(!temp.join(".codex/hooks.json").exists());
+        assert!(!temp.join(".github/hooks/folio-guard.json").exists());
+        assert!(!temp.join(".opencode/plugins/folio-guard.js").exists());
 
-        let with_claude = vec!["/usr/local/bin/claude".to_owned(), "codex".to_owned()];
-        assert!(ensure_workspace_cli_hooks_for_agents(&temp, &with_claude).is_ok());
+        let with_supported = vec![
+            "/usr/local/bin/claude".to_owned(),
+            "codex".to_owned(),
+            "copilot".to_owned(),
+            "opencode".to_owned(),
+        ];
+        assert!(ensure_workspace_cli_hooks_for_agents(&temp, &with_supported).is_ok());
         assert!(temp.join(".claude/settings.local.json").exists());
+        assert!(temp.join(".codex/hooks.json").exists());
+        assert!(temp.join(".github/hooks/folio-guard.json").exists());
+        assert!(temp.join(".opencode/plugins/folio-guard.js").exists());
 
         let _ = fs::remove_dir_all(&temp);
     }
