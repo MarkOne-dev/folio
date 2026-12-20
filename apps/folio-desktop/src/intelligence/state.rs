@@ -187,6 +187,9 @@ impl FolioShell {
         let Some(ws_root) = self.workspace.as_ref().map(|w| w.root().to_path_buf()) else {
             return;
         };
+        if !self.is_workspace_trusted(&ws_root) {
+            return;
+        }
         let open_docs: Vec<(PathBuf, String)> = self
             .pane_editors
             .values()
@@ -271,6 +274,9 @@ impl FolioShell {
         let Some(ws_root) = self.workspace.as_ref().map(|w| w.root().to_path_buf()) else {
             return;
         };
+        if !self.is_workspace_trusted(&ws_root) {
+            return;
+        }
         let ext = abs_path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let candidates = preferred_lsp_names_for_extension(ext);
         if candidates.is_empty() {

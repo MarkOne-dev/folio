@@ -17,6 +17,8 @@ pub enum PaletteCommand {
     OpenSettings,
     ToggleTheme,
     SwitchLocale,
+    ManageWorkspaceTrust,
+    ClearTrustedWorkspaces,
 }
 
 impl PaletteCommand {
@@ -33,6 +35,8 @@ impl PaletteCommand {
         Self::OpenSettings,
         Self::ToggleTheme,
         Self::SwitchLocale,
+        Self::ManageWorkspaceTrust,
+        Self::ClearTrustedWorkspaces,
     ];
 
     /// Stable identifier used to build `ElementId`s.
@@ -50,6 +54,8 @@ impl PaletteCommand {
             Self::OpenSettings => "cmd:open-settings",
             Self::ToggleTheme => "cmd:toggle-theme",
             Self::SwitchLocale => "cmd:switch-locale",
+            Self::ManageWorkspaceTrust => "cmd:manage-workspace-trust",
+            Self::ClearTrustedWorkspaces => "cmd:clear-trusted-workspaces",
         }
     }
 
@@ -68,6 +74,17 @@ impl PaletteCommand {
             Self::OpenSettings => keys::SETTINGS_TITLE,
             Self::ToggleTheme => keys::SHELL_ACTION_TOGGLE_THEME,
             Self::SwitchLocale => keys::SHELL_ACTION_SWITCH_LOCALE,
+            Self::ManageWorkspaceTrust | Self::ClearTrustedWorkspaces => keys::APP_NAME,
+        }
+    }
+
+    /// Optional static English label when no dedicated localization key is defined.
+    #[must_use]
+    pub const fn static_label(self) -> Option<&'static str> {
+        match self {
+            Self::ManageWorkspaceTrust => Some("Workspace: Manage Trust / Restricted Mode"),
+            Self::ClearTrustedWorkspaces => Some("Workspace: Clear Trusted Workspaces"),
+            _ => None,
         }
     }
 }

@@ -445,26 +445,29 @@ impl FolioShell {
         self.agent_event_rx = Some(event_rx);
         self.agent_perm_tx = Some(perm_tx);
 
-        let mcp_servers: Vec<serde_json::Value> = self
-            .config
-            .agent
-            .mcp_servers
-            .iter()
-            .filter_map(|srv| {
-                if let Some(url) = &srv.url {
-                    Some(serde_json::json!({ "type": "http", "name": srv.name, "url": url }))
-                } else {
-                    srv.command.as_ref().map(|cmd| {
-                        serde_json::json!({
-                            "name": srv.name,
-                            "command": cmd,
-                            "args": srv.args,
-                            "env": []
+        let mcp_servers: Vec<serde_json::Value> = if self.is_workspace_trusted(&cwd) {
+            self.config
+                .agent
+                .mcp_servers
+                .iter()
+                .filter_map(|srv| {
+                    if let Some(url) = &srv.url {
+                        Some(serde_json::json!({ "type": "http", "name": srv.name, "url": url }))
+                    } else {
+                        srv.command.as_ref().map(|cmd| {
+                            serde_json::json!({
+                                "name": srv.name,
+                                "command": cmd,
+                                "args": srv.args,
+                                "env": []
+                            })
                         })
-                    })
-                }
-            })
-            .collect();
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let additional_directories: Vec<PathBuf> = self
             .config
             .agent

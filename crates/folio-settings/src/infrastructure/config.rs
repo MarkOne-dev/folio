@@ -74,6 +74,9 @@ pub struct GeneralConfig {
     /// Whether the first-run onboarding wizard has been completed or skipped.
     #[serde(default)]
     pub onboarding_completed: bool,
+    /// Trust all workspaces automatically without Restricted Mode prompts (like Zed's `trust_all_worktrees`).
+    #[serde(default)]
+    pub trust_all_workspaces: bool,
 }
 
 impl Default for GeneralConfig {
@@ -89,6 +92,7 @@ impl Default for GeneralConfig {
             ui_font_weight: 400,
             restore_last_workspace: true,
             onboarding_completed: false,
+            trust_all_workspaces: false,
         }
     }
 }

@@ -209,6 +209,7 @@ pub struct FolioShell {
     pub(crate) migration_banner_visible: bool,
     pub(crate) migration_menu_open: bool,
     pub(crate) trust_banner_dismissed: bool,
+    pub(crate) workspace_trust_modal_open: bool,
     pub(crate) trusted_workspaces: folio_agent::infrastructure::trust::TrustedWorkspaceStore,
     pub(crate) external_agent_snapshot:
         Option<folio_agent::application::guardrails::WorkspaceGuardSnapshot>,
@@ -439,7 +440,7 @@ impl Render for FolioShell {
             && self
                 .workspace
                 .as_ref()
-                .is_some_and(|ws| !self.trusted_workspaces.is_trusted(ws.root()));
+                .is_some_and(|ws| !self.is_workspace_trusted(ws.root()));
         let show_migration_banner = self.migration_banner_visible && self.workspace.is_some();
         let center_with_banner = if show_migration_banner || show_trust_banner {
             div()
@@ -628,6 +629,9 @@ impl Render for FolioShell {
         let branch_switcher = self
             .branch_switcher_open
             .then(|| self.render_branch_switcher(cx).into_any_element());
+        let workspace_trust_modal = self
+            .workspace_trust_modal_open
+            .then(|| self.render_workspace_trust_modal(cx).into_any_element());
         let center = workspace;
 
         let new_project_modal = self.new_project_open.then(|| {
@@ -904,6 +908,7 @@ impl Render for FolioShell {
             .children(palette)
             .children(branch_switcher)
             .children(new_project_modal)
+            .children(workspace_trust_modal)
             .children(font_picker_modal)
             .children(image_lightbox_modal);
         if let Some(ref ui_font) = self.config.general.ui_font_family {
