@@ -31,6 +31,7 @@ pub const ESSENTIAL_FOLIO_SKILLS: &[&str] = &[
     "folio-design-system",
     "folio-fix-diagnostics",
     "folio-project-migration",
+    "folio-skill-adapter",
 ];
 
 /// Default `AGENTS.md` scaffolded when preparing a workspace for external or built-in agents.

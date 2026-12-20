@@ -221,7 +221,6 @@ pub struct FolioShell {
     pub(crate) skills_sh_searching: bool,
     pub(crate) skills_sh_installing: BTreeSet<String>,
     pub(crate) skills_sh_status: Option<String>,
-    pub(crate) adapt_prompt_preview_open: bool,
     pub(crate) adapt_prompt_locale: folio_agent::application::guardrails::PromptLocale,
     pub(crate) pdf_color_hex_input: Entity<InputState>,
     pub(crate) _pdf_color_hex_sub: Subscription,

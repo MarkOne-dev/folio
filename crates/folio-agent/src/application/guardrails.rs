@@ -139,18 +139,10 @@ pub fn build_adapt_skill_prompt_for_locale(
         .unwrap_or_default();
     let mut prompt = match locale {
         PromptLocale::En => format!(
-            "Adapt the installed external skill `.agents/skills/{skill_name}/SKILL.md` to Folio's workspace rules (`AGENTS.md` and `.folio/config.toml`).\n\
-             Requirements:\n\
-             1. Preserve the YAML frontmatter (`name` and `description`) intact.\n\
-             2. Keep all useful language/syntax examples, but update any conflicting instructions (e.g. root `main.typ`/`main.tex`, inline `#set page(...)` in chapters, or mixing `markdown/` and engine directories) to match Folio's configured paths and single-file design.\n\
-             3. Only edit `.agents/skills/{skill_name}/SKILL.md`."
+            "Use the `folio-skill-adapter` skill (`.agents/skills/folio-skill-adapter/SKILL.md`) to audit and adapt `.agents/skills/{skill_name}/SKILL.md` so it strictly complies with `AGENTS.md` and `.folio/config.toml` while preserving its YAML frontmatter and useful syntax examples."
         ),
         PromptLocale::Es => format!(
-            "Adapta la skill externa instalada `.agents/skills/{skill_name}/SKILL.md` a las reglas del workspace de Folio (`AGENTS.md` y `.folio/config.toml`).\n\
-             Requisitos:\n\
-             1. Conserva intacto el frontmatter YAML (`name` y `description`).\n\
-             2. Mantén todos los ejemplos útiles de sintaxis, pero actualiza las instrucciones conflictivas (por ej. `main.typ`/`main.tex` en raíz, `#set page(...)` en capítulos o mezclar `markdown/` con directorios de motor) para usar las rutas de `.folio/config.toml` y el archivo único de diseño.\n\
-             3. Edita únicamente `.agents/skills/{skill_name}/SKILL.md`."
+            "Usa la skill `folio-skill-adapter` (`.agents/skills/folio-skill-adapter/SKILL.md`) para auditar y adaptar `.agents/skills/{skill_name}/SKILL.md` de modo que cumpla estrictamente con `AGENTS.md` y `.folio/config.toml`, conservando su frontmatter YAML y sus ejemplos técnicos útiles."
         ),
     };
     if !config_hint.trim().is_empty() {
@@ -333,10 +325,11 @@ mod tests {
         assert!(!temp.join("main.typ").exists());
 
         let adapt = build_adapt_skill_prompt(&temp, "typst");
+        assert!(adapt.contains("folio-skill-adapter"));
         assert!(adapt.contains(".agents/skills/typst/SKILL.md"));
-        assert!(adapt.contains("Preserve the YAML frontmatter"));
         let adapt_es = build_adapt_skill_prompt_for_locale(&temp, "typst", PromptLocale::Es);
-        assert!(adapt_es.contains("Conserva intacto el frontmatter YAML"));
+        assert!(adapt_es.contains("folio-skill-adapter"));
+        assert!(adapt_es.contains("frontmatter YAML"));
 
         let _ = fs::remove_dir_all(&temp);
     }
