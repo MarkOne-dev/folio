@@ -261,6 +261,18 @@ impl Workspace {
         false
     }
 
+    /// Reloads all open, unmodified buffers whose on-disk contents changed externally.
+    pub fn reload_all_clean_buffers(&mut self) -> Vec<DocumentId> {
+        let ids: Vec<DocumentId> = self.buffers.keys().cloned().collect();
+        let mut reloaded = Vec::new();
+        for id in ids {
+            if self.reload_clean_buffer(&id) {
+                reloaded.push(id);
+            }
+        }
+        reloaded
+    }
+
     fn resolve_existing_path(&self, path: &Path) -> Result<(DocumentId, PathBuf), WorkspaceError> {
         let candidate = if path.is_absolute() {
             path.to_path_buf()

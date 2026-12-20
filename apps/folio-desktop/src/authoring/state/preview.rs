@@ -222,6 +222,9 @@ impl FolioShell {
         if let Some(workspace) = &mut self.workspace
             && let Some(buffer) = workspace.buffer_mut(&doc_id)
         {
+            if buffer.text() == text {
+                return;
+            }
             buffer.set_text(text);
             self.status_error = None;
             self.syncing_editor = true;

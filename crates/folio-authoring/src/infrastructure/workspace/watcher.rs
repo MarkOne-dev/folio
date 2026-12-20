@@ -1,7 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 
 use super::WorkspaceError;
 
@@ -74,6 +74,13 @@ fn translate_event(root: &Path, event: &Event) -> Vec<WorkspaceEvent> {
 
         let item = match event.kind {
             EventKind::Create(_) => WorkspaceEvent::Created(relative.to_path_buf()),
+            EventKind::Modify(ModifyKind::Name(_)) => {
+                if path.exists() {
+                    WorkspaceEvent::Created(relative.to_path_buf())
+                } else {
+                    WorkspaceEvent::Removed(relative.to_path_buf())
+                }
+            }
             EventKind::Modify(_) => WorkspaceEvent::Modified(relative.to_path_buf()),
             EventKind::Remove(_) => WorkspaceEvent::Removed(relative.to_path_buf()),
             _ => continue,
