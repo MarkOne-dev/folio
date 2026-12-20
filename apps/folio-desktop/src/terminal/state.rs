@@ -257,6 +257,45 @@ impl FolioShell {
         }
     }
 
+    pub(crate) fn launch_terminal_auth_command(
+        &mut self,
+        title: &str,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws_root = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root().to_path_buf())
+            .unwrap_or_default();
+        let thread = crate::agent::panel::AgentThread::with_kind(
+            ws_root.clone(),
+            title.to_owned(),
+            ThreadKind::Terminal,
+        );
+        let thread_id = thread.id.clone();
+        self.agent_panel.threads.push(thread);
+        self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        self.agent_panel.open = true;
+
+        let cwd = if ws_root.as_os_str().is_empty() {
+            std::env::current_dir()
+                .or_else(|_| dirs::home_dir().ok_or(()))
+                .unwrap_or_else(|()| PathBuf::from("."))
+        } else {
+            ws_root
+        };
+        if let Ok(session) =
+            PtyTerminalSession::spawn(&thread_id, title, Some(command), cwd, cx)
+        {
+            session.focus_handle.focus(window, cx);
+            self.pty_sessions.insert(thread_id, session);
+        }
+        self.persist_active_agent_thread();
+        cx.notify();
+    }
+
     pub(crate) fn restart_pty_session(
         &mut self,
         thread_id: &str,

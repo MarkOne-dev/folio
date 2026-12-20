@@ -251,13 +251,64 @@ pub struct AcpPackageTarget {
 /// Authentication method advertised by an ACP server in `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAuthMethod {
-    /// Method identifier (e.g. `oauth-personal`, `gemini-api-key`).
+    /// Method identifier (e.g. `oauth-personal`, `claude-ai-login`).
     pub id: String,
-    /// Human-readable button label (e.g. `Continue with Google`).
+    /// Human-readable button label (e.g. `Continue with Google`, `Claude Subscription`).
     pub name: String,
     /// Optional description.
     #[serde(default)]
     pub description: Option<String>,
+    /// Optional ACP auth type (`"terminal"` for out-of-band interactive login).
+    #[serde(default, rename = "type")]
+    pub method_type: Option<String>,
+    /// Optional CLI arguments for `"terminal"` auth methods.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional environment variables for `"terminal"` auth methods.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Optional `_meta` payload (may contain `"terminal-auth": { "command", "args", "env" }`).
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<serde_json::Value>,
+}
+
+/// Resolved launch parameters for an ACP `terminal-auth` (`type: "terminal"`) method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalAuthLaunch {
+    /// Optional explicit executable path from `_meta["terminal-auth"].command`.
+    pub command: Option<String>,
+    /// CLI arguments to pass for interactive authentication.
+    pub args: Vec<String>,
+    /// Extra environment variables required by the auth command.
+    pub env: BTreeMap<String, String>,
+}
+
+impl AcpAuthMethod {
+    /// Extracts [`TerminalAuthLaunch`] when this method uses ACP `terminal-auth` (`type: "terminal"`).
+    #[must_use]
+    pub fn terminal_auth_command(&self) -> Option<TerminalAuthLaunch> {
+        let meta_term = self.meta.as_ref().and_then(|m| m.get("terminal-auth"));
+        if self.method_type.as_deref() != Some("terminal") && meta_term.is_none() {
+            return None;
+        }
+        let command = meta_term
+            .and_then(|t| t.get("command"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let args = meta_term
+            .and_then(|t| t.get("args"))
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| self.args.clone());
+        let mut env = self.env.clone();
+        if let Some(meta_env) = meta_term
+            .and_then(|t| t.get("env"))
+            .and_then(|v| serde_json::from_value::<BTreeMap<String, String>>(v.clone()).ok())
+        {
+            env.extend(meta_env);
+        }
+        Some(TerminalAuthLaunch { command, args, env })
+    }
 }
 
 /// Model advertised by an ACP server in `session/new`.
@@ -999,5 +1050,31 @@ mod tests {
             detect_archive_kind("https://lookaside.example.com/download/?file=muse-aarch64-linux"),
             AcpArchiveKind::RawBinary
         );
+    }
+
+    #[test]
+    fn extracts_terminal_auth_command_from_acp_auth_method() {
+        let json = r#"{
+            "id": "claude-ai-login",
+            "name": "Claude Subscription",
+            "type": "terminal",
+            "args": ["--cli", "auth", "login"],
+            "_meta": {
+                "terminal-auth": {
+                    "command": "/opt/claude-agent-acp",
+                    "args": ["--cli", "auth", "login", "--claudeai"]
+                }
+            }
+        }"#;
+        let method: Result<AcpAuthMethod, _> = serde_json::from_str(json);
+        assert!(method.is_ok());
+        if let Ok(m) = method {
+            let term = m.terminal_auth_command();
+            assert!(term.is_some());
+            if let Some(launch) = term {
+                assert_eq!(launch.command.as_deref(), Some("/opt/claude-agent-acp"));
+                assert_eq!(launch.args, vec!["--cli", "auth", "login", "--claudeai"]);
+            }
+        }
     }
 }

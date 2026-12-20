@@ -79,7 +79,8 @@ pub(super) fn run_acp_actor(
                 "protocolVersion": 1,
                 "clientCapabilities": {
                     "fs": { "readTextFile": true, "writeTextFile": true },
-                    "terminal": true
+                    "terminal": true,
+                    "_meta": { "terminal-auth": true }
                 },
                 "clientInfo": { "name": "folio", "version": "0.1.0" }
             }
@@ -112,19 +113,62 @@ pub(super) fn run_acp_actor(
         .unwrap_or_default();
     let capabilities = parse_server_capabilities(&init_resp);
 
-    let mut session_id = try_create_session(
-        &mut reader,
-        &writer,
-        &next_id,
-        workspace_root,
-        agent_name,
-        options,
-        &auth_methods,
-        &capabilities,
-        event_tx,
-        permission_rx,
-        cancelled,
-    );
+    let supports_auth_status = init_resp
+        .get("agentCapabilities")
+        .and_then(|c| c.get("auth"))
+        .and_then(|a| a.get("status"))
+        .is_some_and(|v| !v.is_null());
+
+    let needs_auth_first = if supports_auth_status {
+        let status_id = next_id.fetch_add(1, Ordering::Relaxed);
+        if send_rpc_line(
+            &writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": status_id,
+                "method": "auth/status",
+                "params": {}
+            }),
+        )
+        .is_ok()
+        {
+            wait_for_response(
+                &mut reader,
+                &writer,
+                status_id,
+                event_tx,
+                permission_rx,
+                cancelled,
+            )
+            .is_ok_and(|resp| is_unauthenticated_auth_status(&resp))
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let mut session_id = if needs_auth_first {
+        let _ = event_tx.send(AgentEvent::AcpAuthRequired {
+            agent_name: agent_name.to_owned(),
+            methods: auth_methods.clone(),
+        });
+        None
+    } else {
+        try_create_session(
+            &mut reader,
+            &writer,
+            &next_id,
+            workspace_root,
+            agent_name,
+            options,
+            &auth_methods,
+            &capabilities,
+            event_tx,
+            permission_rx,
+            cancelled,
+        )
+    };
     update_active_writer(active_writer, session_id.as_deref(), &writer);
     if session_id.is_some() && capabilities.supports_list {
         try_list_sessions(
@@ -417,6 +461,15 @@ fn send_session_config_rpc(
     }
 }
 
+pub(super) fn is_unauthenticated_auth_status(resp: &Value) -> bool {
+    if resp.get("authenticated").and_then(Value::as_bool) == Some(false) {
+        return true;
+    }
+    resp.get("state")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("unauthenticated"))
+}
+
 pub(super) fn is_acp_auth_error(err_msg: &str) -> bool {
     let lower = err_msg.to_ascii_lowercase();
     lower.contains("auth")
@@ -478,12 +531,22 @@ fn send_prompt_turn(
 
 #[cfg(test)]
 mod tests {
-    use super::is_acp_auth_error;
+    use super::{is_acp_auth_error, is_unauthenticated_auth_status};
+    use serde_json::json;
 
     #[test]
     fn detects_acp_authentication_errors() {
         assert!(is_acp_auth_error("Authentication required (-32000)"));
         assert!(is_acp_auth_error("401 Unauthorized: please sign in"));
         assert!(!is_acp_auth_error("File not found in workspace"));
+        assert!(is_unauthenticated_auth_status(
+            &json!({"state": "unauthenticated"})
+        ));
+        assert!(is_unauthenticated_auth_status(
+            &json!({"authenticated": false})
+        ));
+        assert!(!is_unauthenticated_auth_status(
+            &json!({"state": "authenticated"})
+        ));
     }
 }

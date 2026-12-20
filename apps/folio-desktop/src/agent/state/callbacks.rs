@@ -212,17 +212,57 @@ impl FolioShell {
             compact_thread: Box::new(cx.listener(|this, _, _, cx| {
                 this.compact_active_agent_thread(cx);
             })),
-            authenticate_acp: Box::new(move |method_id: String, _, app| {
+            authenticate_acp: Box::new(move |method_id: String, win, app| {
                 ent_auth_acp.update(app, |this, cx| {
-                    let tid = this
-                        .agent_panel
-                        .current_thread()
-                        .map(|t| t.id.clone())
-                        .unwrap_or_default();
+                    let thread = this.agent_panel.current_thread().cloned();
+                    let matched_method = thread.as_ref().and_then(|t| {
+                        t.acp_auth_prompt
+                            .as_ref()
+                            .and_then(|(_, methods)| methods.iter().find(|m| m.id == method_id))
+                            .cloned()
+                    });
+                    if let Some(method) = matched_method
+                        && let Some(launch) = method.terminal_auth_command()
+                    {
+                        let fallback_cmd = thread.as_ref().and_then(|t| {
+                            if let ThreadKind::AcpAgent { id, .. } = &t.kind {
+                                this.agent_panel
+                                    .acp_registry
+                                    .iter()
+                                    .find(|a| a.id == *id)
+                                    .and_then(folio_extensions::infrastructure::acp_registry::resolve_installed_acp_command)
+                                    .map(|r| r.program.to_string_lossy().into_owned())
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(cmd) = launch.command.or(fallback_cmd) {
+                            let mut parts: Vec<String> = launch
+                                .env
+                                .into_iter()
+                                .map(|(k, v)| {
+                                    format!("{k}='{}'", v.replace('\'', "'\"'\"'"))
+                                })
+                                .collect();
+                            parts.push(
+                                folio_agent::infrastructure::threads::build_cli_launch_command(
+                                    &cmd,
+                                    &launch.args,
+                                    None,
+                                    None,
+                                ),
+                            );
+                            let full_cmd = parts.join(" ");
+                            this.launch_terminal_auth_command(&method.name, full_cmd, win, cx);
+                            return;
+                        }
+                    }
+
+                    let tid = thread.map(|t| t.id).unwrap_or_default();
                     if let Some(session) = this.acp_sessions.get(&tid) {
-                        let thread = this.agent_panel.current_thread_mut();
-                        thread.acp_connecting = true;
-                        thread.acp_auth_prompt = None;
+                        let thread_mut = this.agent_panel.current_thread_mut();
+                        thread_mut.acp_connecting = true;
+                        thread_mut.acp_auth_prompt = None;
                         session.authenticate(method_id);
                         cx.notify();
                     }
