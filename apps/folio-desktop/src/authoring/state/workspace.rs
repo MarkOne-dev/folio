@@ -5,7 +5,8 @@ use crate::authoring::preview::PreviewContent;
 use crate::authoring::project_search::search_workspace;
 use crate::shell::{FolioShell, SidebarMode};
 use folio_agent::application::migration::inspect_workspace_structure;
-use folio_agent::infrastructure::skills::discover_skills;
+use folio_agent::infrastructure::hooks::ensure_workspace_cli_hooks;
+use folio_agent::infrastructure::skills::{discover_skills, ensure_essential_folio_skills};
 use folio_authoring::typst::{
     inspect_style_typ, parse_style_typ,
 };
@@ -255,6 +256,9 @@ impl FolioShell {
         self.migration_banner_visible = !report.is_folio_compliant;
         self.migration_menu_open = false;
         self.agent_panel.skills = discover_skills(workspace.root());
+        if report.is_folio_compliant {
+            Self::provision_workspace_guardrails(workspace.root().to_path_buf(), cx);
+        }
         self.refresh_external_agents(cx);
         self.agent_panel
             .thread_store
@@ -287,6 +291,26 @@ impl FolioShell {
         }
 
         cx.notify();
+    }
+
+    fn provision_workspace_guardrails(ws_root: std::path::PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let installed = cx
+                .background_executor()
+                .spawn(async move {
+                    let _ = ensure_workspace_cli_hooks(&ws_root);
+                    let added = ensure_essential_folio_skills(&ws_root);
+                    (ws_root, added)
+                })
+                .await;
+            if !installed.1.is_empty() {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.agent_panel.skills = discover_skills(&installed.0);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn poll_workspace_watcher(&mut self, cx: &mut Context<Self>) {

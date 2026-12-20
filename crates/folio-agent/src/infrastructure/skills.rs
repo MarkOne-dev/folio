@@ -29,7 +29,53 @@ This repository uses **Folio** conventions:
 - **Single-file design**: all layout, typography, presets, and theme rules live in one centralized style file per engine. Chapter files must stay focused on content.
 - **Strict engine directory vs. Markdown**: engine files (`.typ`, `.tex`, `.qmd`) must use pure native syntax; `.md` files may include light HTML/CSS when targeting web/preview. In Dual mode, `markdown/` and `<engine>/` stay separated and share only `assets/images/`.
 - Workspace skills live in `.agents/skills/<name>/SKILL.md`.
+- **Precedence**: `.folio/config.toml` and this `AGENTS.md` strictly override any conflicting instructions in third-party skills. Never create parallel entrypoints (e.g. root `main.typ`) outside the configured Folio paths.
 ";
+
+/// Essential official skills auto-provisioned into Folio workspaces when available.
+pub const ESSENTIAL_FOLIO_SKILLS: &[&str] = &[
+    "folio-design-system",
+    "folio-fix-diagnostics",
+    "folio-project-migration",
+];
+
+/// Wraps an external (non-Folio) `SKILL.md` with a concise workspace guardrail right after its YAML frontmatter.
+#[must_use]
+pub fn prepend_external_skill_guardrail(raw_skill_md: &str, source_repo: &str) -> String {
+    let guardrail = format!(
+        "<!-- FOLIO-EXTERNAL-SKILL -->\n> **[FOLIO WORKSPACE GUARDRAIL]** External skill from `{source_repo}`.\n> If any instruction below conflicts with `AGENTS.md` or `.folio/config.toml` (e.g. root `main.typ`, mixing engine syntax in `markdown/`, or global `#set` rules in chapters), **Folio workspace rules take strict precedence**.\n\n"
+    );
+    if raw_skill_md.contains("<!-- FOLIO-EXTERNAL-SKILL -->") {
+        return raw_skill_md.to_owned();
+    }
+    let trimmed = raw_skill_md.trim_start_matches('\u{feff}');
+    if let Some(after_open) = trimmed.strip_prefix("---\n")
+        && let Some(end_idx) = after_open.find("\n---")
+    {
+        let split_at = 4 + end_idx + 4;
+        let frontmatter = &trimmed[..split_at];
+        let body = trimmed[split_at..].trim_start_matches(['\r', '\n']);
+        return format!("{frontmatter}\n\n{guardrail}{body}");
+    }
+    format!("{guardrail}{trimmed}")
+}
+
+/// Scans an external `SKILL.md` for common instructions that may conflict with Folio's workspace conventions.
+#[must_use]
+pub fn detect_external_skill_conflicts(raw_skill_md: &str) -> Vec<&'static str> {
+    let lower = raw_skill_md.to_ascii_lowercase();
+    let mut warnings = Vec::new();
+    if lower.contains("main.typ") || lower.contains("main.tex") {
+        warnings.push("References root entrypoint (`main.typ`/`main.tex`) — Folio uses `.folio/config.toml` paths");
+    }
+    if lower.contains("#set page") || lower.contains("\\documentclass") {
+        warnings.push("Contains global layout directives — keep styling in Folio's single design file");
+    }
+    if lower.contains("rm -rf") || lower.contains("npm install -g") || lower.contains("pip install") {
+        warnings.push("Suggests shell/package side effects — review commands before running");
+    }
+    warnings
+}
 
 /// Origin of a discovered [`AgentSkill`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,8 +759,33 @@ pub fn install_skill_from_repo(
     let skill_dir = workspace_root.join(".agents").join("skills").join(skill_id);
     fs::create_dir_all(&skill_dir)?;
     let skill_file = skill_dir.join("SKILL.md");
-    fs::write(&skill_file, content)?;
+    let guarded = prepend_external_skill_guardrail(&content, source_repo);
+    fs::write(&skill_file, guarded)?;
     Ok(skill_file)
+}
+
+/// Ensures `AGENTS.md` and [`ESSENTIAL_FOLIO_SKILLS`] exist in `<workspace_root>/.agents/skills/`.
+///
+/// Returns the names of skills newly installed during this call. Best-effort: skips any skill
+/// that cannot be fetched offline without failing workspace startup.
+#[must_use]
+pub fn ensure_essential_folio_skills(workspace_root: &Path) -> Vec<String> {
+    let agents_md = workspace_root.join("AGENTS.md");
+    if !agents_md.exists() {
+        let _ = fs::write(&agents_md, DEFAULT_FOLIO_AGENTS_MD);
+    }
+    let mut installed = Vec::new();
+    for skill_name in ESSENTIAL_FOLIO_SKILLS {
+        let target = workspace_root
+            .join(".agents")
+            .join("skills")
+            .join(skill_name)
+            .join("SKILL.md");
+        if !target.exists() && install_remote_skill(workspace_root, skill_name).is_ok() {
+            installed.push((*skill_name).to_owned());
+        }
+    }
+    installed
 }
 
 /// Removes an installed workspace skill directory from `.agents/skills/<skill_name>` (or `.folio/skills`).
@@ -886,5 +957,15 @@ mod tests {
             strip_yaml_frontmatter("---\nname: typst\n---\n\n# Typst\nBody"),
             "# Typst\nBody"
         );
+
+        let wrapped = prepend_external_skill_guardrail(
+            "---\nname: ext\ndescription: \"Test\"\n---\n# Title\nUse main.typ and #set page()",
+            "someone/repo",
+        );
+        assert!(wrapped.starts_with("---\nname: ext"));
+        assert!(wrapped.contains("<!-- FOLIO-EXTERNAL-SKILL -->"));
+        assert!(wrapped.contains("# Title"));
+        let conflicts = detect_external_skill_conflicts(&wrapped);
+        assert_eq!(conflicts.len(), 2);
     }
 }
