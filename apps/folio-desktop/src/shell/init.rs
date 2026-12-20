@@ -508,7 +508,7 @@ impl FolioShell {
         .detach();
 
         let preview_scroll = ScrollHandle::new();
-        let shell = Self {
+        let mut shell = Self {
             sidebar_open: true,
             sidebar_mode: SidebarMode::Explorer,
             preview_open: config.preview.open_by_default,
@@ -737,6 +737,7 @@ impl FolioShell {
             _file_find_sub: file_find_sub,
         };
         Self::refresh_acp_registry(cx);
+        shell.refresh_external_agents(cx);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()

@@ -11,7 +11,7 @@ use folio_agent::application::runtime::{AgentEvent, AgentTurnRequest, run_agent_
 use folio_agent::infrastructure::acp::{AcpSessionHandle, AcpSessionOptions};
 use folio_agent::infrastructure::skills::{discover_skills, scaffold_migration_skill};
 use folio_agent::infrastructure::threads::{
-    PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs,
+    PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs, probe_cli_version,
 };
 use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
 use folio_extensions::infrastructure::acp_registry::resolve_installed_acp_command;
@@ -30,10 +30,55 @@ impl FolioShell {
             && let Some(ws) = &self.workspace
         {
             self.agent_panel.skills = discover_skills(ws.root());
-            self.agent_panel.external_agents =
-                detect_external_agents(&self.config.agent.external_agents);
+            self.refresh_external_agents(cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_external_agents(&mut self, cx: &mut Context<Self>) {
+        self.agent_panel.external_agents =
+            detect_external_agents(&self.config.agent.external_agents);
+        let probes: Vec<(String, PathBuf)> = self
+            .agent_panel
+            .external_agents
+            .iter()
+            .filter_map(|a| {
+                a.resolved_path
+                    .as_ref()
+                    .map(|p| (a.command.clone(), p.clone()))
+            })
+            .collect();
+        if probes.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    probes
+                        .into_iter()
+                        .filter_map(|(cmd, path)| probe_cli_version(&path).map(|v| (cmd, v)))
+                        .collect::<Vec<(String, String)>>()
+                })
+                .await;
+            if results.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |shell, cx| {
+                for (cmd, ver) in results {
+                    if let Some(agent) = shell
+                        .agent_panel
+                        .external_agents
+                        .iter_mut()
+                        .find(|a| a.command == cmd)
+                    {
+                        agent.version = Some(ver);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn persist_active_agent_thread(&mut self) {

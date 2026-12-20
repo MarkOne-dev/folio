@@ -198,8 +198,7 @@ impl FolioShell {
                     .iter()
                     .find(|agent| agent.command == *command)
                     .and_then(|agent| agent.resolved_path.as_ref())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| command.clone());
+                    .map_or_else(|| command.clone(), |p| p.to_string_lossy().into_owned());
                 let custom = self
                     .config
                     .agent
