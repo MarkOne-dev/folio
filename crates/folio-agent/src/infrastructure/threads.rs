@@ -131,6 +131,17 @@ impl ThreadStore {
         self.save_default();
     }
 
+    /// Removes a persisted thread by ID and saves if found.
+    pub fn remove_thread(&mut self, id: &str) -> bool {
+        let before = self.threads.len();
+        self.threads.retain(|t| t.id != id);
+        let removed = self.threads.len() != before;
+        if removed {
+            self.save_default();
+        }
+        removed
+    }
+
     /// Groups all known workspaces and their threads (active workspace first).
     #[must_use]
     pub fn grouped_by_workspace(

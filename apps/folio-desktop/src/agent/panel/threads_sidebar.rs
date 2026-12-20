@@ -25,18 +25,21 @@ use gpui_kit::{
 use super::messages::render_chat_entry;
 use super::types::{AgentPanelState, AgentArgCb, AgentClickCb, AgentChatEntry, AgentDiffCb};
 
-#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn render_threads_sidebar_panel<V: 'static>(
     state: &AgentPanelState,
     active_workspace: Option<&std::path::Path>,
     on_select: AgentArgCb<String>,
+    on_delete: AgentArgCb<String>,
     on_new_in_ws: AgentArgCb<PathBuf>,
     on_resume_acp: AgentArgCb<AcpSessionSummary>,
     on_new_thread: AgentClickCb,
+    on_close_view: AgentClickCb,
     cx: &Context<V>,
 ) -> AnyElement {
     let active_thread_id = state.current_thread().map(|t| t.id.as_str());
     let on_select = Rc::new(on_select);
+    let on_delete = Rc::new(on_delete);
     let on_new_in_ws = Rc::new(on_new_in_ws);
     let on_resume_acp = Rc::new(on_resume_acp);
     let groups = state.thread_store.grouped_by_workspace(active_workspace);
@@ -111,7 +114,9 @@ pub fn render_threads_sidebar_panel<V: 'static>(
                     }
                 };
                 let cb = Rc::clone(&on_select);
+                let cb_del = Rc::clone(&on_delete);
                 let tid = thread.id.clone();
+                let tid_del = thread.id.clone();
                 group_el = group_el.child(
                     div()
                         .id(ElementId::Name(
@@ -151,10 +156,26 @@ pub fn render_threads_sidebar_panel<V: 'static>(
                         )
                         .child(
                             div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
                                 .flex_shrink_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format_relative_age(thread.updated_epoch_secs)),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format_relative_age(thread.updated_epoch_secs)),
+                                )
+                                .child(
+                                    Button::new(ElementId::Name(
+                                        format!("agent-persisted-del-{ws_idx}-{t_idx}").into(),
+                                    ))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .tooltip("Delete thread")
+                                    .on_click(move |_, win, app| cb_del(tid_del.clone(), win, app)),
+                                ),
                         ),
                 );
             }
@@ -226,10 +247,24 @@ pub fn render_threads_sidebar_panel<V: 'static>(
         .border_color(cx.theme().border)
         .child(
             div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(cx.theme().muted_foreground)
-                .child("Threads"),
+                .h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Button::new("agent-threads-back")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::ArrowLeft)
+                        .tooltip("Back to thread")
+                        .on_click(on_close_view),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Threads"),
+                ),
         )
         .child(
             Button::new("agent-threads-sidebar-new")

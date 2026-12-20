@@ -541,6 +541,9 @@ impl FolioShell {
                         .tooltip("Threads sidebar")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.agent_panel.threads_open = !this.agent_panel.threads_open;
+                            if this.agent_panel.threads_open {
+                                this.agent_panel.open = true;
+                            }
                             this.agent_panel.new_thread_menu_open = false;
                             this.agent_panel.settings_menu_open = false;
                             cx.notify();
