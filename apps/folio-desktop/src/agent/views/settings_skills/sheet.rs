@@ -234,7 +234,7 @@ fn build_skills_sh_web_button(id: &'static str, url: String) -> impl IntoElement
 
 fn build_adapt_button(
     id: &'static str,
-    skill_name: String,
+    _skill_name: String,
     shell_entity: Entity<FolioShell>,
 ) -> impl IntoElement {
     Button::new(id)
@@ -242,11 +242,10 @@ fn build_adapt_button(
         .small()
         .icon(Icon::new(LucideIcon::Wrench).xsmall())
         .label("Adapt to Folio")
-        .on_click(move |_, window, cx| {
-            let name = skill_name.clone();
-            window.close_sheet(cx);
+        .on_click(move |_, _, cx| {
             shell_entity.update(cx, |shell, cx| {
-                shell.adapt_skill_to_folio(&name, window, cx);
+                shell.adapt_prompt_preview_open = !shell.adapt_prompt_preview_open;
+                cx.notify();
             });
         })
 }
