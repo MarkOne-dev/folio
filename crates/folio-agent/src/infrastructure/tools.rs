@@ -13,6 +13,7 @@ use folio_kernel::{DocumentEngine as _, DocumentFormat, DocumentId, DocumentSnap
 use serde_json::{Value, json};
 
 use crate::AgentError;
+use crate::application::guardrails::{WritePolicyVerdict, validate_workspace_write};
 
 /// Snapshot of original file contents recorded before an agent turn edits the workspace.
 #[derive(Debug, Clone, Default)]
@@ -325,12 +326,21 @@ fn tool_write_file(
         .and_then(Value::as_str)
         .ok_or_else(|| "missing `content`".to_owned())?;
     let (rel, abs) = resolve_safe_rel_path(workspace_root, raw)?;
+    let warnings = match validate_workspace_write(workspace_root, &rel, content) {
+        WritePolicyVerdict::Allow { warnings } => warnings,
+        WritePolicyVerdict::Deny(reason) => return Err(reason),
+    };
     checkpoint.record_before_edit(workspace_root, &rel);
     if let Some(parent) = abs.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("mkdir failed: {err}"))?;
     }
     fs::write(&abs, content).map_err(|err| format!("write failed: {err}"))?;
-    Ok(format!("Wrote {} ({} bytes)", rel.display(), content.len()))
+    let mut msg = format!("Wrote {} ({} bytes)", rel.display(), content.len());
+    for w in warnings {
+        msg.push('\n');
+        msg.push_str(&w);
+    }
+    Ok(msg)
 }
 
 fn tool_edit_file(
@@ -355,10 +365,19 @@ fn tool_edit_file(
     if !existing.contains(target) {
         return Err(format!("target text not found in {}", rel.display()));
     }
-    checkpoint.record_before_edit(workspace_root, &rel);
     let updated = existing.replacen(target, replacement, 1);
+    let warnings = match validate_workspace_write(workspace_root, &rel, &updated) {
+        WritePolicyVerdict::Allow { warnings } => warnings,
+        WritePolicyVerdict::Deny(reason) => return Err(reason),
+    };
+    checkpoint.record_before_edit(workspace_root, &rel);
     fs::write(&abs, updated).map_err(|err| format!("write failed: {err}"))?;
-    Ok(format!("Updated {}", rel.display()))
+    let mut msg = format!("Updated {}", rel.display());
+    for w in warnings {
+        msg.push('\n');
+        msg.push_str(&w);
+    }
+    Ok(msg)
 }
 
 fn tool_search_text(workspace_root: &Path, args: &Value) -> Result<String, String> {

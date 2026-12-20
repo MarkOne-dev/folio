@@ -4,7 +4,8 @@ use crate::agent::state::{SkillDetailState, SkillsSettingsTab};
 use crate::icons::FolioIcon;
 use crate::shell::FolioShell;
 use folio_agent::infrastructure::skills::{
-    AgentSkill, SkillOrigin, format_installs_count, strip_yaml_frontmatter,
+    AgentSkill, SkillOrigin, detect_external_skill_conflicts, format_installs_count,
+    strip_yaml_frontmatter,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
@@ -294,6 +295,10 @@ impl FolioShell {
                 .and_then(|d| d.as_deref())
                 .map(str::to_owned);
             let detail_state = this.expanded_skill_bodies.get(&item.id);
+            let conflict_warnings = match detail_state {
+                Some(SkillDetailState::Loaded(raw)) => detect_external_skill_conflicts(raw),
+                _ => Vec::new(),
+            };
             let is_installed = this
                 .agent_panel
                 .skills
@@ -344,6 +349,33 @@ impl FolioShell {
                             .text_color(cx.theme().foreground)
                             .child(d),
                     )
+                })
+                .when(!conflict_warnings.is_empty(), |el| {
+                    let mut box_el = div()
+                        .w_full()
+                        .p_2p5()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().warning.opacity(0.45))
+                        .bg(cx.theme().warning.opacity(0.10))
+                        .v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().warning)
+                                .child("Folio Guardrail Notice (AGENTS.md takes precedence)"),
+                        );
+                    for w in conflict_warnings {
+                        box_el = box_el.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("• {w}")),
+                        );
+                    }
+                    el.child(box_el)
                 })
                 .child(render_skill_detail_markdown_area(
                     "skill-sheet-md-view",
