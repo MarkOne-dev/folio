@@ -308,6 +308,19 @@ pub fn save_cached_descriptions<S: std::hash::BuildHasher>(
     }
 }
 
+/// Strips leading YAML frontmatter (`--- ... ---`) from a `SKILL.md` document.
+#[must_use]
+pub fn strip_yaml_frontmatter(raw: &str) -> &str {
+    if let Some(rest) = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+        && let Some(end_idx) = rest.find("\n---")
+    {
+        return rest[end_idx + 4..].trim_start_matches(['\r', '\n']);
+    }
+    raw
+}
+
 /// Extracts `description:` from YAML frontmatter (`--- ... ---`) in the first chunk of a `SKILL.md`.
 #[must_use]
 pub fn extract_frontmatter_description(raw: &str) -> Option<String> {
@@ -863,5 +876,9 @@ mod tests {
             Some("Line one line two".to_owned())
         );
         assert_eq!(extract_frontmatter_description("No frontmatter"), None);
+        assert_eq!(
+            strip_yaml_frontmatter("---\nname: typst\n---\n\n# Typst\nBody"),
+            "# Typst\nBody"
+        );
     }
 }
