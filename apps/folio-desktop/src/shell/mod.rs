@@ -47,8 +47,8 @@ use crate::agent::panel::AgentPanelState;
 use crate::authoring::PaneEditor;
 use crate::authoring::file_tree::FileTree;
 use crate::authoring::new_project_modal::{
-    NewProjectActions, NewProjectEngineCallbacks, NewProjectLabels, NewProjectViewState,
-    RequiredEngineStatus, render_new_project_modal,
+    EngineProjectChoice, NewProjectActions, NewProjectEngineCallbacks, NewProjectLabels,
+    NewProjectViewState, RequiredEngineStatus, render_new_project_modal,
 };
 use crate::authoring::pane_tree::{DropPlacement, PaneId, PaneTab, PaneTree};
 use crate::authoring::pdf_studio::PdfStudioState;
@@ -84,6 +84,7 @@ pub struct FolioShell {
     pub(crate) new_project_name_input: Entity<InputState>,
     pub(crate) new_project_parent_dir: PathBuf,
     pub(crate) new_project_template_id: String,
+    pub(crate) new_project_architecture: folio_authoring::workspace::ProjectArchitecture,
     pub(crate) new_project_init_git: bool,
     pub(crate) new_project_error: Option<String>,
     pub(crate) new_project_engine_dropdown: Option<String>,
@@ -206,6 +207,7 @@ pub struct FolioShell {
     pub(crate) agent_poll_task: Option<Task<()>>,
     pub(crate) migration_banner_visible: bool,
     pub(crate) migration_menu_open: bool,
+    pub(crate) skills_drawer_open: bool,
     pub(crate) pdf_color_hex_input: Entity<InputState>,
     pub(crate) _pdf_color_hex_sub: Subscription,
     pub(crate) syncing_color_hex: bool,
@@ -613,10 +615,26 @@ impl Render for FolioShell {
                 create_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CREATE)),
                 cancel_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CANCEL)),
             };
-            let required_engine_ids = self
+            let required_engine_ids: Vec<&str> = self
                 .template_registry
                 .find(&self.new_project_template_id)
-                .map_or(&[][..], |t| t.required_engines());
+                .map_or_else(
+                    || vec![self.new_project_template_id.as_str()],
+                    |t| t.required_engines().to_vec(),
+                );
+            let extra_engines: Vec<EngineProjectChoice> = self
+                .engine_catalog
+                .iter()
+                .filter(|pkg| {
+                    self.template_registry.find(&pkg.id).is_none()
+                        && self.resolved_engine(&pkg.id).is_some()
+                })
+                .map(|pkg| EngineProjectChoice {
+                    id: pkg.id.clone(),
+                    title: pkg.name.clone(),
+                    subtitle: format!("Installed engine ({})", pkg.id),
+                })
+                .collect();
             let required_engines: Vec<RequiredEngineStatus<'_>> = required_engine_ids
                 .iter()
                 .map(|&engine_id| {
@@ -656,11 +674,14 @@ impl Render for FolioShell {
                 name_value: &name_value,
                 parent_dir: &self.new_project_parent_dir,
                 selected_template_id: &self.new_project_template_id,
+                architecture: self.new_project_architecture,
+                extra_engines: &extra_engines,
                 init_git: self.new_project_init_git,
                 error: self.new_project_error.as_deref(),
                 required_engines: &required_engines,
             };
             let this_for_tpl = cx.entity();
+            let this_for_arch = cx.entity();
             let this_for_dd = cx.entity();
             let this_for_ver = cx.entity();
             let this_for_eng = cx.entity();
@@ -675,6 +696,13 @@ impl Render for FolioShell {
                         cx.notify();
                     });
                 },
+                select_architecture: Box::new(move |arch, _: &mut Window, cx: &mut App| {
+                    this_for_arch.update(cx, |shell, cx| {
+                        shell.new_project_architecture = arch;
+                        shell.new_project_error = None;
+                        cx.notify();
+                    });
+                }),
                 browse_location: cx.listener(Self::browse_new_project_dir),
                 create: cx.listener(Self::create_new_project),
                 close: cx.listener(Self::close_new_project_modal),

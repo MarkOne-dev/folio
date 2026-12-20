@@ -9,7 +9,10 @@ use folio_agent::infrastructure::skills::discover_skills;
 use folio_authoring::typst::{
     inspect_style_typ, parse_style_typ,
 };
-use folio_authoring::workspace::{Workspace, WorkspaceEvent, WorkspaceWatcher, scaffold_project};
+use folio_authoring::workspace::{
+    ProjectArchitecture, Workspace, WorkspaceEvent, WorkspaceWatcher,
+    scaffold_project_with_architecture,
+};
 use folio_kernel::{
     DocumentId,
 };
@@ -128,13 +131,29 @@ impl FolioShell {
 
     pub(crate) fn create_new_project(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_project_name_input.read(cx).value().to_string();
-        let Some(template) = self.template_registry.find(&self.new_project_template_id) else {
-            return;
+        let engine_id = self.new_project_template_id.clone();
+        let engine_name = self
+            .template_registry
+            .find(&engine_id)
+            .map(|t| t.title().to_owned())
+            .or_else(|| {
+                self.engine_catalog
+                    .iter()
+                    .find(|p| p.id == engine_id)
+                    .map(|p| p.name.clone())
+            })
+            .unwrap_or_else(|| engine_id.clone());
+        let architecture = match engine_id.as_str() {
+            "dual" | "hybrid" | "markdown" => ProjectArchitecture::Native,
+            _ => self.new_project_architecture,
         };
-        match scaffold_project(
+        match scaffold_project_with_architecture(
             &self.new_project_parent_dir,
             &name,
-            template,
+            &engine_id,
+            &engine_name,
+            architecture,
+            &self.template_registry,
             self.new_project_init_git,
         ) {
             Ok(result) => {

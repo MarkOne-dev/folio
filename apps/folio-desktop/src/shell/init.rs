@@ -8,7 +8,7 @@ use folio_authoring::engines::generic_cli::{
     CliEngineDescriptor, CliInputMode, CliOutputKind, GenericCliEngine,
 };
 use folio_authoring::runtime::{EngineRegistry, spawn_runtime};
-use folio_authoring::workspace::TemplateRegistry;
+use folio_authoring::workspace::{ProjectArchitecture, TemplateRegistry};
 use folio_extensions::infrastructure::engine_registry::{
     EngineInputMode, EngineOutputKind, load_cached_engine_catalog, resolve_active_engine,
 };
@@ -518,6 +518,7 @@ impl FolioShell {
             new_project_name_input,
             new_project_parent_dir,
             new_project_template_id: "typst".to_owned(),
+            new_project_architecture: ProjectArchitecture::Native,
             new_project_init_git: true,
             new_project_error: None,
             new_project_engine_dropdown: None,
@@ -641,6 +642,7 @@ impl FolioShell {
             agent_poll_task: None,
             migration_banner_visible: false,
             migration_menu_open: false,
+            skills_drawer_open: false,
             pdf_color_hex_input,
             _pdf_color_hex_sub: pdf_color_hex_sub,
             syncing_color_hex: false,

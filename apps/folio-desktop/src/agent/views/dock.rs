@@ -423,17 +423,13 @@ impl FolioShell {
         let signals = self.build_skill_context_signals(workspace_files);
         let suggestions = suggest_contextual_skills(&signals);
 
-        let mut bar = div()
-            .w_full()
+        let mut chips = div()
+            .flex_1()
+            .min_w_0()
             .h_flex()
             .flex_wrap()
             .items_center()
             .gap_1p5()
-            .px_2p5()
-            .py_1p5()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().secondary.opacity(0.45))
             .child(
                 div()
                     .h_flex()
@@ -448,7 +444,7 @@ impl FolioShell {
         for (idx, suggestion) in suggestions.into_iter().enumerate() {
             let skill_name = suggestion.skill_name;
             let prompt = suggestion.prompt;
-            bar = bar.child(
+            chips = chips.child(
                 Button::new(ElementId::Name(format!("ctx-skill-chip-{idx}").into()))
                     .outline()
                     .xsmall()
@@ -468,7 +464,148 @@ impl FolioShell {
             );
         }
 
-        bar.into_any_element()
+        let skills_count = self.agent_panel.skills.len();
+        let skills_btn = Button::new("agent-toggle-skills-drawer")
+            .xsmall()
+            .icon(Icon::new(LucideIcon::BookOpen).xsmall())
+            .label(format!("Skills ({skills_count})"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.skills_drawer_open = !this.skills_drawer_open;
+                if this.skills_drawer_open
+                    && let Some(ws) = &this.workspace
+                {
+                    this.agent_panel.skills = discover_skills(ws.root());
+                }
+                cx.notify();
+            }));
+        let skills_btn = if self.skills_drawer_open {
+            skills_btn.primary()
+        } else {
+            skills_btn.ghost()
+        };
+
+        let bar = div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary.opacity(0.45))
+            .child(chips)
+            .child(skills_btn);
+
+        let drawer = self
+            .skills_drawer_open
+            .then(|| self.render_skills_drawer(cx));
+
+        div()
+            .w_full()
+            .v_flex()
+            .child(bar)
+            .when_some(drawer, gpui_kit::gpui::ParentElement::child)
+            .into_any_element()
+    }
+
+    fn render_skills_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ws_root = self.workspace.as_ref().map(Workspace::root);
+        let mut list = div()
+            .id("workspace-skills-drawer-list")
+            .w_full()
+            .max_h(px(220.0))
+            .overflow_y_scroll()
+            .v_flex()
+            .gap_1()
+            .p_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover);
+
+        for (idx, skill) in self.agent_panel.skills.iter().enumerate() {
+            let is_active = self.agent_panel.active_skill.as_deref() == Some(skill.name.as_str());
+            let scope = match (&skill.path, ws_root) {
+                (Some(p), Some(root)) if p.starts_with(root) => "Workspace",
+                (Some(_), _) => "Global",
+                (None, _) => "Built-in",
+            };
+            let skill_name = skill.name.clone();
+            let is_builtin = skill.builtin;
+            let has_disk_path = skill.path.is_some();
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("ws-skill-row-{idx}").into()))
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(if is_active { cx.theme().primary } else { cx.theme().border })
+                    .bg(if is_active { cx.theme().secondary } else { cx.theme().background })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_builtin
+                            && !has_disk_path
+                            && let Some(ws) = &mut this.workspace
+                        {
+                            let _ = scaffold_builtin_skill(ws.root(), &skill_name);
+                            let _ = ws.refresh_index();
+                            this.agent_panel.skills = discover_skills(ws.root());
+                        }
+                        this.agent_panel.active_skill =
+                            if this.agent_panel.active_skill.as_deref() == Some(skill_name.as_str())
+                            {
+                                None
+                            } else {
+                                Some(skill_name.clone())
+                            };
+                        this.skills_drawer_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(skill.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(skill.description.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().primary)
+                            .child(scope),
+                    ),
+            );
+        }
+        list.child(
+            div()
+                .pt_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Install more via: npx skills add MarkOne-dev/folio-skills"),
+        )
+        .into_any_element()
     }
 
     pub(crate) fn render_threads_dock(&self, cx: &mut Context<Self>) -> AnyElement {
