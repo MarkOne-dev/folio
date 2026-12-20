@@ -195,13 +195,13 @@ pub(super) fn try_create_session(
         Ok(resp) => emit_session_ready(&resp, None, capabilities, event_tx),
         Err(err) => {
             let msg = err.to_string();
-            if auth_methods.is_empty() && !super::actor::is_acp_auth_error(&msg) {
-                let _ = event_tx.send(AgentEvent::Error(msg));
-            } else {
+            if super::actor::is_acp_auth_error(&msg) {
                 let _ = event_tx.send(AgentEvent::AcpAuthRequired {
                     agent_name: agent_name.to_owned(),
                     methods: auth_methods.to_vec(),
                 });
+            } else {
+                let _ = event_tx.send(AgentEvent::Error(msg));
             }
             None
         }
