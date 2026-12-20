@@ -110,27 +110,55 @@ pub fn build_structure_repair_prompt(workspace_root: &Path) -> String {
     prompt
 }
 
+/// Target language for generated agent prompts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PromptLocale {
+    /// English prompt.
+    #[default]
+    En,
+    /// Spanish prompt.
+    Es,
+}
+
 /// Builds a targeted prompt asking the active agent to adapt an installed external `SKILL.md`
 /// to match `.folio/config.toml` and `AGENTS.md` without losing its technical examples.
 #[must_use]
 pub fn build_adapt_skill_prompt(workspace_root: &Path, skill_name: &str) -> String {
+    build_adapt_skill_prompt_for_locale(workspace_root, skill_name, PromptLocale::En)
+}
+
+/// Locale-aware variant of [`build_adapt_skill_prompt`] supporting English and Spanish.
+#[must_use]
+pub fn build_adapt_skill_prompt_for_locale(
+    workspace_root: &Path,
+    skill_name: &str,
+    locale: PromptLocale,
+) -> String {
     let config_hint = fs::read_to_string(workspace_root.join(".folio").join("config.toml"))
-        .map(|raw| {
-            raw.lines()
-                .take(20)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
+        .map(|raw| raw.lines().take(20).collect::<Vec<_>>().join("\n"))
         .unwrap_or_default();
-    let mut prompt = format!(
-        "Adapt the installed external skill `.agents/skills/{skill_name}/SKILL.md` to Folio's workspace rules (`AGENTS.md` and `.folio/config.toml`).\n\
-         Requirements:\n\
-         1. Preserve the YAML frontmatter (`name` and `description`) intact.\n\
-         2. Keep all useful language/syntax examples, but update any conflicting instructions (e.g. root `main.typ`/`main.tex`, inline `#set page(...)` in chapters, or mixing `markdown/` and engine directories) to match Folio's configured paths and single-file design.\n\
-         3. Only edit `.agents/skills/{skill_name}/SKILL.md`."
-    );
+    let mut prompt = match locale {
+        PromptLocale::En => format!(
+            "Adapt the installed external skill `.agents/skills/{skill_name}/SKILL.md` to Folio's workspace rules (`AGENTS.md` and `.folio/config.toml`).\n\
+             Requirements:\n\
+             1. Preserve the YAML frontmatter (`name` and `description`) intact.\n\
+             2. Keep all useful language/syntax examples, but update any conflicting instructions (e.g. root `main.typ`/`main.tex`, inline `#set page(...)` in chapters, or mixing `markdown/` and engine directories) to match Folio's configured paths and single-file design.\n\
+             3. Only edit `.agents/skills/{skill_name}/SKILL.md`."
+        ),
+        PromptLocale::Es => format!(
+            "Adapta la skill externa instalada `.agents/skills/{skill_name}/SKILL.md` a las reglas del workspace de Folio (`AGENTS.md` y `.folio/config.toml`).\n\
+             Requisitos:\n\
+             1. Conserva intacto el frontmatter YAML (`name` y `description`).\n\
+             2. Mantén todos los ejemplos útiles de sintaxis, pero actualiza las instrucciones conflictivas (por ej. `main.typ`/`main.tex` en raíz, `#set page(...)` en capítulos o mezclar `markdown/` con directorios de motor) para usar las rutas de `.folio/config.toml` y el archivo único de diseño.\n\
+             3. Edita únicamente `.agents/skills/{skill_name}/SKILL.md`."
+        ),
+    };
     if !config_hint.trim().is_empty() {
-        prompt.push_str("\n\nActive `.folio/config.toml`:\n```toml\n");
+        let heading = match locale {
+            PromptLocale::En => "\n\nActive `.folio/config.toml`:\n```toml\n",
+            PromptLocale::Es => "\n\n`.folio/config.toml` activo:\n```toml\n",
+        };
+        prompt.push_str(heading);
         prompt.push_str(&config_hint);
         prompt.push_str("\n```");
     }
@@ -307,6 +335,8 @@ mod tests {
         let adapt = build_adapt_skill_prompt(&temp, "typst");
         assert!(adapt.contains(".agents/skills/typst/SKILL.md"));
         assert!(adapt.contains("Preserve the YAML frontmatter"));
+        let adapt_es = build_adapt_skill_prompt_for_locale(&temp, "typst", PromptLocale::Es);
+        assert!(adapt_es.contains("Conserva intacto el frontmatter YAML"));
 
         let _ = fs::remove_dir_all(&temp);
     }

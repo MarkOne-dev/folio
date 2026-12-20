@@ -4,7 +4,7 @@ use crate::agent::state::SkillDetailState;
 use crate::authoring::file_tree::FileTree;
 use crate::shell::FolioShell;
 use folio_agent::application::guardrails::{
-    WorkspaceGuardSnapshot, build_adapt_skill_prompt, build_structure_repair_prompt,
+    WorkspaceGuardSnapshot, build_adapt_skill_prompt_for_locale, build_structure_repair_prompt,
 };
 use folio_agent::application::migration::inspect_workspace_structure;
 use folio_agent::infrastructure::skills::{
@@ -363,7 +363,11 @@ impl FolioShell {
         let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
             return;
         };
-        let prompt = build_adapt_skill_prompt(&ws_root, skill_name);
+        let prompt = build_adapt_skill_prompt_for_locale(
+            &ws_root,
+            skill_name,
+            self.adapt_prompt_locale,
+        );
         self.dispatch_prompt_to_active_agent(prompt, Some(skill_name.to_owned()), window, cx);
     }
 
