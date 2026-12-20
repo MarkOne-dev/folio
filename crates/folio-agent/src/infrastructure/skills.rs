@@ -315,17 +315,69 @@ pub fn extract_frontmatter_description(raw: &str) -> Option<String> {
         .strip_prefix("---\n")
         .or_else(|| raw.strip_prefix("---\r\n"))?;
     let frontmatter = rest.split("\n---").next().unwrap_or(rest);
-    for line in frontmatter.lines() {
+    let lines: Vec<&str> = frontmatter.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
         if let Some((k, v)) = line.split_once(':')
             && k.trim() == "description"
         {
-            let val = v.trim().trim_matches('"').trim_matches('\'').trim();
+            let trimmed = v.trim();
+            if matches!(trimmed, ">" | "|-" | "|+" | "|") || trimmed == ">-" {
+                let mut parts = Vec::new();
+                for cont in lines.iter().skip(idx + 1) {
+                    if cont.starts_with(' ') || cont.starts_with('\t') {
+                        let t = cont.trim();
+                        if !t.is_empty() {
+                            parts.push(t);
+                        }
+                    } else if !cont.trim().is_empty() {
+                        break;
+                    }
+                }
+                if !parts.is_empty() {
+                    return Some(parts.join(" "));
+                }
+                return None;
+            }
+            let val = trimmed.trim_matches('"').trim_matches('\'').trim();
             if !val.is_empty() {
                 return Some(val.to_owned());
             }
         }
     }
     None
+}
+
+/// Fetches the full `SKILL.md` content for a `skills.sh` repository entry (for detail preview).
+///
+/// # Errors
+///
+/// Returns [`AgentError::Io`] if no `SKILL.md` can be fetched.
+pub fn fetch_full_skill_markdown(
+    source_repo: &str,
+    skill_id: &str,
+) -> Result<String, AgentError> {
+    let client = http_client(6)?;
+    let candidates = [
+        format!("https://raw.githubusercontent.com/{source_repo}/main/skills/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/main/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/main/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/master/skills/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/master/{skill_id}/SKILL.md"),
+        format!("https://raw.githubusercontent.com/{source_repo}/master/SKILL.md"),
+    ];
+    for url in candidates {
+        if let Ok(resp) = client.get(&url).send()
+            && resp.status().is_success()
+            && let Ok(text) = resp.text()
+            && !text.trim().is_empty()
+        {
+            return Ok(text);
+        }
+    }
+    Err(AgentError::Io(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("Could not fetch SKILL.md for {source_repo}/{skill_id}"),
+    )))
 }
 
 /// Fetches only the first 2 KB of `SKILL.md` for a `skills.sh` item to extract its `description`.
@@ -805,6 +857,10 @@ mod tests {
         assert_eq!(
             extract_frontmatter_description("---\nname: typst\ndescription: \"Typst helper\"\n---\n# Body"),
             Some("Typst helper".to_owned())
+        );
+        assert_eq!(
+            extract_frontmatter_description("---\nname: slides\ndescription: >\n  Line one\n  line two\n---\n# Body"),
+            Some("Line one line two".to_owned())
         );
         assert_eq!(extract_frontmatter_description("No frontmatter"), None);
     }

@@ -7,10 +7,10 @@ use crate::authoring::file_tree::FileTree;
 use crate::shell::FolioShell;
 use crate::vcs::ActiveDiff;
 use folio_agent::infrastructure::skills::{
-    SkillsShSearchItem, discover_skills, fetch_popular_skills_sh,
-    hydrate_skills_sh_descriptions_batch, install_remote_skill, install_skill_from_repo,
-    remove_workspace_skill, save_cached_descriptions, scaffold_migration_skill, search_skills_sh,
-    sync_remote_skills_manifest,
+    FOLIO_SKILLS_REPO, SkillsShSearchItem, discover_skills, fetch_full_skill_markdown,
+    fetch_popular_skills_sh, hydrate_skills_sh_descriptions_batch, install_remote_skill,
+    install_skill_from_repo, remove_workspace_skill, save_cached_descriptions,
+    scaffold_migration_skill, search_skills_sh, sync_remote_skills_manifest,
 };
 use folio_agent::infrastructure::threads::{
     PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs, probe_cli_version,
@@ -153,6 +153,40 @@ impl FolioShell {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn toggle_skill_detail(
+        &mut self,
+        key: String,
+        source_repo: Option<String>,
+        skill_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.expanded_skill_id.as_deref() == Some(key.as_str()) {
+            self.expanded_skill_id = None;
+            cx.notify();
+            return;
+        }
+        self.expanded_skill_id = Some(key.clone());
+        cx.notify();
+
+        if self.expanded_skill_bodies.contains_key(&key) {
+            return;
+        }
+        let repo = source_repo.unwrap_or_else(|| FOLIO_SKILLS_REPO.to_owned());
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_full_skill_markdown(&repo, &skill_id) })
+                .await;
+            if let Ok(markdown) = res {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.expanded_skill_bodies.insert(key, markdown);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn search_skills_sh_catalog(&mut self, cx: &mut Context<Self>) {

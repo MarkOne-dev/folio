@@ -661,6 +661,8 @@ impl FolioShell {
             skills_sh_results: Vec::new(),
             skills_sh_descriptions:
                 folio_agent::infrastructure::skills::load_cached_descriptions(),
+            expanded_skill_id: None,
+            expanded_skill_bodies: HashMap::new(),
             skills_sh_searching: false,
             skills_sh_installing: BTreeSet::new(),
             skills_sh_status: None,
