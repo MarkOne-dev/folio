@@ -7,8 +7,9 @@ use crate::authoring::file_tree::FileTree;
 use crate::shell::FolioShell;
 use crate::vcs::ActiveDiff;
 use folio_agent::infrastructure::skills::{
-    SkillsShSearchItem, discover_skills, fetch_popular_skills_sh, install_remote_skill,
-    install_skill_from_repo, remove_workspace_skill, scaffold_migration_skill, search_skills_sh,
+    SkillsShSearchItem, discover_skills, fetch_popular_skills_sh,
+    hydrate_skills_sh_descriptions_batch, install_remote_skill, install_skill_from_repo,
+    remove_workspace_skill, save_cached_descriptions, scaffold_migration_skill, search_skills_sh,
     sync_remote_skills_manifest,
 };
 use folio_agent::infrastructure::threads::{
@@ -101,6 +102,34 @@ impl FolioShell {
                 if shell.skills_sh_results.is_empty() && !popular.is_empty() {
                     shell.skills_sh_results = popular;
                 }
+                shell.hydrate_skills_sh_descriptions(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn hydrate_skills_sh_descriptions(&self, cx: &mut Context<Self>) {
+        let missing: Vec<SkillsShSearchItem> = self
+            .skills_sh_results
+            .iter()
+            .filter(|item| !self.skills_sh_descriptions.contains_key(&item.id))
+            .take(12)
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_executor()
+                .spawn(async move { hydrate_skills_sh_descriptions_batch(&missing, 12) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                for (id, desc) in fetched {
+                    shell.skills_sh_descriptions.insert(id, desc);
+                }
+                save_cached_descriptions(&shell.skills_sh_descriptions);
                 cx.notify();
             });
         })
@@ -134,6 +163,7 @@ impl FolioShell {
             cx.notify();
             return;
         }
+        self.skills_settings_tab = crate::agent::state::SkillsSettingsTab::SkillsSh;
         self.skills_sh_searching = true;
         self.skills_sh_status = None;
         cx.notify();
@@ -150,6 +180,7 @@ impl FolioShell {
                             shell.skills_sh_status = Some("No skills found on skills.sh.".to_owned());
                         }
                         shell.skills_sh_results = items;
+                        shell.hydrate_skills_sh_descriptions(cx);
                     }
                     Err(err) => {
                         shell.skills_sh_status = Some(format!("skills.sh search failed: {err}"));

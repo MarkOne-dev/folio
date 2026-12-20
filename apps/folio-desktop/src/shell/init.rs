@@ -258,7 +258,16 @@ impl FolioShell {
         let acp_registry_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search ACP agents…"));
         let skills_sh_query_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search skills.sh (e.g. typst, latex, academic)…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter skills or search skills.sh…"));
+        let skills_sh_filter_sub = cx.subscribe(
+            &skills_sh_query_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.skills_sh_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let acp_mcp_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name (e.g. docs)"));
         let acp_mcp_target_input = cx.new(|cx| {
@@ -645,8 +654,13 @@ impl FolioShell {
             migration_banner_visible: false,
             migration_menu_open: false,
             skills_drawer_open: false,
+            skills_settings_tab: crate::agent::state::SkillsSettingsTab::default(),
             skills_sh_query_input,
+            _skills_sh_filter_sub: skills_sh_filter_sub,
+            skills_sh_filter: String::new(),
             skills_sh_results: Vec::new(),
+            skills_sh_descriptions:
+                folio_agent::infrastructure::skills::load_cached_descriptions(),
             skills_sh_searching: false,
             skills_sh_installing: BTreeSet::new(),
             skills_sh_status: None,

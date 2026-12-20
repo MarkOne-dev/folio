@@ -15,3 +15,11 @@ pub(crate) enum AgentSettingsTab {
     AcpRegistry,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SkillsSettingsTab {
+    #[default]
+    Installed,
+    FolioOfficial,
+    SkillsSh,
+}
+
