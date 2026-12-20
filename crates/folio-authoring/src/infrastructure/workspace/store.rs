@@ -56,6 +56,8 @@ pub struct Workspace {
     root: PathBuf,
     entries: BTreeMap<DocumentId, DocumentEntry>,
     assets: BTreeSet<PathBuf>,
+    other_files: BTreeSet<PathBuf>,
+    directories: BTreeSet<PathBuf>,
     buffers: BTreeMap<DocumentId, DocumentBuffer>,
 }
 
@@ -76,6 +78,8 @@ impl Workspace {
             root: canonical_root,
             entries: BTreeMap::new(),
             assets: BTreeSet::new(),
+            other_files: BTreeSet::new(),
+            directories: BTreeSet::new(),
             buffers: BTreeMap::new(),
         };
         workspace.refresh_index()?;
@@ -96,9 +100,19 @@ impl Workspace {
     pub fn refresh_index(&mut self) -> Result<(), WorkspaceError> {
         let mut discovered = BTreeMap::new();
         let mut assets = BTreeSet::new();
-        self.walk_dir(&self.root.clone(), &mut discovered, &mut assets)?;
+        let mut other_files = BTreeSet::new();
+        let mut directories = BTreeSet::new();
+        self.walk_dir(
+            &self.root.clone(),
+            &mut discovered,
+            &mut assets,
+            &mut other_files,
+            &mut directories,
+        )?;
         self.entries = discovered;
         self.assets = assets;
+        self.other_files = other_files;
+        self.directories = directories;
         Ok(())
     }
 
@@ -107,6 +121,8 @@ impl Workspace {
         dir: &Path,
         discovered: &mut BTreeMap<DocumentId, DocumentEntry>,
         assets: &mut BTreeSet<PathBuf>,
+        other_files: &mut BTreeSet<PathBuf>,
+        directories: &mut BTreeSet<PathBuf>,
     ) -> Result<(), WorkspaceError> {
         for item in fs::read_dir(dir)? {
             let item = item?;
@@ -119,7 +135,10 @@ impl Workspace {
                 {
                     continue;
                 }
-                self.walk_dir(&path, discovered, assets)?;
+                if let Ok(relative) = path.strip_prefix(&self.root) {
+                    directories.insert(relative.to_path_buf());
+                }
+                self.walk_dir(&path, discovered, assets, other_files, directories)?;
             } else if file_type.is_file() {
                 if path
                     .file_name()
@@ -141,10 +160,12 @@ impl Workspace {
                             },
                         );
                     }
-                } else if is_image_asset_path(&path)
-                    && let Ok(relative) = path.strip_prefix(&self.root)
-                {
-                    assets.insert(relative.to_path_buf());
+                } else if is_image_asset_path(&path) {
+                    if let Ok(relative) = path.strip_prefix(&self.root) {
+                        assets.insert(relative.to_path_buf());
+                    }
+                } else if let Ok(relative) = path.strip_prefix(&self.root) {
+                    other_files.insert(relative.to_path_buf());
                 }
             }
         }
@@ -159,6 +180,16 @@ impl Workspace {
     /// Returns all discovered image asset relative paths in deterministic order.
     pub fn asset_paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.assets.iter()
+    }
+
+    /// Returns all other non-ignored workspace file paths (configs, PDFs, dotfiles, etc.).
+    pub fn other_file_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.other_files.iter()
+    }
+
+    /// Returns all non-ignored directory paths in the workspace (including empty folders).
+    pub fn directory_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.directories.iter()
     }
 
     /// Opens a document from disk into an in-memory [`DocumentBuffer`], returning its id.

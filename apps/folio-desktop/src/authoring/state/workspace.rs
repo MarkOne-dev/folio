@@ -275,14 +275,7 @@ impl FolioShell {
         self.workspace = Some(workspace);
         self.sync_active_engine_paths();
         if let Some(ws) = &self.workspace {
-            let entries = ws
-                .entries()
-                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
-                .chain(
-                    ws.asset_paths()
-                        .map(|path| (DocumentId::from_path(path), path.clone())),
-                );
-            let tree = FileTree::from_entries(entries);
+            let tree = FileTree::from_workspace(ws);
             self.expanded_dirs = tree.all_dir_paths();
             self.file_tree = tree;
         }
@@ -454,14 +447,7 @@ impl FolioShell {
         if let Some(ws) = &mut self.workspace {
             if needs_tree_refresh {
                 let _ = ws.refresh_index();
-                let entries = ws
-                    .entries()
-                    .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
-                    .chain(
-                        ws.asset_paths()
-                            .map(|path| (DocumentId::from_path(path), path.clone())),
-                    );
-                self.file_tree = FileTree::from_entries(entries);
+                self.file_tree = FileTree::from_workspace(ws);
                 let report = inspect_workspace_structure(ws.root());
                 self.migration_banner_visible = !report.is_folio_compliant;
                 if report.is_folio_compliant
@@ -579,14 +565,7 @@ impl FolioShell {
         self.poll_workspace_watcher(cx);
         let reloaded_docs = if let Some(ws) = &mut self.workspace {
             let _ = ws.refresh_index();
-            let entries = ws
-                .entries()
-                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
-                .chain(
-                    ws.asset_paths()
-                        .map(|path| (DocumentId::from_path(path), path.clone())),
-                );
-            self.file_tree = FileTree::from_entries(entries);
+            self.file_tree = FileTree::from_workspace(ws);
             ws.reload_all_clean_buffers()
         } else {
             Vec::new()

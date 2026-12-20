@@ -55,6 +55,33 @@ impl FileTree {
         tree
     }
 
+    /// Builds a complete explorer tree from a [`folio_authoring::workspace::Workspace`],
+    /// including supported documents, image assets, all other workspace files, and empty directories.
+    #[must_use]
+    pub fn from_workspace(ws: &folio_authoring::workspace::Workspace) -> Self {
+        let mut tree = Self::default();
+        for dir in ws.directory_paths() {
+            tree.insert_dir(dir);
+        }
+        for entry in ws.entries() {
+            tree.insert(entry.id().clone(), entry.relative_path().to_path_buf());
+        }
+        for path in ws.asset_paths().chain(ws.other_file_paths()) {
+            tree.insert(DocumentId::from_path(path), path.clone());
+        }
+        tree
+    }
+
+    fn insert_dir(&mut self, rel_dir: &Path) {
+        let mut current = &mut self.root;
+        for component in rel_dir.components() {
+            if let Component::Normal(name) = component {
+                let seg = name.to_string_lossy().into_owned();
+                current = current.dirs.entry(seg).or_default();
+            }
+        }
+    }
+
     fn insert(&mut self, id: DocumentId, rel_path: PathBuf) {
         let parts: Vec<String> = rel_path
             .components()
