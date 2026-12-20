@@ -214,6 +214,8 @@ pub struct FolioShell {
     pub(crate) skills_sh_filter: String,
     pub(crate) skills_sh_results: Vec<folio_agent::infrastructure::skills::SkillsShSearchItem>,
     pub(crate) skills_sh_descriptions: HashMap<String, Option<String>>,
+    pub(crate) expanded_skill_id: Option<String>,
+    pub(crate) expanded_skill_bodies: HashMap<String, String>,
     pub(crate) skills_sh_searching: bool,
     pub(crate) skills_sh_installing: BTreeSet<String>,
     pub(crate) skills_sh_status: Option<String>,
