@@ -228,6 +228,7 @@ pub fn render_agent_panel<V: 'static>(
     let run_slash_rc = Rc::new(callbacks.run_slash_command);
     let auth_acp_rc = Rc::new(callbacks.authenticate_acp);
     let login_term_rc = Rc::new(callbacks.login_acp_terminal);
+    let cancel_acp_rc = Rc::new(callbacks.cancel_acp_connect);
     let select_acp_model_rc = Rc::new(callbacks.select_acp_model);
     let select_acp_mode_rc = Rc::new(callbacks.select_acp_mode);
     let copy_text_rc = Rc::new(callbacks.copy_text);
@@ -369,22 +370,40 @@ pub fn render_agent_panel<V: 'static>(
         let assistant_label_owned = assistant_label;
         let pulse_tick = state.pulse_tick;
 
+        let cancel_acp = Rc::clone(&cancel_acp_rc);
         MessageScroller::new("agent-feed-scroller", scroller.clone(), move |row_idx, _win, app| {
             let Some(row) = rows_rc.get(row_idx) else {
                 return div().into_any_element();
             };
             let content = match row {
-                AgentFeedRow::AcpConnecting(title) => div()
-                    .w_full()
-                    .p_3()
-                    .rounded(app.theme().radius)
-                    .border_1()
-                    .border_color(app.theme().border)
-                    .bg(app.theme().background)
-                    .text_xs()
-                    .text_color(app.theme().muted_foreground)
-                    .child(format!("Connecting to {title}…"))
-                    .into_any_element(),
+                AgentFeedRow::AcpConnecting(title) => {
+                    let cancel_cb = Rc::clone(&cancel_acp);
+                    div()
+                        .w_full()
+                        .p_3()
+                        .rounded(app.theme().radius)
+                        .border_1()
+                        .border_color(app.theme().border)
+                        .bg(app.theme().background)
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(app.theme().muted_foreground)
+                                .child(format!("Connecting to {title}…")),
+                        )
+                        .child(
+                            Button::new("acp-connect-cancel")
+                                .outline()
+                                .xsmall()
+                                .label("Cancel")
+                                .on_click(move |ev, win, app| cancel_cb(ev, win, app)),
+                        )
+                        .into_any_element()
+                }
                 AgentFeedRow::AcpAuthPrompt {
                     agent_name,
                     methods,

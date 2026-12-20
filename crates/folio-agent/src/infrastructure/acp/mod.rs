@@ -12,7 +12,7 @@ mod updates;
 
 use std::path::{Path, PathBuf};
 use std::process::ChildStdin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -62,6 +62,7 @@ pub struct AcpSessionHandle {
     /// Shared cancellation flag for an active prompt turn.
     pub cancelled: Arc<AtomicBool>,
     active_writer: ActiveSessionWriter,
+    child_pid: Arc<AtomicU32>,
 }
 
 impl AcpSessionHandle {
@@ -99,6 +100,8 @@ impl AcpSessionHandle {
         let cancel_clone = Arc::clone(&cancelled);
         let active_writer: ActiveSessionWriter = Arc::new(Mutex::new(None));
         let writer_clone = Arc::clone(&active_writer);
+        let child_pid = Arc::new(AtomicU32::new(0));
+        let pid_clone = Arc::clone(&child_pid);
         let ws_root = workspace_root.to_path_buf();
         let name = agent_name.into();
 
@@ -113,6 +116,7 @@ impl AcpSessionHandle {
                 &permission_rx,
                 &cancel_clone,
                 &writer_clone,
+                &pid_clone,
             );
         });
 
@@ -120,6 +124,23 @@ impl AcpSessionHandle {
             cmd_tx,
             cancelled,
             active_writer,
+            child_pid,
+        }
+    }
+
+    /// Aborts the ACP subprocess (e.g. if OAuth/handshake hangs after closing the browser).
+    pub fn abort(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        let pid = self.child_pid.swap(0, Ordering::Relaxed);
+        if pid > 0 {
+            #[cfg(unix)]
+            {
+                let _ = std::process::Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
         }
     }
 
@@ -204,5 +225,6 @@ impl AcpSessionHandle {
 impl Drop for AcpSessionHandle {
     fn drop(&mut self) {
         let _ = self.cmd_tx.send(AcpSessionCommand::Shutdown);
+        self.abort();
     }
 }

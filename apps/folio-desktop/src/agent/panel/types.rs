@@ -373,6 +373,8 @@ pub struct AgentPanelCallbacks {
     pub authenticate_acp: AgentArgCb<String>,
     /// Open a real PTY terminal for manual CLI login (`Log in from the terminal`).
     pub login_acp_terminal: AgentClickCb,
+    /// Cancel a hung ACP connection or authentication attempt.
+    pub cancel_acp_connect: AgentClickCb,
     /// Select an ACP model (`session/set_model`).
     pub select_acp_model: AgentArgCb<String>,
     /// Toggle the ACP execution mode picker popover.
