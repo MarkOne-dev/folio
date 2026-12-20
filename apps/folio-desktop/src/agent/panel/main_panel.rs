@@ -306,6 +306,22 @@ pub fn render_agent_panel<V: 'static>(
                 .h_flex()
                 .items_center()
                 .gap_1()
+                .children(pty_terminal.is_some().then(|| {
+                    Button::new("agent-terminal-ctrl-c")
+                        .ghost()
+                        .xsmall()
+                        .label("^C")
+                        .tooltip("Send Ctrl+C")
+                        .on_click(callbacks.send_terminal_ctrl_c)
+                }))
+                .children(pty_terminal.is_some().then(|| {
+                    Button::new("agent-terminal-restart")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::RotateCw)
+                        .tooltip("Restart terminal")
+                        .on_click(callbacks.restart_terminal_thread)
+                }))
                 .child({
                     let cb = Rc::clone(&toggle_new_menu_rc);
                     Button::new("agent-new-thread")

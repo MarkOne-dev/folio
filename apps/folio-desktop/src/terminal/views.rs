@@ -222,15 +222,6 @@ impl FolioShell {
         )
     }
 
-    pub(crate) fn render_pty_session_element(
-        &self,
-        session_id: &str,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.render_pty_session_element_with_header(session_id, true, window, cx)
-    }
-
     pub(crate) fn render_pty_session_element_with_header(
         &self,
         session_id: &str,
