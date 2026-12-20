@@ -1,193 +1,59 @@
-//! Open-standard workspace instructions (`AGENTS.md`) and Agent Skills (`.agents/skills/`).
+//! Open-standard workspace instructions (`AGENTS.md`) and Agent Skills (`.agents/skills/`),
+//! backed by the remote `MarkOne-dev/folio-skills` (`skills.sh`) repository with local caching.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use crate::AgentError;
 
-/// Built-in `folio-project-migration` skill (`SKILL.md`) for restructuring external projects.
-pub const BUILTIN_MIGRATION_SKILL_MD: &str = r##"---
-name: folio-project-migration
-description: Interactive Docs-as-Code migration skill for Folio IDE. Audits an external repository, asks the user which engine and structure to adopt, centralizes design in a single file, separates mixed syntax, and verifies builds in both built-in and CLI agents.
----
+/// Official Folio skills repository slug on GitHub / `skills.sh`.
+pub const FOLIO_SKILLS_REPO: &str = "MarkOne-dev/folio-skills";
 
-# Folio Project Migration Skill
-
-Use this workflow when a user opens an external folder that does not yet follow Folio's Docs-as-Code structure. Works identically from Folio's Agent Panel or from external CLI agents (`agy`, `codex`, `claude`, `gemini`) in the terminal.
-
-## Phase 1: Audit (Read-Only)
-Before moving, creating, or editing any file:
-1. Inspect the directory tree and read key files (`.md`, `.typ`, `.tex`, `.qmd`, `book.toml`, `config.toml`, `hugo.toml`, `_quarto.yml`, images, and existing configs).
-2. Detect any **mixed syntax** (e.g., raw HTML/CSS or `{=typst}` inside `.md`, or `#set page(...)` / `#set text(...)` duplicated inside individual `.typ` chapters).
-3. Check which document engines are available in `PATH` (`typst`, `tectonic`, `quarto`, `mdbook`, `zola`, `hugo`).
-
-## Phase 2: Ask the User Before Restructuring
-Present a brief summary of what you found and **explicitly ask the user** to choose:
-1. **Target engine & Folio structure** (recommend the closest match to their files):
-   - **Typst** (`.typ` PDF & reports):
-     - `.folio/config.toml`, `.folio/pdf.toml`
-     - `templates/style.typ`, `main.typ`, `chapters/*.typ`, `assets/images/`, `outputs/`
-   - **Markdown** (`.md` web, GitHub & live preview):
-     - `.folio/config.toml`
-     - `content/index.md`, `content/*.md`, `assets/images/`, `outputs/`
-   - **Dual (Markdown + Typst separated)** (`.md` for GitHub/web AND `.typ` for PDF Studio):
-     - `.folio/config.toml`, `.folio/pdf.toml`
-     - `markdown/index.md`, `markdown/*.md`
-     - `typst/templates/style.typ`, `typst/main.typ`, `typst/chapters/*.typ`
-     - `assets/images/`, `outputs/`
-   - **Hybrid (Markdown + Typst style)** (`.md` sources compiled via `style.typ` in PDF Studio):
-     - `.folio/config.toml`, `.folio/pdf.toml`
-     - `content/index.md`, `content/*.md`, `templates/style.typ`, `assets/images/`, `outputs/`
-   - **LaTeX (Tectonic)** (`.tex` academic PDF):
-     - `.folio/config.toml`
-     - `main.tex`, `chapters/*.tex`, `assets/images/`, `outputs/`
-   - **Quarto** (`.qmd`): `.folio/config.toml`, `_quarto.yml`, `index.qmd`
-   - **mdBook**: `.folio/config.toml`, `book.toml`, `src/SUMMARY.md`, `src/*.md`
-   - **Zola**: `.folio/config.toml`, `config.toml`, `content/_index.md`
-   - **Hugo**: `.folio/config.toml`, `hugo.toml`, `content/_index.md`
-2. **Design preference**: extract/preserve existing styling or apply Folio's default clean style.
-
-Do **not** move or rewrite files until the user confirms their choice.
-
-## Phase 3: Strict Folio Architecture Rules
-1. **Single-file centralized design**:
-   - **Typst / Dual / Hybrid**: ALL layout, typography, page setup, colors, and theme markers live **only** in `templates/style.typ` (or `typst/templates/style.typ`):
-     ```typst
-     #let project(title: "", body) = {
-       set page(paper: "a4", margin: 2.2cm, numbering: "1 / 1")
-       set text(size: 11pt, fill: rgb("#18181B"))
-       set par(leading: 0.65em, justify: false)
-       // folio:theme:start
-       // folio-theme: accent=#2563EB, heading=numbered, callout=left_bar
-       set heading(numbering: "1.1")
-       show heading: it => block(below: 0.7em)[#text(fill: rgb("#2563EB"))[#it]]
-       // folio:theme:end
-       align(center)[#text(size: 20pt, weight: "bold")[#title]]
-       v(1em)
-       body
-     }
-     ```
-   - Individual chapters (`chapters/*.typ` or `typst/chapters/*.typ`) must contain **pure content only** — strip duplicated `#set page(...)`, `#set text(...)`, `#set par(...)`, or `#import` design rules.
-   - `main.typ` (or `typst/main.typ`) only imports `style.typ`, applies `#show: project.with(title: "...")`, and `#include`s ordered chapters.
-   - **LaTeX**: centralize `\documentclass`, packages, and styling in `main.tex` (or a single `.sty`) and keep `chapters/*.tex` clean.
-2. **No mixed code in source files**:
-   - `.md` files must be clean Markdown (use `$...$` / `$$...$$` for LaTeX math and ```` ```mermaid ```` for diagrams; remove ad-hoc HTML/CSS wrappers or `{=typst}` blocks unless explicitly requested).
-   - `.typ` files must be pure Typst; `.tex` files must be pure LaTeX.
-   - In **Dual** mode, keep `markdown/` and `typst/` strictly separated; share only `assets/images/`.
-3. **Exact Folio manifests**:
-   - `.folio/config.toml`:
-     ```toml
-     [preview]
-     open_by_default = true
-     auto_compile = true
-     sync_scroll = true
-     ```
-   - `.folio/pdf.toml` (when using Typst / Dual / Hybrid):
-     ```toml
-     files = ["chapters/01-intro.typ"]
-     paper = "a4"
-     orientation = "portrait"
-     margin = "normal"
-     page_break_between_files = true
-     show_page_numbers = true
-     include_toc = false
-     font_size_tenths = 110
-     style_template = "templates/style.typ"
-     ```
-4. **Preserve content & portable assets**:
-   - Never delete user prose or git history (`git mv` when tracked).
-   - Consolidate images under `assets/images/` and update relative links in every chapter.
-
-## Phase 4: Verify
-Run the chosen engine's compiler/check from the workspace root and fix any errors before finishing:
-- Typst / Dual: `typst compile main.typ outputs/main.pdf` (or `typst/main.typ`)
-- LaTeX: `tectonic main.tex`
-- Quarto: `quarto render`
-- mdBook: `mdbook build`
-- Zola: `zola check`
-"##;
+const FOLIO_SKILLS_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/MarkOne-dev/folio-skills/main/skills-manifest.json";
+const FOLIO_SKILLS_RAW_BASE: &str =
+    "https://raw.githubusercontent.com/MarkOne-dev/folio-skills/main";
+const FOLIO_SKILLS_API_BASE: &str =
+    "https://api.github.com/repos/MarkOne-dev/folio-skills/contents";
 
 /// Default `AGENTS.md` scaffolded when preparing a workspace for external or built-in agents.
 pub const DEFAULT_FOLIO_AGENTS_MD: &str = r"# Folio Docs-as-Code Workspace
 
 This repository uses **Folio** conventions:
 - Project manifests live in `.folio/config.toml` and (for Typst/PDF Studio) `.folio/pdf.toml`.
-- **Single-file design**: all Typst layout, typography, presets, and theme rules live in `templates/style.typ` (or `typst/templates/style.typ`). Chapter files must never duplicate `#set page(...)` or design setup.
-- **No mixed syntax**: keep `.md`, `.typ`, `.tex`, and `.qmd` files in their own native syntax. In Dual projects, `markdown/` and `typst/` stay strictly separated and share only `assets/images/`.
-- Entry files by engine: `main.typ` (Typst), `typst/main.typ` (Dual), `content/index.md` (Markdown/Hybrid), `main.tex` (LaTeX), `_quarto.yml` (Quarto), `book.toml` (mdBook), `config.toml` (Zola), `hugo.toml` (Hugo).
+- **Single-file design**: all layout, typography, presets, and theme rules live in one centralized style file per engine. Chapter files must stay focused on content.
+- **Strict engine directory vs. Markdown**: engine files (`.typ`, `.tex`, `.qmd`) must use pure native syntax; `.md` files may include light HTML/CSS when targeting web/preview. In Dual mode, `markdown/` and `<engine>/` stay separated and share only `assets/images/`.
 - Workspace skills live in `.agents/skills/<name>/SKILL.md`.
 ";
 
-const BUILTIN_DESIGN_SYSTEM_SKILL_MD: &str = r"---
-name: folio-design-system
-description: Centralize document styling, typography, and layout rules into the workspace's single engine style file without mixing design code into content chapters.
----
+/// Remote manifest entry in `skills-manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSkillEntry {
+    /// Skill identifier (e.g., `folio-project-migration`).
+    pub name: String,
+    /// Short description for discovery & UI.
+    pub description: String,
+    /// Relative path inside `MarkOne-dev/folio-skills` (e.g., `skills/folio-project-migration/SKILL.md`).
+    pub path: String,
+}
 
-# Folio Design System
-
-Use this skill when styling or refactoring visual design in a Folio project.
-
-## Rules
-1. Inspect `folio.toml` (or the workspace root) to identify the active engine (`typst`, `latex`, `quarto`, `markdown`) and its single style file (`style.typ`, `preamble.tex`, `_quarto.yml`, or `style.css`).
-2. Keep **all** visual configuration (page geometry, fonts, headings, colors, headers/footers, custom components) inside that single style file.
-3. Keep content/chapter files focused purely on document prose and semantic markup; replace inline styling blocks or duplicated `#set` / `\renewcommand` rules in chapters with imports/macros from the style file.
-4. Preserve all content and asset paths (`assets/`).
-";
-
-const BUILTIN_FIX_DIAGNOSTICS_SKILL_MD: &str = r"---
-name: folio-fix-diagnostics
-description: Diagnose and fix active compiler, LSP, and broken asset path errors while preserving Folio's workspace structure.
----
-
-# Folio Fix Diagnostics
-
-Use this skill when the active engine or LSP reports compilation errors, broken imports, or missing asset paths.
-
-## Workflow
-1. Read the active diagnostics (line, file, and error message) and inspect the affected source files.
-2. Check whether asset paths (`assets/...`) or relative `#include` / `\input` paths match the actual workspace tree and project root.
-3. Fix syntax errors, unclosed delimiters, or broken references minimally without altering unrelated design rules or prose.
-4. Re-verify that the document compiles cleanly.
-";
-
-const BUILTIN_CITATIONS_BIB_SKILL_MD: &str = r"---
-name: folio-citations-bib
-description: Validate, normalize, and wire `.bib` bibliographies and in-text citations for the active document engine.
----
-
-# Folio Citations & Bibliography
-
-Use this skill when working with `.bib` files, citation keys, or bibliography configuration.
-
-## Workflow
-1. Locate `.bib` files in the workspace and inspect how the active engine references them (`#bibliography(...)` in Typst, `\bibliography{...}` / `\addbibresource{...}` in LaTeX, `bibliography:` in Quarto/Markdown).
-2. Check for duplicate keys, missing required fields (`author`, `title`, `year`), or broken citation keys (`@key` / `\cite{key}`).
-3. Normalize entries and ensure the bibliography is cleanly linked from the entry/style configuration without duplicating citation logic across chapters.
-";
-
-const BUILTIN_DOCUMENT_REVIEW_SKILL_MD: &str = r"---
-name: folio-document-review
-description: Audit heading hierarchy, cross-references, clarity, and editorial consistency across a Folio document without changing design files.
----
-
-# Folio Document Review
-
-Use this skill to perform an editorial and structural review of a healthy Folio project.
-
-## Checklist
-1. Verify heading levels (`=`, `==`, `\section`, `##`) follow a consistent hierarchy without skipped levels.
-2. Check internal cross-references, figure/table captions, and section transitions across chapters.
-3. Flag typos, inconsistent terminology, or formatting inconsistencies while leaving the engine style file untouched unless explicitly asked.
-";
-
-const BUILTIN_SKILLS: [(&str, &str); 5] = [
-    ("folio-project-migration", BUILTIN_MIGRATION_SKILL_MD),
-    ("folio-design-system", BUILTIN_DESIGN_SYSTEM_SKILL_MD),
-    ("folio-fix-diagnostics", BUILTIN_FIX_DIAGNOSTICS_SKILL_MD),
-    ("folio-citations-bib", BUILTIN_CITATIONS_BIB_SKILL_MD),
-    ("folio-document-review", BUILTIN_DOCUMENT_REVIEW_SKILL_MD),
-];
+/// Top-level `skills-manifest.json` served from `MarkOne-dev/folio-skills`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSkillManifest {
+    /// Schema version.
+    #[serde(default)]
+    pub version: u32,
+    /// Source repository slug.
+    #[serde(default)]
+    pub repository: String,
+    /// Published skills in this repository.
+    #[serde(default)]
+    pub skills: Vec<RemoteSkillEntry>,
+}
 
 /// A discovered Agent Skill following the open `SKILL.md` standard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,24 +64,10 @@ pub struct AgentSkill {
     pub description: String,
     /// Full Markdown body of `SKILL.md`.
     pub body: String,
-    /// Path to `SKILL.md` on disk (`None` for embedded built-in skills).
+    /// Path to `SKILL.md` on disk (`None` for remote catalog skills not yet installed locally).
     pub path: Option<PathBuf>,
-    /// `true` when provided as a built-in Folio fallback.
+    /// `true` when provided from the remote `MarkOne-dev/folio-skills` catalog rather than installed on disk.
     pub builtin: bool,
-}
-
-/// Loads `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md` from `workspace_root` if present.
-#[must_use]
-pub fn load_workspace_instructions(workspace_root: &Path) -> Option<String> {
-    for candidate in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
-        let path = workspace_root.join(candidate);
-        if let Ok(content) = fs::read_to_string(&path)
-            && !content.trim().is_empty()
-        {
-            return Some(content);
-        }
-    }
-    None
 }
 
 /// Context signals used to recommend relevant skills without writing `.agents/skills` upfront.
@@ -240,6 +92,50 @@ pub struct ContextualSkillSuggestion {
     pub label: String,
     /// Prompt referencing the skill to prefill or send.
     pub prompt: String,
+}
+
+/// Returns the local cache directory (`~/.local/share/folio/skills_cache`).
+#[must_use]
+pub fn skills_cache_dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("folio").join("skills_cache"))
+}
+
+/// Loads the cached `skills-manifest.json` from disk if available.
+#[must_use]
+pub fn load_cached_manifest() -> Option<RemoteSkillManifest> {
+    let path = skills_cache_dir()?.join("manifest.json");
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Fetches the latest `skills-manifest.json` from `MarkOne-dev/folio-skills` and updates local cache.
+///
+/// # Errors
+///
+/// Returns [`AgentError::Io`] when network/JSON/filesystem operations fail.
+pub fn sync_remote_skills_manifest() -> Result<RemoteSkillManifest, AgentError> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .user_agent("Folio-Desktop/0.1")
+        .build()
+        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
+
+    let resp = client
+        .get(FOLIO_SKILLS_MANIFEST_URL)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
+    let manifest: RemoteSkillManifest = resp
+        .json()
+        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
+
+    if let Some(cache_dir) = skills_cache_dir() {
+        let _ = fs::create_dir_all(&cache_dir);
+        if let Ok(encoded) = serde_json::to_string_pretty(&manifest) {
+            let _ = fs::write(cache_dir.join("manifest.json"), encoded);
+        }
+    }
+    Ok(manifest)
 }
 
 /// Recommends up to two context-appropriate skills based on current workspace signals.
@@ -290,14 +186,42 @@ pub fn suggest_contextual_skills(signals: &SkillContextSignals) -> Vec<Contextua
     out
 }
 
-/// Discovers Agent Skills from built-ins, global `~/.agents/skills`, and workspace `.agents/skills` / `.folio/skills`.
+/// Loads `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md` from `workspace_root` if present.
+#[must_use]
+pub fn load_workspace_instructions(workspace_root: &Path) -> Option<String> {
+    for candidate in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
+        let path = workspace_root.join(candidate);
+        if let Ok(content) = fs::read_to_string(&path)
+            && !content.trim().is_empty()
+        {
+            return Some(content);
+        }
+    }
+    None
+}
+
+/// Discovers Agent Skills from cached `MarkOne-dev/folio-skills` catalog, global `~/.agents/skills`,
+/// and workspace `.agents/skills` / `.folio/skills`.
 #[must_use]
 pub fn discover_skills(workspace_root: &Path) -> Vec<AgentSkill> {
     let mut by_name: BTreeMap<String, AgentSkill> = BTreeMap::new();
 
-    for (name, raw_md) in BUILTIN_SKILLS {
-        if let Some(builtin) = parse_skill_markdown(raw_md, None, true, name) {
-            by_name.insert(builtin.name.clone(), builtin);
+    if let Some(manifest) = load_cached_manifest() {
+        for entry in manifest.skills {
+            let cached_body = skills_cache_dir()
+                .map(|d| d.join(&entry.name).join("SKILL.md"))
+                .and_then(|p| fs::read_to_string(p).ok())
+                .unwrap_or_default();
+            by_name.insert(
+                entry.name.clone(),
+                AgentSkill {
+                    name: entry.name,
+                    description: entry.description,
+                    body: cached_body,
+                    path: None,
+                    builtin: true,
+                },
+            );
         }
     }
 
@@ -312,54 +236,111 @@ pub fn discover_skills(workspace_root: &Path) -> Vec<AgentSkill> {
     by_name.into_values().collect()
 }
 
-/// Writes `AGENTS.md` (if missing) and `.agents/skills/<skill_name>/SKILL.md` on demand
-/// so both Folio's agent panel and external CLI/ACP agents can use the selected skill.
+#[derive(Deserialize)]
+struct GitHubContentEntry {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    download_url: Option<String>,
+}
+
+fn fetch_and_cache_remote_skill(skill_name: &str) -> Result<PathBuf, AgentError> {
+    let cache_skill_dir = skills_cache_dir()
+        .ok_or_else(|| AgentError::Io(std::io::Error::other("missing local data directory")))?
+        .join(skill_name);
+    let cache_skill_md = cache_skill_dir.join("SKILL.md");
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("Folio-Desktop/0.1")
+        .build()
+        .map_err(|e| AgentError::Io(std::io::Error::other(e)))?;
+
+    let skill_url = format!("{FOLIO_SKILLS_RAW_BASE}/skills/{skill_name}/SKILL.md");
+    match client
+        .get(&skill_url)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .and_then(reqwest::blocking::Response::text)
+    {
+        Ok(skill_md) => {
+            fs::create_dir_all(&cache_skill_dir)?;
+            fs::write(&cache_skill_md, skill_md)?;
+
+            let refs_api = format!("{FOLIO_SKILLS_API_BASE}/skills/{skill_name}/references");
+            if let Ok(resp) = client.get(&refs_api).send()
+                && resp.status().is_success()
+                && let Ok(entries) = resp.json::<Vec<GitHubContentEntry>>()
+            {
+                let refs_dir = cache_skill_dir.join("references");
+                let _ = fs::create_dir_all(&refs_dir);
+                for entry in entries {
+                    if entry.kind == "file"
+                        && let Some(dl_url) = entry.download_url
+                        && let Ok(ref_resp) = client.get(&dl_url).send()
+                        && let Ok(ref_text) = ref_resp.text()
+                    {
+                        let _ = fs::write(refs_dir.join(&entry.name), ref_text);
+                    }
+                }
+            }
+            Ok(cache_skill_dir)
+        }
+        Err(err) => {
+            if cache_skill_md.is_file() {
+                Ok(cache_skill_dir)
+            } else {
+                Err(AgentError::Io(std::io::Error::other(err)))
+            }
+        }
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AgentError> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Downloads a skill (and its `references/`) from `MarkOne-dev/folio-skills` (or local cache)
+/// into `<workspace>/.agents/skills/<skill_name>/`, and writes `AGENTS.md` if missing.
 ///
 /// # Errors
 ///
-/// Returns [`AgentError::Io`] if the skill is unknown or writing files fails.
+/// Returns [`AgentError::Io`] if downloading or writing files fails.
 pub fn scaffold_builtin_skill(
     workspace_root: &Path,
     skill_name: &str,
 ) -> Result<PathBuf, AgentError> {
-    let (_, raw_md) = BUILTIN_SKILLS
-        .iter()
-        .find(|(name, _)| *name == skill_name)
-        .ok_or_else(|| {
-            AgentError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("Unknown built-in skill: {skill_name}"),
-            ))
-        })?;
     let agents_md = workspace_root.join("AGENTS.md");
     if !agents_md.exists() {
         fs::write(&agents_md, DEFAULT_FOLIO_AGENTS_MD)?;
     }
+
     let skill_dir = workspace_root
         .join(".agents")
         .join("skills")
         .join(skill_name);
-    fs::create_dir_all(&skill_dir)?;
     let skill_file = skill_dir.join("SKILL.md");
-    let should_write = match fs::read_to_string(&skill_file) {
-        Ok(existing) => {
-            skill_name == "folio-project-migration"
-                && existing.contains("Run `compile_typst` on the entry file")
-        }
-        Err(_) => true,
-    };
-    if should_write {
-        fs::write(&skill_file, raw_md)?;
-    }
+
+    let cached_dir = fetch_and_cache_remote_skill(skill_name)?;
+    copy_dir_recursive(&cached_dir, &skill_dir)?;
     Ok(skill_file)
 }
 
-/// Writes `AGENTS.md` (if missing) and `.agents/skills/folio-project-migration/SKILL.md`
-/// so both Folio's agent panel and external CLI agents (`agy`, `codex`, `claude`, `gemini`) can use them.
+/// Installs `folio-project-migration` from `MarkOne-dev/folio-skills` (or cache) into the workspace.
 ///
 /// # Errors
 ///
-/// Returns [`AgentError::Io`] if writing files fails.
+/// Returns [`AgentError::Io`] if downloading or writing files fails.
 pub fn scaffold_migration_skill(workspace_root: &Path) -> Result<PathBuf, AgentError> {
     scaffold_builtin_skill(workspace_root, "folio-project-migration")
 }
@@ -431,10 +412,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovers_builtin_and_workspace_skills() {
+    fn discovers_workspace_skills_and_suggests_contextually() {
         let temp = std::env::temp_dir().join(format!("folio-skills-test-{}", std::process::id()));
+        let custom_dir = temp.join(".agents").join("skills").join("custom-doc");
         let _ = fs::remove_dir_all(&temp);
-        let custom_dir = temp.join(".agents/skills/custom-doc");
         assert!(fs::create_dir_all(&custom_dir).is_ok());
         assert!(
             fs::write(
@@ -446,29 +427,9 @@ mod tests {
 
         let skills = discover_skills(&temp);
         assert!(
-            skills
-                .iter()
-                .any(|s| s.name == "folio-project-migration" && s.builtin)
-        );
-        assert!(
-            skills
-                .iter()
-                .any(|s| s.name == "folio-design-system" && s.builtin)
-        );
-        assert!(
-            skills
-                .iter()
-                .any(|s| s.name == "folio-fix-diagnostics" && s.builtin)
-        );
-        assert!(
-            skills
-                .iter()
-                .any(|s| s.name == "folio-citations-bib" && s.builtin)
-        );
-        assert!(
-            skills
-                .iter()
-                .any(|s| s.name == "folio-document-review" && s.builtin)
+            skills.iter().any(|s| s.name == "custom-doc"
+                && s.description == "Custom workflow"
+                && !s.builtin)
         );
 
         let non_compliant = suggest_contextual_skills(&SkillContextSignals {
@@ -485,11 +446,6 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(healthy[0].skill_name, "folio-document-review");
-        assert!(
-            skills.iter().any(|s| s.name == "custom-doc"
-                && s.description == "Custom workflow"
-                && !s.builtin)
-        );
 
         let _ = fs::remove_dir_all(&temp);
     }

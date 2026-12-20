@@ -53,16 +53,32 @@ impl FolioShell {
                             ),
                     )
                     .child(
-                        Button::new("settings-skills-copy-cli")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(LucideIcon::Copy).xsmall())
-                            .label("Copy skills.sh CLI")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    install_cmd.to_owned(),
-                                ));
-                            }),
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("settings-skills-sync")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(LucideIcon::RefreshCw).xsmall())
+                                    .label("Sync")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        Self::refresh_remote_skills_catalog(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-skills-copy-cli")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(LucideIcon::Copy).xsmall())
+                                    .label("Copy skills.sh CLI")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            install_cmd.to_owned(),
+                                        ));
+                                    }),
+                            ),
                     ),
             )
             .child(

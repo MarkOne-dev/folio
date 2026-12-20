@@ -740,6 +740,7 @@ impl FolioShell {
         };
         Self::refresh_acp_registry(cx);
         shell.refresh_external_agents(cx);
+        Self::refresh_remote_skills_catalog(cx);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()

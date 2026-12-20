@@ -7,7 +7,7 @@ use crate::authoring::file_tree::FileTree;
 use crate::shell::FolioShell;
 use crate::vcs::ActiveDiff;
 use folio_agent::infrastructure::skills::{
-    discover_skills, scaffold_builtin_skill, scaffold_migration_skill,
+    discover_skills, scaffold_builtin_skill, scaffold_migration_skill, sync_remote_skills_manifest,
 };
 use folio_agent::infrastructure::threads::{
     PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs, probe_cli_version,
@@ -74,6 +74,26 @@ impl FolioShell {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_remote_skills_catalog(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { sync_remote_skills_manifest() })
+                .await;
+            if res.is_ok() {
+                let _ = this.update(cx, |shell, cx| {
+                    let root = shell
+                        .workspace
+                        .as_ref()
+                        .map_or_else(PathBuf::new, |ws| ws.root().to_path_buf());
+                    shell.agent_panel.skills = discover_skills(&root);
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
