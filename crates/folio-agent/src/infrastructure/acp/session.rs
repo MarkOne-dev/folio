@@ -195,7 +195,12 @@ pub(super) fn try_create_session(
         Ok(resp) => emit_session_ready(&resp, None, capabilities, event_tx),
         Err(err) => {
             let msg = err.to_string();
-            if super::actor::is_acp_auth_error(&msg) {
+            if super::actor::is_acp_workspace_trust_error(&msg) {
+                let _ = event_tx.send(AgentEvent::AcpWorkspaceTrustRequired {
+                    agent_name: agent_name.to_owned(),
+                    workspace_path: workspace_root.display().to_string(),
+                });
+            } else if super::actor::is_acp_auth_error(&msg) {
                 let _ = event_tx.send(AgentEvent::AcpAuthRequired {
                     agent_name: agent_name.to_owned(),
                     methods: auth_methods.to_vec(),

@@ -79,6 +79,8 @@ pub struct AgentThread {
     pub output_tokens: u64,
     /// Pending ACP authentication prompt `(agent_name, auth_methods)`.
     pub acp_auth_prompt: Option<(String, Vec<AcpAuthMethod>)>,
+    /// Pending ACP workspace trust prompt `(agent_name, workspace_path)`.
+    pub acp_trust_prompt: Option<(String, String)>,
     /// Whether an ACP session handshake is currently in flight.
     pub acp_connecting: bool,
     /// Available models advertised by the ACP server's `session/new`.
@@ -129,6 +131,7 @@ impl AgentThread {
             input_tokens: 0,
             output_tokens: 0,
             acp_auth_prompt: None,
+            acp_trust_prompt: None,
             acp_connecting: false,
             acp_models: Vec::new(),
             acp_current_model: None,
@@ -375,6 +378,8 @@ pub struct AgentPanelCallbacks {
     pub login_acp_terminal: AgentClickCb,
     /// Cancel a hung ACP connection or authentication attempt.
     pub cancel_acp_connect: AgentClickCb,
+    /// Open the ACP CLI in a terminal to trust the active workspace and mark it trusted in Folio.
+    pub trust_acp_workspace_terminal: AgentClickCb,
     /// Select an ACP model (`session/set_model`).
     pub select_acp_model: AgentArgCb<String>,
     /// Toggle the ACP execution mode picker popover.

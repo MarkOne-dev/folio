@@ -7,3 +7,4 @@ pub mod provider;
 pub mod skills;
 pub mod threads;
 pub mod tools;
+pub mod trust;

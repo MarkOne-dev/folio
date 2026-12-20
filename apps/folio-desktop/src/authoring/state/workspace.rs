@@ -256,9 +256,10 @@ impl FolioShell {
         let report = inspect_workspace_structure(workspace.root());
         self.migration_banner_visible = !report.is_folio_compliant;
         self.migration_menu_open = false;
+        self.trust_banner_dismissed = false;
         self.agent_panel.skills = discover_skills(workspace.root());
         self.refresh_external_agents(cx);
-        if report.is_folio_compliant {
+        if report.is_folio_compliant && self.trusted_workspaces.is_trusted(workspace.root()) {
             let custom_agents = self.config.agent.external_agents.clone();
             Self::provision_workspace_guardrails(
                 workspace.root().to_path_buf(),
@@ -296,6 +297,21 @@ impl FolioShell {
             self.open_document_path(&rel_path, window, cx);
         }
 
+        cx.notify();
+    }
+
+    pub(crate) fn trust_active_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        self.trusted_workspaces.trust(&ws_root);
+        self.trusted_workspaces.save_default();
+        self.trust_banner_dismissed = true;
+        let report = inspect_workspace_structure(&ws_root);
+        if report.is_folio_compliant {
+            let custom_agents = self.config.agent.external_agents.clone();
+            Self::provision_workspace_guardrails(ws_root, custom_agents, cx);
+        }
         cx.notify();
     }
 
@@ -420,7 +436,9 @@ impl FolioShell {
         if reloaded_docs.is_empty() && (self.preview_open || has_preview_tab) {
             self.refresh_preview_for_active(cx);
         }
-        if let Some(ws_root) = newly_compliant_root {
+        if let Some(ws_root) = newly_compliant_root
+            && self.trusted_workspaces.is_trusted(&ws_root)
+        {
             let custom_agents = self.config.agent.external_agents.clone();
             Self::provision_workspace_guardrails(ws_root, custom_agents, cx);
         }

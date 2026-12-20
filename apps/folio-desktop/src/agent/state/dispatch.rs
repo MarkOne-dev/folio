@@ -185,6 +185,7 @@ impl FolioShell {
                     let thread = self.agent_panel.current_thread_mut();
                     thread.acp_connecting = false;
                     thread.acp_auth_prompt = None;
+                    thread.acp_trust_prompt = None;
                     thread.acp_session_id = Some(session_id);
                     thread.acp_models = models;
                     thread.acp_current_model = current_model_id;
@@ -237,6 +238,17 @@ impl FolioShell {
                     let thread = self.agent_panel.current_thread_mut();
                     thread.acp_connecting = false;
                     thread.acp_auth_prompt = Some((agent_name, methods));
+                    thread.acp_trust_prompt = None;
+                    self.agent_panel.running = false;
+                }
+                AgentEvent::AcpWorkspaceTrustRequired {
+                    agent_name,
+                    workspace_path,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = None;
+                    thread.acp_trust_prompt = Some((agent_name, workspace_path));
                     self.agent_panel.running = false;
                 }
                 AgentEvent::AssistantDelta(delta) => {
