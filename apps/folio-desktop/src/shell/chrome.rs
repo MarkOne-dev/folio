@@ -111,6 +111,29 @@ impl FolioShell {
             )
     }
 
+    fn render_title_bar_trust_badge(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_active_workspace_trusted() {
+            Button::new("titlebar-workspace-trust")
+                .ghost()
+                .xsmall()
+                .icon(LucideIcon::ShieldCheck)
+                .tooltip("Trusted Workspace (click to manage)")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_workspace_trust_modal(cx);
+                }))
+        } else {
+            Button::new("titlebar-workspace-trust")
+                .outline()
+                .xsmall()
+                .icon(LucideIcon::ShieldAlert)
+                .label("Restricted")
+                .tooltip("Restricted Mode: click to trust workspace")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_workspace_trust_modal(cx);
+                }))
+        }
+    }
+
     pub(crate) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app_name = self.t(&LocalizedMessage::new(keys::APP_NAME));
         let workspace_name: Option<SharedString> = self
@@ -153,6 +176,11 @@ impl FolioShell {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(name)
                         }))
+                        .children(
+                            self.workspace
+                                .as_ref()
+                                .map(|_| self.render_title_bar_trust_badge(cx)),
+                        )
                         .children(self.git_branch.as_deref().map(|branch| {
                             let branch_name = branch.to_owned();
                             let pending_changes = self.git_change_count();

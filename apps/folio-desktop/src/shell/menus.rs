@@ -89,6 +89,8 @@ impl FolioShell {
             PaletteCommand::OpenSettings => self.toggle_settings(&dummy, window, cx),
             PaletteCommand::ToggleTheme => self.toggle_theme(&dummy, window, cx),
             PaletteCommand::SwitchLocale => self.toggle_locale(&dummy, window, cx),
+            PaletteCommand::ManageWorkspaceTrust => self.open_workspace_trust_modal(cx),
+            PaletteCommand::ClearTrustedWorkspaces => self.clear_all_trusted_workspaces(cx),
         }
     }
 
@@ -99,7 +101,12 @@ impl FolioShell {
         let matches: Vec<(PaletteCommand, SharedString)> = PaletteCommand::ALL
             .iter()
             .copied()
-            .map(|cmd| (cmd, self.t(&LocalizedMessage::new(cmd.label_key()))))
+            .map(|cmd| {
+                let label: SharedString = cmd
+                    .static_label()
+                    .map_or_else(|| self.t(&LocalizedMessage::new(cmd.label_key())), SharedString::from);
+                (cmd, label)
+            })
             .filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query))
             .collect();
 

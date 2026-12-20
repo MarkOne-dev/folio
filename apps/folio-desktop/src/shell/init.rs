@@ -654,6 +654,7 @@ impl FolioShell {
             migration_banner_visible: false,
             migration_menu_open: false,
             trust_banner_dismissed: false,
+            workspace_trust_modal_open: false,
             trusted_workspaces: folio_agent::infrastructure::trust::TrustedWorkspaceStore::load_default(),
             external_agent_snapshot: None,
             skills_drawer_open: false,

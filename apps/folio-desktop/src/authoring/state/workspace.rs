@@ -259,7 +259,7 @@ impl FolioShell {
         self.trust_banner_dismissed = false;
         self.agent_panel.skills = discover_skills(workspace.root());
         self.refresh_external_agents(cx);
-        if report.is_folio_compliant && self.trusted_workspaces.is_trusted(workspace.root()) {
+        if report.is_folio_compliant && self.is_workspace_trusted(workspace.root()) {
             let custom_agents = self.config.agent.external_agents.clone();
             Self::provision_workspace_guardrails(
                 workspace.root().to_path_buf(),
@@ -300,18 +300,99 @@ impl FolioShell {
         cx.notify();
     }
 
+    #[must_use]
+    pub(crate) fn is_workspace_trusted(&self, root: &Path) -> bool {
+        self.config.general.trust_all_workspaces || self.trusted_workspaces.is_trusted(root)
+    }
+
+    #[must_use]
+    pub(crate) fn is_active_workspace_trusted(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .is_some_and(|ws| self.is_workspace_trusted(ws.root()))
+    }
+
+    pub(crate) fn open_workspace_trust_modal(&mut self, cx: &mut Context<Self>) {
+        self.workspace_trust_modal_open = true;
+        cx.notify();
+    }
+
+    pub(crate) fn close_workspace_trust_modal(&mut self, cx: &mut Context<Self>) {
+        self.workspace_trust_modal_open = false;
+        cx.notify();
+    }
+
+    fn trust_path_and_activate(&mut self, trust_root: &Path, cx: &mut Context<Self>) {
+        let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        self.trusted_workspaces.trust(trust_root);
+        self.trusted_workspaces.save_default();
+        self.trust_banner_dismissed = true;
+        self.workspace_trust_modal_open = false;
+        let report = inspect_workspace_structure(&ws_root);
+        if report.is_folio_compliant {
+            let custom_agents = self.config.agent.external_agents.clone();
+            Self::provision_workspace_guardrails(ws_root.clone(), custom_agents, cx);
+        }
+        let open_docs: Vec<(std::path::PathBuf, String)> = self
+            .workspace
+            .as_ref()
+            .map(|ws| {
+                self.pane_editors
+                    .values()
+                    .filter_map(|pe| {
+                        let doc_id = pe.doc_id.as_ref()?;
+                        let text = ws.buffer(doc_id)?.text();
+                        Some((ws_root.join(doc_id.as_str()), text))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (abs_path, text) in open_docs {
+            self.notify_lsp_document(&abs_path, &text, false, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn trust_active_workspace(&mut self, cx: &mut Context<Self>) {
         let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
             return;
         };
-        self.trusted_workspaces.trust(&ws_root);
+        self.trust_path_and_activate(&ws_root, cx);
+    }
+
+    pub(crate) fn trust_active_workspace_parent(&mut self, cx: &mut Context<Self>) {
+        let Some(parent) = self
+            .workspace
+            .as_ref()
+            .and_then(|ws| ws.root().parent().map(Path::to_path_buf))
+        else {
+            return;
+        };
+        self.trust_path_and_activate(&parent, cx);
+    }
+
+    pub(crate) fn revoke_active_workspace_trust(&mut self, cx: &mut Context<Self>) {
+        let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        self.trusted_workspaces.untrust(&ws_root);
         self.trusted_workspaces.save_default();
-        self.trust_banner_dismissed = true;
-        let report = inspect_workspace_structure(&ws_root);
-        if report.is_folio_compliant {
-            let custom_agents = self.config.agent.external_agents.clone();
-            Self::provision_workspace_guardrails(ws_root, custom_agents, cx);
-        }
+        self.lsp_clients.clear();
+        self.lsp_doc_versions.clear();
+        self.trust_banner_dismissed = false;
+        self.workspace_trust_modal_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_all_trusted_workspaces(&mut self, cx: &mut Context<Self>) {
+        self.trusted_workspaces.clear();
+        self.trusted_workspaces.save_default();
+        self.lsp_clients.clear();
+        self.lsp_doc_versions.clear();
+        self.trust_banner_dismissed = false;
+        self.workspace_trust_modal_open = false;
         cx.notify();
     }
 
@@ -437,7 +518,7 @@ impl FolioShell {
             self.refresh_preview_for_active(cx);
         }
         if let Some(ws_root) = newly_compliant_root
-            && self.trusted_workspaces.is_trusted(&ws_root)
+            && self.is_workspace_trusted(&ws_root)
         {
             let custom_agents = self.config.agent.external_agents.clone();
             Self::provision_workspace_guardrails(ws_root, custom_agents, cx);

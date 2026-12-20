@@ -69,6 +69,11 @@ impl TrustedWorkspaceStore {
         let norm = Self::normalize(workspace_root);
         self.trusted_roots.remove(&norm);
     }
+
+    /// Removes all trusted workspace roots.
+    pub fn clear(&mut self) {
+        self.trusted_roots.clear();
+    }
 }
 
 #[cfg(test)]
@@ -94,6 +99,11 @@ mod tests {
         assert!(store.is_trusted(&child));
 
         store.untrust(&temp);
+        assert!(!store.is_trusted(&child));
+
+        store.trust(&child);
+        assert!(store.is_trusted(&child));
+        store.clear();
         assert!(!store.is_trusted(&child));
 
         let _ = fs::remove_dir_all(&temp);
