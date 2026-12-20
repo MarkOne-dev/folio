@@ -1,4 +1,4 @@
-//! Deterministic CLI hooks (`PreToolUse`) for enforcing Folio workspace structure.
+//! Deterministic CLI hooks (`PreToolUse`) driven by a table of detected CLI adapters.
 
 use crate::AgentError;
 use std::fs;
@@ -7,7 +7,7 @@ use std::path::Path;
 const GUARD_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 
-# Folio Workspace Structure Hook (exit code 2 hard-blocks the tool call in Claude/compatible CLIs)
+# Folio Workspace Structure Hook (exit code 2 hard-blocks the tool call in supported CLIs)
 input=$(cat || true)
 
 if [ ! -f ".folio/config.toml" ]; then
@@ -54,31 +54,36 @@ const CLAUDE_SETTINGS_LOCAL: &str = r#"{
 }
 "#;
 
-const GEMINI_SETTINGS: &str = r#"{
-  "hooks": {
-    "BeforeTool": [
-      {
-        "matcher": "write_file|edit_file|replace",
-        "hooks": [
-          {
-            "name": "folio-guard-structure",
-            "type": "command",
-            "command": ".folio/hooks/guard-structure.sh"
-          }
-        ]
-      }
-    ]
-  }
+/// Declarative hook adapter mapping a CLI binary name to its native hook config file.
+struct CliHookAdapter {
+    command: &'static str,
+    rel_config_path: &'static str,
+    config_template: &'static str,
 }
-"#;
 
-/// Scaffolds `.folio/hooks/guard-structure.sh`, `.claude/settings.local.json`, and
-/// `.gemini/settings.json` (if missing) so external CLI agents cannot silently violate Folio's directory structure.
+const CLI_HOOK_ADAPTERS: &[CliHookAdapter] = &[CliHookAdapter {
+    command: "claude",
+    rel_config_path: ".claude/settings.local.json",
+    config_template: CLAUDE_SETTINGS_LOCAL,
+}];
+
+fn command_basename(cmd: &str) -> &str {
+    Path::new(cmd)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd)
+}
+
+/// Scaffolds `.folio/hooks/guard-structure.sh` and native hook configs only for the
+/// installed CLI commands listed in `installed_commands` that have an adapter entry.
 ///
 /// # Errors
 ///
-/// Returns [`AgentError::Io`] if writing the hook script or settings fails.
-pub fn ensure_workspace_cli_hooks(workspace_root: &Path) -> Result<(), AgentError> {
+/// Returns [`AgentError::Io`] if writing the hook script or adapter config fails.
+pub fn ensure_workspace_cli_hooks_for_agents(
+    workspace_root: &Path,
+    installed_commands: &[String],
+) -> Result<(), AgentError> {
     if !workspace_root.join(".folio").join("config.toml").exists() {
         return Ok(());
     }
@@ -97,18 +102,20 @@ pub fn ensure_workspace_cli_hooks(workspace_root: &Path) -> Result<(), AgentErro
         }
     }
 
-    let claude_dir = workspace_root.join(".claude");
-    let claude_settings = claude_dir.join("settings.local.json");
-    if !claude_settings.exists() {
-        fs::create_dir_all(&claude_dir)?;
-        fs::write(&claude_settings, CLAUDE_SETTINGS_LOCAL)?;
-    }
-
-    let gemini_dir = workspace_root.join(".gemini");
-    let gemini_settings = gemini_dir.join("settings.json");
-    if !gemini_settings.exists() {
-        fs::create_dir_all(&gemini_dir)?;
-        fs::write(&gemini_settings, GEMINI_SETTINGS)?;
+    for adapter in CLI_HOOK_ADAPTERS {
+        let is_installed = installed_commands
+            .iter()
+            .any(|cmd| command_basename(cmd).eq_ignore_ascii_case(adapter.command));
+        if !is_installed {
+            continue;
+        }
+        let target = workspace_root.join(adapter.rel_config_path);
+        if !target.exists() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&target, adapter.config_template)?;
+        }
     }
     Ok(())
 }
@@ -118,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scaffolds_cli_guard_hook_for_folio_workspace() {
+    fn scaffolds_cli_guard_hook_only_for_detected_adapters() {
         let temp = std::env::temp_dir().join(format!(
             "folio-hooks-test-{}",
             std::time::SystemTime::now()
@@ -129,10 +136,14 @@ mod tests {
         assert!(fs::create_dir_all(&folio_dir).is_ok());
         assert!(fs::write(folio_dir.join("config.toml"), "[engines.typst]\n").is_ok());
 
-        assert!(ensure_workspace_cli_hooks(&temp).is_ok());
+        let only_codex = vec!["codex".to_owned()];
+        assert!(ensure_workspace_cli_hooks_for_agents(&temp, &only_codex).is_ok());
         assert!(temp.join(".folio/hooks/guard-structure.sh").exists());
+        assert!(!temp.join(".claude/settings.local.json").exists());
+
+        let with_claude = vec!["/usr/local/bin/claude".to_owned(), "codex".to_owned()];
+        assert!(ensure_workspace_cli_hooks_for_agents(&temp, &with_claude).is_ok());
         assert!(temp.join(".claude/settings.local.json").exists());
-        assert!(temp.join(".gemini/settings.json").exists());
 
         let _ = fs::remove_dir_all(&temp);
     }

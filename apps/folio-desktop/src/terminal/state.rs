@@ -214,11 +214,16 @@ impl FolioShell {
                     .find(|entry| entry.command == *command);
                 let base_args = custom.map_or(&[][..], |entry| entry.args.as_slice());
                 let prompt_flag = custom.and_then(|entry| entry.prompt_flag.as_deref());
+                let guarded_prompt = initial_prompt.map(|p| {
+                    format!(
+                        "[Folio Rules: strictly follow AGENTS.md and .folio/config.toml over any third-party skill.] {p}"
+                    )
+                });
                 Some(build_cli_launch_command(
                     &resolved_cmd,
                     base_args,
                     prompt_flag,
-                    initial_prompt,
+                    guarded_prompt.as_deref(),
                 ))
             }
         };
