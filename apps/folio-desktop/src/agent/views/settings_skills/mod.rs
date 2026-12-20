@@ -103,10 +103,18 @@ impl FolioShell {
                         Button::new("settings-skills-sync")
                             .outline()
                             .xsmall()
+                            .loading(self.skills_sh_searching)
                             .icon(Icon::new(LucideIcon::RefreshCw).xsmall())
-                            .label("Refresh")
-                            .on_click(cx.listener(|_, _, _, cx| {
+                            .label(if self.skills_sh_searching {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.skills_sh_searching = true;
+                                this.ensure_lsp_animation_ticker(cx);
                                 Self::refresh_remote_skills_catalog(cx);
+                                cx.notify();
                             })),
                     ),
             );

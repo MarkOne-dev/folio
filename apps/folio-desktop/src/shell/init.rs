@@ -99,14 +99,6 @@ impl FolioShell {
                 cx.notify();
             }
         });
-        let file_find_input = cx.new(|cx| InputState::new(window, cx));
-        let file_find_sub =
-            cx.subscribe(&file_find_input, |this, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.file_find_query = input.read(cx).value().to_string();
-                    cx.notify();
-                }
-            });
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
         let agent_prompt_input = cx.new(|cx| {
@@ -682,9 +674,6 @@ impl FolioShell {
             _font_filter_sub: font_filter_sub,
             palette_open: false,
             app_menu_open: false,
-            file_find_open: false,
-            file_find_input,
-            file_find_query: String::new(),
             settings_open: false,
             onboarding_open: !config.general.onboarding_completed,
             onboarding_step: 0,
@@ -706,6 +695,7 @@ impl FolioShell {
             file_tree: FileTree::default(),
             expanded_dirs: BTreeSet::new(),
             git_branch: None,
+            git_refreshing: false,
             git_status: None,
             git_tab: GitSidebarTab::Changes,
             commit_graph: Vec::new(),
@@ -764,7 +754,6 @@ impl FolioShell {
             _palette_sub: palette_sub,
             _branch_sub: branch_sub,
             _search_sub: search_sub,
-            _file_find_sub: file_find_sub,
         };
         Self::refresh_acp_registry(cx);
         shell.refresh_external_agents(cx);

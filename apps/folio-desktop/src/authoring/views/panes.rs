@@ -12,11 +12,12 @@ use folio_settings::i18n::locales::keys;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::input::Editor;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::gpui::{
     AppContext as _, Bounds, Context,
     DragMoveEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -316,6 +317,14 @@ impl FolioShell {
                 );
         }
 
+        let has_splits = self.pane_tree.pane_ids().len() > 1;
+        if has_splits {
+            if is_focused {
+                bar = bar.border_t_2().border_color(cx.theme().primary);
+            } else {
+                bar = bar.opacity(0.72);
+            }
+        }
         bar
     }
 
@@ -662,6 +671,7 @@ impl FolioShell {
                     None => div().size_full().into_any_element(),
                 };
 
+                let has_splits = self.pane_tree.pane_ids().len() > 1;
                 div()
                     .id(ElementId::Name(format!("pane-leaf-{}", pane_id.0).into()))
                     .size_full()
@@ -669,6 +679,13 @@ impl FolioShell {
                     .v_flex()
                     .overflow_hidden()
                     .bg(cx.theme().background)
+                    .when(has_splits, |el| {
+                        el.border_1().border_color(if is_focused {
+                            cx.theme().primary.opacity(0.65)
+                        } else {
+                            cx.theme().border
+                        })
+                    })
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -729,58 +746,9 @@ impl FolioShell {
                                     }),
                             ),
                     )
-                    .children(
-                        (is_focused && self.file_find_open).then(|| self.render_file_find_bar(cx)),
-                    )
                     .into_any_element()
             }
         }
-    }
-
-    pub(crate) fn render_file_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let match_count = self.count_file_find_matches();
-        let has_query = !self.file_find_query.trim().is_empty();
-
-        div()
-            .id("editor-find-popover")
-            .absolute()
-            .top(px(40.0))
-            .right(px(12.0))
-            .w(px(280.0))
-            .h_flex()
-            .items_center()
-            .gap_1()
-            .p_1p5()
-            .bg(cx.theme().popover)
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
-            .shadow_lg()
-            .on_key_down(cx.listener(Self::on_file_find_key_down))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.file_find_input)),
-            )
-            .children(has_query.then(|| {
-                div()
-                    .text_xs()
-                    .text_color(if match_count > 0 {
-                        cx.theme().muted_foreground
-                    } else {
-                        cx.theme().danger
-                    })
-                    .px_1()
-                    .child(match_count.to_string())
-            }))
-            .child(
-                Button::new("editor-find-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Close)
-                    .on_click(cx.listener(Self::close_file_find)),
-            )
     }
 
 }

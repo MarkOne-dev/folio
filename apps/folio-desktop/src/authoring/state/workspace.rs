@@ -30,49 +30,13 @@ use std::path::Path;
 
 impl FolioShell {
     pub(crate) fn toggle_file_find(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_find_open = !self.file_find_open;
-        if self.file_find_open {
-            let placeholder = self.t(&LocalizedMessage::new(keys::EDITOR_FIND_PLACEHOLDER));
-            self.file_find_input.update(cx, |state, cx| {
-                state.set_placeholder(placeholder, window, cx);
-                state.focus_handle(cx).focus(window, cx);
-            });
-        } else {
-            self.file_find_query.clear();
+        if let Some(pane_id) = self.pane_tree.focused()
+            && let Some(pe) = self.pane_editors.get(&pane_id)
+        {
+            let handle = pe.editor.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+            window.dispatch_action(Box::new(gpui_kit::component::input::Search), cx);
         }
-        cx.notify();
-    }
-
-    pub(crate) fn close_file_find(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.file_find_open = false;
-        self.file_find_query.clear();
-        cx.notify();
-    }
-
-    pub(crate) fn on_file_find_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if event.keystroke.key.eq_ignore_ascii_case("escape") {
-            self.file_find_open = false;
-            self.file_find_query.clear();
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn count_file_find_matches(&self) -> usize {
-        let needle = self.file_find_query.trim().to_lowercase();
-        if needle.is_empty() {
-            return 0;
-        }
-        let active = self.active_doc();
-        self.workspace
-            .as_ref()
-            .zip(active.as_ref())
-            .and_then(|(ws, id)| ws.buffer(id))
-            .map_or(0, |buf| buf.text().to_lowercase().matches(&needle).count())
     }
 
     pub(crate) fn open_new_project_modal(
