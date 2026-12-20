@@ -279,6 +279,7 @@ impl FolioShell {
             )
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn render_agent_dock(
         &mut self,
         window: &mut Window,
@@ -359,7 +360,12 @@ impl FolioShell {
             .is_some()
             .then(|| self.render_contextual_skill_bar(&workspace_files, cx));
 
+        let skills_popover = self
+            .skills_drawer_open
+            .then(|| self.render_skills_drawer(cx));
+
         let mut panel_wrap = div()
+            .relative()
             .size_full()
             .v_flex()
             .when_some(suggestion_bar, gpui_kit::gpui::ParentElement::child)
@@ -381,7 +387,8 @@ impl FolioShell {
             pty_terminal,
             callbacks,
             cx,
-        )));
+        )))
+        .when_some(skills_popover, gpui_kit::gpui::ParentElement::child);
         if let Some(ref family) = self.config.agent.ui_font_family {
             panel_wrap = panel_wrap.font_family(family.clone());
         }
@@ -464,65 +471,31 @@ impl FolioShell {
             );
         }
 
-        let skills_count = self.agent_panel.skills.len();
-        let skills_btn = Button::new("agent-toggle-skills-drawer")
-            .xsmall()
-            .icon(Icon::new(LucideIcon::BookOpen).xsmall())
-            .label(format!("Skills ({skills_count})"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.skills_drawer_open = !this.skills_drawer_open;
-                if this.skills_drawer_open
-                    && let Some(ws) = &this.workspace
-                {
-                    this.agent_panel.skills = discover_skills(ws.root());
-                }
-                cx.notify();
-            }));
-        let skills_btn = if self.skills_drawer_open {
-            skills_btn.primary()
-        } else {
-            skills_btn.ghost()
-        };
-
-        let bar = div()
+        div()
             .w_full()
             .h_flex()
+            .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap_2()
+            .gap_1p5()
             .px_2p5()
             .py_1p5()
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary.opacity(0.45))
             .child(chips)
-            .child(skills_btn);
-
-        let drawer = self
-            .skills_drawer_open
-            .then(|| self.render_skills_drawer(cx));
-
-        div()
-            .w_full()
-            .v_flex()
-            .child(bar)
-            .when_some(drawer, gpui_kit::gpui::ParentElement::child)
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines)]
     fn render_skills_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
         let ws_root = self.workspace.as_ref().map(Workspace::root);
         let mut list = div()
-            .id("workspace-skills-drawer-list")
+            .id("workspace-skills-popover-list")
             .w_full()
-            .max_h(px(220.0))
+            .max_h(px(260.0))
             .overflow_y_scroll()
             .v_flex()
-            .gap_1()
-            .p_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().popover);
+            .gap_1p5();
 
         for (idx, skill) in self.agent_panel.skills.iter().enumerate() {
             let is_active = self.agent_panel.active_skill.as_deref() == Some(skill.name.as_str());
@@ -538,12 +511,10 @@ impl FolioShell {
                 div()
                     .id(ElementId::Name(format!("ws-skill-row-{idx}").into()))
                     .w_full()
-                    .h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
+                    .v_flex()
+                    .gap_1()
+                    .px_2p5()
+                    .py_2()
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(if is_active { cx.theme().primary } else { cx.theme().border })
@@ -571,41 +542,78 @@ impl FolioShell {
                     }))
                     .child(
                         div()
-                            .v_flex()
-                            .min_w_0()
-                            .flex_1()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().foreground)
-                                    .truncate()
                                     .child(skill.name.clone()),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(skill.description.clone()),
+                                    .text_color(cx.theme().primary)
+                                    .child(scope),
                             ),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(cx.theme().primary)
-                            .child(scope),
+                            .text_color(cx.theme().muted_foreground)
+                            .child(skill.description.clone()),
                     ),
             );
         }
-        list.child(
-            div()
-                .pt_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Install more via: npx skills add MarkOne-dev/folio-skills"),
-        )
-        .into_any_element()
+
+        div()
+            .id("workspace-skills-popover")
+            .absolute()
+            .bottom(px(88.0))
+            .left(px(8.0))
+            .right(px(8.0))
+            .v_flex()
+            .gap_2()
+            .p_2p5()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("Workspace & Built-in Skills"),
+                    )
+                    .child(
+                        Button::new("ws-skills-open-settings")
+                            .ghost()
+                            .xsmall()
+                            .label("Manage…")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.skills_drawer_open = false;
+                                this.settings_category = SettingsCategory::Agent;
+                                this.agent_settings_tab = AgentSettingsTab::Skills;
+                                this.settings_open = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(list)
+            .into_any_element()
     }
 
     pub(crate) fn render_threads_dock(&self, cx: &mut Context<Self>) -> AnyElement {

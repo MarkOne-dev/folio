@@ -110,6 +110,16 @@ impl FolioShell {
                     cx.notify();
                 });
             }),
+            toggle_skills_popover: Box::new(cx.listener(|this, _, _, cx| {
+                this.skills_drawer_open = !this.skills_drawer_open;
+                if this.skills_drawer_open
+                    && let Some(ws) = &this.workspace
+                {
+                    this.agent_panel.skills =
+                        folio_agent::infrastructure::skills::discover_skills(ws.root());
+                }
+                cx.notify();
+            })),
             attach_file: Box::new(move |path: PathBuf, window, app| {
                 ent_attach.update(app, |this, cx| {
                     if !this.agent_panel.attached_files.contains(&path) {

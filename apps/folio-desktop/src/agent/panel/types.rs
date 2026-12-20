@@ -349,6 +349,8 @@ pub struct AgentPanelCallbacks {
     pub respond_permission: AgentArgCb<bool>,
     /// Toggle or cycle the active skill.
     pub toggle_skill: AgentArgCb<String>,
+    /// Toggle the workspace Skills popover above the composer.
+    pub toggle_skills_popover: AgentClickCb,
     /// Attach a file from the `@mention` picker.
     pub attach_file: AgentArgCb<PathBuf>,
     /// Remove an attached file chip by index.

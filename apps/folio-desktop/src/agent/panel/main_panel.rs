@@ -613,6 +613,7 @@ pub fn render_agent_panel<V: 'static>(
         callbacks.discard_voice_recording,
         callbacks.toggle_attach_menu,
         callbacks.toggle_mode,
+        callbacks.toggle_skills_popover,
         callbacks.composer_key_down,
         callbacks.send_or_stop,
         cx,
