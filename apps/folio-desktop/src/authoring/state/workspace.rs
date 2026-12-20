@@ -571,6 +571,43 @@ impl FolioShell {
         self.syncing_editor = false;
     }
 
+    pub(crate) fn sync_external_changes_on_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.poll_workspace_watcher(cx);
+        let reloaded_docs = if let Some(ws) = &mut self.workspace {
+            let _ = ws.refresh_index();
+            let entries = ws
+                .entries()
+                .map(|entry| (entry.id().clone(), entry.relative_path().to_path_buf()))
+                .chain(
+                    ws.asset_paths()
+                        .map(|path| (DocumentId::from_path(path), path.clone())),
+                );
+            self.file_tree = FileTree::from_entries(entries);
+            ws.reload_all_clean_buffers()
+        } else {
+            Vec::new()
+        };
+        for doc_id in &reloaded_docs {
+            self.pending_editor_reloads.insert(doc_id.clone());
+        }
+        self.flush_pending_editor_reloads(window, cx);
+        if !reloaded_docs.is_empty() {
+            for doc_id in &reloaded_docs {
+                if self.preview_open {
+                    self.refresh_preview_for_doc(doc_id, cx);
+                }
+            }
+            if self.pdf_studio.open {
+                self.recompile_pdf_studio(cx);
+            }
+            self.refresh_git_data(cx);
+        }
+    }
+
     pub(crate) fn run_project_search(&mut self) {
         let Some(workspace) = &self.workspace else {
             self.search_results.clear();

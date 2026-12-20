@@ -421,9 +421,12 @@ impl Render for FolioShell {
         window.set_rem_size(px(f32::from(
             self.config.general.ui_font_size_px.clamp(11, 24),
         )));
+        let window_active = window.is_window_active();
+        if !self.was_window_active && window_active {
+            self.sync_external_changes_on_focus(window, cx);
+        }
         self.flush_pending_editor_reloads(window, cx);
         self.drain_lsp_events(cx);
-        let window_active = window.is_window_active();
         if self.was_window_active
             && !window_active
             && matches!(
