@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
-use folio_authoring::workspace::{TemplateFile, TemplateRegistry};
+use folio_authoring::workspace::{
+    DynamicTemplateFile, ProjectArchitecture, TemplateRegistry, generate_project_files,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use folio_extensions::infrastructure::engine_registry::{
     EngineInstallProgress, EngineInstallStage,
 };
@@ -62,10 +65,15 @@ pub struct NewProjectEngineCallbacks {
     pub browse_binary: EngineActionCb,
 }
 
+/// Callback type for selecting a project architecture in New Project.
+pub type ProjectArchitectureCb = Box<dyn Fn(ProjectArchitecture, &mut Window, &mut App) + 'static>;
+
 /// Event callbacks wired from `FolioShell` into the modal.
 pub struct NewProjectActions<S, B, Cr, Cl, K, G> {
     /// Invoked when the user picks a template item by ID.
     pub select_template: S,
+    /// Invoked when the user switches project architecture (`Native`, `Dual`, `Hybrid`).
+    pub select_architecture: ProjectArchitectureCb,
     /// Invoked when the user clicks Browse to pick a destination folder.
     pub browse_location: B,
     /// Invoked when the user clicks Create Project.
@@ -98,6 +106,16 @@ pub struct RequiredEngineStatus<'a> {
     pub install_progress: Option<EngineInstallProgress>,
 }
 
+/// Additional engine option from the engine catalog without a dedicated built-in template.
+pub struct EngineProjectChoice {
+    /// Stable engine ID.
+    pub id: String,
+    /// Display name.
+    pub title: String,
+    /// Short subtitle.
+    pub subtitle: String,
+}
+
 /// Snapshot of modal state needed for rendering.
 pub struct NewProjectViewState<'a> {
     /// Project name text input entity.
@@ -106,8 +124,12 @@ pub struct NewProjectViewState<'a> {
     pub name_value: &'a str,
     /// Destination parent directory.
     pub parent_dir: &'a Path,
-    /// Active selected template ID.
+    /// Active selected template/engine ID.
     pub selected_template_id: &'a str,
+    /// Selected project architecture (`Native`, `Dual`, `Hybrid`).
+    pub architecture: ProjectArchitecture,
+    /// Extra catalog/installed engines that have no dedicated built-in template.
+    pub extra_engines: &'a [EngineProjectChoice],
     /// Whether `git init` will run after scaffolding.
     pub init_git: bool,
     /// Optional validation/creation error shown inline.
@@ -150,10 +172,10 @@ impl TreeNode {
     }
 }
 
-fn render_template_tree(files: &[TemplateFile], cx: &App) -> impl IntoElement {
+fn render_template_tree(files: &[DynamicTemplateFile], cx: &App) -> impl IntoElement {
     let mut root = TreeNode::default();
     for file in files {
-        root.insert(file.path);
+        root.insert(&file.path);
     }
     let mut rows = Vec::new();
     root.flatten_into(0, &mut rows);
@@ -255,6 +277,7 @@ where
     G: Fn(&bool, &mut Window, &mut App) + 'static,
 {
     let on_select = Rc::new(actions.select_template);
+    let on_select_arch = Rc::new(actions.select_architecture);
     let on_toggle_dropdown = Rc::new(actions.engine.toggle_dropdown);
     let on_select_version = Rc::new(actions.engine.select_version);
     let on_install_engine = Rc::new(actions.engine.install_latest);
@@ -274,9 +297,33 @@ where
             .to_string()
     };
 
-    let selected_files = registry
+    let selected_engine_name = registry
         .find(state.selected_template_id)
-        .map_or_else(Vec::new, |t| t.files(state.name_value.trim()));
+        .map(|t| t.title().to_owned())
+        .or_else(|| {
+            state
+                .extra_engines
+                .iter()
+                .find(|e| e.id == state.selected_template_id)
+                .map(|e| e.title.clone())
+        })
+        .unwrap_or_else(|| state.selected_template_id.to_owned());
+    let supports_architecture = !matches!(
+        state.selected_template_id,
+        "dual" | "hybrid" | "markdown"
+    );
+    let effective_arch = if supports_architecture {
+        state.architecture
+    } else {
+        ProjectArchitecture::Native
+    };
+    let (selected_files, _) = generate_project_files(
+        state.selected_template_id,
+        &selected_engine_name,
+        effective_arch,
+        state.name_value.trim(),
+        registry,
+    );
 
     let templates = registry.all();
     let mut left_list = div()
@@ -353,6 +400,68 @@ where
                             .text_color(cx.theme().muted_foreground)
                             .truncate()
                             .child(SharedString::from(tpl.subtitle())),
+                    ),
+            );
+        left_list = left_list.child(row);
+    }
+
+    for extra in state.extra_engines {
+        let eng_id = extra.id.clone();
+        let active = extra.id == state.selected_template_id;
+        let on_pick = Rc::clone(&on_select);
+        let row = div()
+            .id(ElementId::Name(format!("new-proj-tpl:{eng_id}").into()))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(if active {
+                cx.theme().primary
+            } else {
+                cx.theme().popover
+            })
+            .bg(if active {
+                cx.theme().secondary
+            } else {
+                cx.theme().popover
+            })
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().secondary))
+            .on_click(move |_, window, cx| {
+                on_pick(eng_id.clone(), window, cx);
+            })
+            .child(
+                Icon::new(LucideIcon::Cpu)
+                    .xsmall()
+                    .text_color(if active {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().muted_foreground
+                    }),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(SharedString::from(extra.title.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(SharedString::from(extra.subtitle.clone())),
                     ),
             );
         left_list = left_list.child(row);
@@ -677,6 +786,36 @@ where
             }
             col
         }))
+        .when(supports_architecture, |el| {
+            let modes = [
+                (ProjectArchitecture::Native, "new-proj-arch-native", "Native"),
+                (ProjectArchitecture::Dual, "new-proj-arch-dual", "Dual (MD + Engine)"),
+                (ProjectArchitecture::Hybrid, "new-proj-arch-hybrid", "Hybrid"),
+            ];
+            let mut row = div().w_full().h_flex().items_center().gap_1p5();
+            for (arch, btn_id, label) in modes {
+                let is_active = state.architecture == arch;
+                let cb = Rc::clone(&on_select_arch);
+                let btn = Button::new(btn_id).xsmall().label(label);
+                let btn = if is_active { btn.primary() } else { btn.outline() };
+                row = row.child(btn.on_click(move |_, win, app| {
+                    cb(arch, win, app);
+                }));
+            }
+            el.child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Architecture"),
+                    )
+                    .child(row),
+            )
+        })
         .child(
             div()
                 .v_flex()
