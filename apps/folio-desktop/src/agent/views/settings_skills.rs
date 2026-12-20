@@ -9,8 +9,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
-    ClipboardItem, Context, ElementId, FontWeight, IntoElement, ParentElement as _, Styled as _,
-    div, px,
+    ClipboardItem, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, div, px,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -193,12 +193,17 @@ impl FolioShell {
 
             col = col.child(
                 div()
+                    .id(ElementId::Name(format!("skills-sh-card-{idx}").into()))
                     .w_full()
                     .p_3()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(border_color)
                     .bg(card_bg)
+                    .hover(|s| {
+                        s.bg(cx.theme().accent.opacity(0.32))
+                            .border_color(cx.theme().primary.opacity(0.45))
+                    })
                     .h_flex()
                     .items_center()
                     .justify_between()
@@ -234,12 +239,17 @@ impl FolioShell {
                                     }),
                             )
                             .child(if is_installed {
-                                Button::new(ElementId::Name(
-                                    format!("skills-sh-installed-{idx}").into(),
-                                ))
-                                .ghost()
-                                .xsmall()
-                                .label("Installed")
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().success.opacity(0.14))
+                                    .text_size(px(10.0))
+                                    .text_color(cx.theme().success)
+                                    .child("Installed")
+                                    .into_any_element()
                             } else {
                                 Button::new(ElementId::Name(
                                     format!("skills-sh-install-{idx}").into(),
@@ -250,6 +260,7 @@ impl FolioShell {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.install_skills_sh_entry(item_clone.clone(), cx);
                                 }))
+                                .into_any_element()
                             }),
                     ),
             );
@@ -306,12 +317,17 @@ impl FolioShell {
 
             list = list.child(
                 div()
+                    .id(ElementId::Name(format!("settings-skill-card-{idx}").into()))
                     .w_full()
                     .p_3()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(cx.theme().secondary)
+                    .hover(|s| {
+                        s.bg(cx.theme().accent.opacity(0.32))
+                            .border_color(cx.theme().primary.opacity(0.45))
+                    })
                     .h_flex()
                     .items_center()
                     .justify_between()
@@ -379,13 +395,19 @@ impl FolioShell {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.install_folio_remote_skill(&skill_name, cx);
                                 }))
+                                .into_any_element()
                             } else {
-                                Button::new(ElementId::Name(
-                                    format!("settings-skill-installed-{idx}").into(),
-                                ))
-                                .ghost()
-                                .xsmall()
-                                .label("Installed")
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().success.opacity(0.14))
+                                    .text_size(px(10.0))
+                                    .text_color(cx.theme().success)
+                                    .child("Installed")
+                                    .into_any_element()
                             }),
                     ),
             );
