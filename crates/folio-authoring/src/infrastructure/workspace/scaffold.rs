@@ -29,6 +29,27 @@ pub struct TemplateFile {
     pub contents: String,
 }
 
+/// Dynamically generated file emitted by [`generate_project_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicTemplateFile {
+    /// Project-relative POSIX path (e.g. `latex/main.tex` or `main.adoc`).
+    pub path: String,
+    /// Initial UTF-8 file contents.
+    pub contents: String,
+}
+
+/// Structural layout mode chosen when creating a new Folio workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectArchitecture {
+    /// Pure native engine layout (default).
+    #[default]
+    Native,
+    /// Separated `markdown/` (light HTML/CSS allowed) + pure `<engine>/` sharing `assets/`.
+    Dual,
+    /// Markdown content paired with centralized engine styling (when supported).
+    Hybrid,
+}
+
 /// Metadata and file generator for an extensible Docs-as-Code project template.
 pub trait ProjectTemplate: Send + Sync {
     /// Stable unique identifier (e.g. `"typst"`, `"markdown"`, `"dual"`, `"hybrid"`).
@@ -172,6 +193,218 @@ pub fn scaffold_project(
     Ok(ScaffoldResult {
         root,
         entry_file: PathBuf::from(template.entry_file()),
+    })
+}
+
+fn default_extension_for_engine(engine_id: &str) -> &'static str {
+    match engine_id {
+        "typst" => "typ",
+        "latex" | "tectonic" | "pdflatex" | "xelatex" | "lualatex" => "tex",
+        "quarto" => "qmd",
+        "asciidoc" | "asciidoctor" => "adoc",
+        "sphinx" | "rst" => "rst",
+        "sile" => "sil",
+        _ => "md",
+    }
+}
+
+fn generate_native_files(
+    engine_id: &str,
+    engine_name: &str,
+    project_name: &str,
+    registry: &TemplateRegistry,
+) -> (Vec<DynamicTemplateFile>, String) {
+    if let Some(tpl) = registry.find(engine_id) {
+        let files = tpl
+            .files(project_name)
+            .into_iter()
+            .map(|f| DynamicTemplateFile {
+                path: f.path.to_owned(),
+                contents: f.contents,
+            })
+            .collect();
+        return (files, tpl.entry_file().to_owned());
+    }
+    let ext = default_extension_for_engine(engine_id);
+    let entry = format!("main.{ext}");
+    let files = vec![
+        DynamicTemplateFile {
+            path: ".gitignore".to_owned(),
+            contents: common_gitignore(),
+        },
+        DynamicTemplateFile {
+            path: "README.md".to_owned(),
+            contents: common_readme(project_name, engine_name),
+        },
+        DynamicTemplateFile {
+            path: ".folio/config.toml".to_owned(),
+            contents: common_config(),
+        },
+        DynamicTemplateFile {
+            path: entry.clone(),
+            contents: format!("# {project_name}\n\nCreated with Folio ({engine_name}).\n"),
+        },
+        DynamicTemplateFile {
+            path: "assets/images/.gitkeep".to_owned(),
+            contents: String::new(),
+        },
+        DynamicTemplateFile {
+            path: "outputs/.gitkeep".to_owned(),
+            contents: String::new(),
+        },
+    ];
+    (files, entry)
+}
+
+fn generate_dual_files(
+    engine_id: &str,
+    engine_name: &str,
+    project_name: &str,
+    registry: &TemplateRegistry,
+) -> (Vec<DynamicTemplateFile>, String) {
+    if engine_id == "typst"
+        && let Some(tpl) = registry.find("dual")
+    {
+        let files = tpl
+            .files(project_name)
+            .into_iter()
+            .map(|f| DynamicTemplateFile {
+                path: f.path.to_owned(),
+                contents: f.contents,
+            })
+            .collect();
+        return (files, tpl.entry_file().to_owned());
+    }
+    let (native_files, native_entry) =
+        generate_native_files(engine_id, engine_name, project_name, registry);
+    let engine_dir = engine_id.trim();
+    let mut out = vec![
+        DynamicTemplateFile {
+            path: ".gitignore".to_owned(),
+            contents: common_gitignore(),
+        },
+        DynamicTemplateFile {
+            path: "README.md".to_owned(),
+            contents: common_readme(project_name, &format!("Dual: markdown/ + {engine_dir}/")),
+        },
+        DynamicTemplateFile {
+            path: ".folio/config.toml".to_owned(),
+            contents: common_config(),
+        },
+        DynamicTemplateFile {
+            path: "markdown/index.md".to_owned(),
+            contents: format!(
+                "# {project_name}\n\nMarkdown edition (light HTML/CSS allowed for web/preview). Keep `{engine_dir}/` strictly pure.\n"
+            ),
+        },
+        DynamicTemplateFile {
+            path: "assets/images/.gitkeep".to_owned(),
+            contents: String::new(),
+        },
+        DynamicTemplateFile {
+            path: "outputs/.gitkeep".to_owned(),
+            contents: String::new(),
+        },
+    ];
+    for file in native_files {
+        if matches!(
+            file.path.as_str(),
+            ".gitignore"
+                | "README.md"
+                | ".folio/config.toml"
+                | "assets/images/.gitkeep"
+                | "outputs/.gitkeep"
+        ) {
+            continue;
+        }
+        if file.path == ".folio/pdf.toml" {
+            out.push(file);
+            continue;
+        }
+        out.push(DynamicTemplateFile {
+            path: format!("{engine_dir}/{}", file.path),
+            contents: file.contents,
+        });
+    }
+    (out, format!("{engine_dir}/{native_entry}"))
+}
+
+/// Generates project files for any engine ID (built-in or newly installed) combined with a [`ProjectArchitecture`].
+#[must_use]
+pub fn generate_project_files(
+    engine_id: &str,
+    engine_name: &str,
+    architecture: ProjectArchitecture,
+    project_name: &str,
+    registry: &TemplateRegistry,
+) -> (Vec<DynamicTemplateFile>, String) {
+    match architecture {
+        ProjectArchitecture::Native => {
+            generate_native_files(engine_id, engine_name, project_name, registry)
+        }
+        ProjectArchitecture::Dual => {
+            generate_dual_files(engine_id, engine_name, project_name, registry)
+        }
+        ProjectArchitecture::Hybrid => {
+            if let Some(tpl) = registry.find("hybrid") {
+                let files = tpl
+                    .files(project_name)
+                    .into_iter()
+                    .map(|f| DynamicTemplateFile {
+                        path: f.path.to_owned(),
+                        contents: f.contents,
+                    })
+                    .collect();
+                return (files, tpl.entry_file().to_owned());
+            }
+            generate_native_files(engine_id, engine_name, project_name, registry)
+        }
+    }
+}
+
+/// Creates a new project directory for any engine ID and [`ProjectArchitecture`].
+///
+/// # Errors
+///
+/// Returns [`ScaffoldError`] if the name is invalid, the destination already exists,
+/// or filesystem operations fail.
+pub fn scaffold_project_with_architecture(
+    parent_dir: &Path,
+    raw_name: &str,
+    engine_id: &str,
+    engine_name: &str,
+    architecture: ProjectArchitecture,
+    registry: &TemplateRegistry,
+    init_git: bool,
+) -> Result<ScaffoldResult, ScaffoldError> {
+    let name = validate_project_name(raw_name)?;
+    let root = parent_dir.join(&name);
+    if root.exists() {
+        return Err(ScaffoldError::AlreadyExists(root));
+    }
+
+    let (files, entry_file) =
+        generate_project_files(engine_id, engine_name, architecture, &name, registry);
+    fs::create_dir_all(&root)?;
+    for file in files {
+        let dest = root.join(&file.path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, file.contents)?;
+    }
+
+    if init_git {
+        let _ = Command::new("git")
+            .arg("init")
+            .current_dir(&root)
+            .env("LC_ALL", "C")
+            .output();
+    }
+
+    Ok(ScaffoldResult {
+        root,
+        entry_file: PathBuf::from(entry_file),
     })
 }
 
@@ -747,5 +980,31 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn generates_dual_and_generic_fallback_for_any_engine() {
+        let registry = TemplateRegistry::with_defaults();
+        let (dual_latex, entry) = generate_project_files(
+            "latex",
+            "LaTeX",
+            ProjectArchitecture::Dual,
+            "thesis",
+            &registry,
+        );
+        assert_eq!(entry, "latex/main.tex");
+        assert!(dual_latex.iter().any(|f| f.path == "markdown/index.md"));
+        assert!(dual_latex.iter().any(|f| f.path == "latex/main.tex"));
+
+        let (generic_adoc, adoc_entry) = generate_project_files(
+            "asciidoctor",
+            "AsciiDoctor",
+            ProjectArchitecture::Native,
+            "handbook",
+            &registry,
+        );
+        assert_eq!(adoc_entry, "main.adoc");
+        assert!(generic_adoc.iter().any(|f| f.path == ".folio/config.toml"));
+        assert!(generic_adoc.iter().any(|f| f.path == "main.adoc"));
     }
 }
