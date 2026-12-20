@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::Theme;
 use gpui_kit::component::highlighter::{GrammarConfig, HighlightTheme, LanguageRegistry};
-use gpui_kit::{App, SharedString};
+use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::gpui::{App, Hsla, Rgba, SharedString};
 
 const FOLIO_DARK_HIGHLIGHT_JSON: &str = r##"{
   "name": "Folio Dark",
@@ -196,14 +196,117 @@ pub fn register_extra_languages() {
     registry.register("typ", &typst_config);
 }
 
-/// Applies Folio's Zed-inspired syntax highlight palette for the active dark/light mode.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn hsla_to_hex(color: Hsla) -> String {
+    let rgba = Rgba::from(color);
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}{:02x}",
+        to_u8(rgba.r),
+        to_u8(rgba.g),
+        to_u8(rgba.b),
+        to_u8(rgba.a),
+    )
+}
+
+/// Applies a theme-adaptive syntax highlight palette derived from the active [`Theme`] tokens.
 pub fn apply_folio_highlight_theme(cx: &mut App, is_dark: bool) {
-    let json = if is_dark {
-        FOLIO_DARK_HIGHLIGHT_JSON
-    } else {
-        FOLIO_LIGHT_HIGHLIGHT_JSON
+    let active = cx.theme();
+    let fg = hsla_to_hex(active.foreground);
+    let muted = hsla_to_hex(active.muted_foreground);
+    let red = hsla_to_hex(active.red);
+    let green = hsla_to_hex(active.green);
+    let blue = hsla_to_hex(active.blue);
+    let yellow = hsla_to_hex(active.yellow);
+    let magenta = hsla_to_hex(active.magenta);
+    let cyan = hsla_to_hex(active.cyan);
+    let bg = hsla_to_hex(active.background);
+    let accent_line = hsla_to_hex(active.accent.opacity(0.32));
+    let invisible = hsla_to_hex(active.muted_foreground.opacity(0.45));
+
+    let entry = |color: &str, font_style: Option<&str>, font_weight: Option<u16>| {
+        let mut obj = serde_json::Map::new();
+        obj.insert("color".to_string(), serde_json::Value::String(color.to_string()));
+        if let Some(style) = font_style {
+            obj.insert(
+                "font_style".to_string(),
+                serde_json::Value::String(style.to_string()),
+            );
+        }
+        if let Some(weight) = font_weight {
+            obj.insert(
+                "font_weight".to_string(),
+                serde_json::Value::Number(weight.into()),
+            );
+        }
+        serde_json::Value::Object(obj)
     };
-    if let Ok(theme) = serde_json::from_str::<HighlightTheme>(json) {
+
+    let syntax = serde_json::Value::Object(serde_json::Map::from_iter([
+        ("attribute".to_string(), entry(&yellow, None, None)),
+        ("boolean".to_string(), entry(&yellow, None, None)),
+        ("comment".to_string(), entry(&muted, Some("italic"), None)),
+        ("comment.doc".to_string(), entry(&muted, Some("italic"), None)),
+        ("constant".to_string(), entry(&yellow, None, None)),
+        ("constructor".to_string(), entry(&yellow, None, None)),
+        ("embedded".to_string(), entry(&fg, None, None)),
+        ("emphasis".to_string(), entry(&fg, Some("italic"), None)),
+        ("emphasis.strong".to_string(), entry(&fg, None, Some(700))),
+        ("enum".to_string(), entry(&yellow, None, None)),
+        ("function".to_string(), entry(&blue, None, None)),
+        ("hint".to_string(), entry(&muted, None, None)),
+        ("keyword".to_string(), entry(&magenta, None, None)),
+        ("label".to_string(), entry(&blue, None, None)),
+        ("link_text".to_string(), entry(&blue, None, None)),
+        ("link_uri".to_string(), entry(&cyan, None, None)),
+        ("number".to_string(), entry(&yellow, None, None)),
+        ("operator".to_string(), entry(&cyan, None, None)),
+        ("predictive".to_string(), entry(&muted, Some("italic"), None)),
+        ("preproc".to_string(), entry(&magenta, None, None)),
+        ("primary".to_string(), entry(&fg, None, None)),
+        ("property".to_string(), entry(&red, None, None)),
+        ("punctuation".to_string(), entry(&muted, None, None)),
+        ("punctuation.bracket".to_string(), entry(&muted, None, None)),
+        ("punctuation.delimiter".to_string(), entry(&muted, None, None)),
+        ("punctuation.list_marker".to_string(), entry(&red, None, None)),
+        ("punctuation.special".to_string(), entry(&magenta, None, None)),
+        ("string".to_string(), entry(&green, None, None)),
+        ("string.escape".to_string(), entry(&cyan, None, None)),
+        ("string.regex".to_string(), entry(&green, None, None)),
+        ("string.special".to_string(), entry(&yellow, None, None)),
+        ("string.special.symbol".to_string(), entry(&yellow, None, None)),
+        ("tag".to_string(), entry(&red, None, None)),
+        ("text.literal".to_string(), entry(&green, None, None)),
+        ("title".to_string(), entry(&blue, None, Some(700))),
+        ("type".to_string(), entry(&yellow, None, None)),
+        ("variable".to_string(), entry(&fg, None, None)),
+        ("variable.special".to_string(), entry(&red, None, None)),
+    ]));
+
+    let value = serde_json::json!({
+        "name": if is_dark { "Folio Adaptive Dark" } else { "Folio Adaptive Light" },
+        "appearance": if is_dark { "dark" } else { "light" },
+        "style": {
+            "editor.background": bg,
+            "editor.foreground": fg,
+            "editor.active_line.background": accent_line,
+            "editor.line_number": muted,
+            "editor.active_line_number": fg,
+            "editor.invisible": invisible,
+            "syntax": syntax
+        }
+    });
+
+    let theme = serde_json::from_value::<HighlightTheme>(value).or_else(|_| {
+        let fallback_json = if is_dark {
+            FOLIO_DARK_HIGHLIGHT_JSON
+        } else {
+            FOLIO_LIGHT_HIGHLIGHT_JSON
+        };
+        serde_json::from_str::<HighlightTheme>(fallback_json)
+    });
+
+    if let Ok(theme) = theme {
         Theme::global_mut(cx).highlight_theme = Arc::new(theme);
     }
 }
