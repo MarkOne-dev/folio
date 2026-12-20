@@ -13,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::sheet::Sheet;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::gpui::{
     ClipboardItem, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
@@ -35,6 +35,34 @@ fn skill_pill(label: impl Into<String>, primary_tint: bool, cx: &gpui_kit::App) 
         .text_size(px(10.0))
         .text_color(fg)
         .child(label.into())
+}
+
+fn render_guardrail_notice(warnings: &[&'static str], cx: &gpui_kit::App) -> gpui_kit::AnyElement {
+    let mut box_el = div()
+        .w_full()
+        .p_2p5()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().warning.opacity(0.45))
+        .bg(cx.theme().warning.opacity(0.10))
+        .v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().warning)
+                .child("Folio Guardrail Notice (AGENTS.md takes precedence)"),
+        );
+    for w in warnings {
+        box_el = box_el.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("• {w}")),
+        );
+    }
+    box_el.into_any_element()
 }
 
 fn render_skill_detail_markdown_area(
@@ -309,6 +337,11 @@ impl FolioShell {
             let web_url = format!("https://skills.sh/{}", item.id);
             let footer_web_url = web_url.clone();
             let shell_for_install = shell_entity.clone();
+            let shell_for_adapt = shell_entity.clone();
+            let adapt_skill_id = item.skill_id.clone();
+            let can_adapt = is_installed
+                && !item.skill_id.starts_with("folio-")
+                && !conflict_warnings.is_empty();
 
             let header = div()
                 .v_flex()
@@ -351,31 +384,7 @@ impl FolioShell {
                     )
                 })
                 .when(!conflict_warnings.is_empty(), |el| {
-                    let mut box_el = div()
-                        .w_full()
-                        .p_2p5()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(cx.theme().warning.opacity(0.45))
-                        .bg(cx.theme().warning.opacity(0.10))
-                        .v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().warning)
-                                .child("Folio Guardrail Notice (AGENTS.md takes precedence)"),
-                        );
-                    for w in conflict_warnings {
-                        box_el = box_el.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("• {w}")),
-                        );
-                    }
-                    el.child(box_el)
+                    el.child(render_guardrail_notice(&conflict_warnings, cx))
                 })
                 .child(render_skill_detail_markdown_area(
                     "skill-sheet-md-view",
@@ -402,7 +411,28 @@ impl FolioShell {
                         }),
                 )
                 .child(if is_installed {
-                    skill_pill("Installed", true, cx).into_any_element()
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .when(can_adapt, |el| {
+                            el.child(
+                                Button::new("skill-sheet-adapt")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(LucideIcon::Wrench).xsmall())
+                                    .label("Adapt to Folio")
+                                    .on_click(move |_, window, cx| {
+                                        let name = adapt_skill_id.clone();
+                                        window.close_sheet(cx);
+                                        shell_for_adapt.update(cx, |shell, cx| {
+                                            shell.adapt_skill_to_folio(&name, window, cx);
+                                        });
+                                    }),
+                            )
+                        })
+                        .child(skill_pill("Installed", true, cx))
+                        .into_any_element()
                 } else {
                     Button::new("skill-sheet-install")
                         .primary()
@@ -428,14 +458,22 @@ impl FolioShell {
         };
 
         let detail_state = this.expanded_skill_bodies.get(selected_key);
+        let conflict_warnings = if skill.name.starts_with("folio-") {
+            Vec::new()
+        } else {
+            detect_external_skill_conflicts(&skill.body)
+        };
         let is_remote = skill.origin == SkillOrigin::RemoteCatalog;
         let is_workspace = skill.origin == SkillOrigin::Workspace;
+        let can_adapt = is_workspace && !conflict_warnings.is_empty();
         let skill_name = skill.name.clone();
         let remove_name = skill.name.clone();
+        let adapt_name = skill.name.clone();
         let web_url = format!("https://skills.sh/markone-dev/folio-skills/{}", skill.name);
         let footer_web_url = web_url.clone();
         let shell_for_rm = shell_entity.clone();
         let shell_for_install = shell_entity.clone();
+        let shell_for_adapt = shell_entity.clone();
 
         let header = div()
             .v_flex()
@@ -477,6 +515,9 @@ impl FolioShell {
                     .text_color(cx.theme().foreground)
                     .child(skill.description.clone()),
             )
+            .when(!conflict_warnings.is_empty(), |el| {
+                el.child(render_guardrail_notice(&conflict_warnings, cx))
+            })
             .child(render_skill_detail_markdown_area(
                 "skill-local-sheet-md-view",
                 detail_state,
@@ -510,6 +551,22 @@ impl FolioShell {
                     .h_flex()
                     .items_center()
                     .gap_1p5()
+                    .when(can_adapt, |el| {
+                        el.child(
+                            Button::new("skill-local-sheet-adapt")
+                                .primary()
+                                .small()
+                                .icon(Icon::new(LucideIcon::Wrench).xsmall())
+                                .label("Adapt to Folio")
+                                .on_click(move |_, window, cx| {
+                                    let name = adapt_name.clone();
+                                    window.close_sheet(cx);
+                                    shell_for_adapt.update(cx, |shell, cx| {
+                                        shell.adapt_skill_to_folio(&name, window, cx);
+                                    });
+                                }),
+                        )
+                    })
                     .when(is_workspace, |el| {
                         el.child(
                             Button::new("skill-local-sheet-rm")

@@ -453,20 +453,22 @@ impl FolioShell {
         });
     }
 
-    pub(crate) fn send_structure_repair_to_active_agent(
+    fn dispatch_prompt_to_active_agent(
         &mut self,
+        prompt: String,
+        active_skill: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
-            return;
-        };
-        self.external_agent_snapshot = Some(
-            folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(&ws_root),
-        );
-        let prompt = folio_agent::application::guardrails::build_structure_repair_prompt(&ws_root);
+        if let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) {
+            self.external_agent_snapshot = Some(
+                folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(&ws_root),
+            );
+        }
         self.agent_panel.open = true;
-        self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
+        if let Some(skill) = active_skill {
+            self.agent_panel.active_skill = Some(skill);
+        }
 
         if let Some(active) = self.agent_panel.current_thread().cloned()
             && matches!(
@@ -487,6 +489,42 @@ impl FolioShell {
             state.set_value(prompt, window, cx);
         });
         cx.notify();
+    }
+
+    pub(crate) fn send_structure_repair_to_active_agent(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        let prompt = folio_agent::application::guardrails::build_structure_repair_prompt(&ws_root);
+        self.dispatch_prompt_to_active_agent(
+            prompt,
+            Some("folio-project-migration".to_owned()),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn adapt_skill_to_folio(
+        &mut self,
+        skill_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self.workspace.as_ref().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        let prompt =
+            folio_agent::application::guardrails::build_adapt_skill_prompt(&ws_root, skill_name);
+        self.dispatch_prompt_to_active_agent(
+            prompt,
+            Some(skill_name.to_owned()),
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn revert_external_agent_snapshot(&mut self, cx: &mut Context<Self>) {
