@@ -667,7 +667,6 @@ impl FolioShell {
             skills_sh_searching: false,
             skills_sh_installing: BTreeSet::new(),
             skills_sh_status: None,
-            adapt_prompt_preview_open: false,
             adapt_prompt_locale: folio_agent::application::guardrails::PromptLocale::default(),
             pdf_color_hex_input,
             _pdf_color_hex_sub: pdf_color_hex_sub,
