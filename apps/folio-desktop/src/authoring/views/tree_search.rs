@@ -13,6 +13,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::gpui::{
     Animation, AnimationExt as _, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Transformation, div, ease_in_out, percentage, px,
@@ -110,7 +111,7 @@ impl FolioShell {
     ) -> impl IntoElement {
         let is_active = self.active_doc().as_ref() == Some(id);
         let background_color = if is_active {
-            cx.theme().secondary
+            cx.theme().primary.opacity(0.16)
         } else {
             cx.theme().sidebar
         };
@@ -162,6 +163,11 @@ impl FolioShell {
             .py_1()
             .rounded(cx.theme().radius)
             .bg(background_color)
+            .when(is_active, |el| {
+                el.border_l_2()
+                    .border_color(cx.theme().primary)
+                    .font_weight(FontWeight::MEDIUM)
+            })
             .text_sm()
             .text_color(text_color)
             .cursor_pointer()
