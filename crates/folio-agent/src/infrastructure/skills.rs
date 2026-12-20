@@ -1,10 +1,10 @@
 //! Open-standard workspace instructions (`AGENTS.md`) and Agent Skills (`.agents/skills/`),
 //! backed by `MarkOne-dev/folio-skills` and the public `skills.sh` directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -245,6 +245,149 @@ pub fn fetch_popular_skills_sh() -> Vec<SkillsShSearchItem> {
     out.sort_by(|a, b| b.installs.cmp(&a.installs).then_with(|| a.name.cmp(&b.name)));
     out.truncate(30);
     out
+}
+
+const DESCRIPTION_CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedSkillDescription {
+    description: String,
+    fetched_at_epoch: u64,
+}
+
+fn now_epoch_secs_skills() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Loads non-expired skill descriptions from the L2 disk cache (`~/.local/share/folio/skills_cache/descriptions.json`).
+#[must_use]
+pub fn load_cached_descriptions() -> HashMap<String, Option<String>> {
+    let Some(path) = skills_cache_dir().map(|d| d.join("descriptions.json")) else {
+        return HashMap::new();
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(map) = serde_json::from_str::<HashMap<String, CachedSkillDescription>>(&raw) else {
+        return HashMap::new();
+    };
+    let now = now_epoch_secs_skills();
+    map.into_iter()
+        .filter(|(_, entry)| now.saturating_sub(entry.fetched_at_epoch) <= DESCRIPTION_CACHE_TTL_SECS)
+        .map(|(id, entry)| (id, Some(entry.description)))
+        .collect()
+}
+
+/// Persists resolved skill descriptions into the L2 disk cache.
+pub fn save_cached_descriptions<S: std::hash::BuildHasher>(
+    entries: &HashMap<String, Option<String>, S>,
+) {
+    let Some(dir) = skills_cache_dir() else {
+        return;
+    };
+    let _ = fs::create_dir_all(&dir);
+    let now = now_epoch_secs_skills();
+    let serializable: HashMap<&str, CachedSkillDescription> = entries
+        .iter()
+        .filter_map(|(id, desc)| {
+            desc.as_ref().map(|d| {
+                (
+                    id.as_str(),
+                    CachedSkillDescription {
+                        description: d.clone(),
+                        fetched_at_epoch: now,
+                    },
+                )
+            })
+        })
+        .collect();
+    if let Ok(encoded) = serde_json::to_string(&serializable) {
+        let _ = fs::write(dir.join("descriptions.json"), encoded);
+    }
+}
+
+/// Extracts `description:` from YAML frontmatter (`--- ... ---`) in the first chunk of a `SKILL.md`.
+#[must_use]
+pub fn extract_frontmatter_description(raw: &str) -> Option<String> {
+    let rest = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))?;
+    let frontmatter = rest.split("\n---").next().unwrap_or(rest);
+    for line in frontmatter.lines() {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim() == "description"
+        {
+            let val = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Fetches only the first 2 KB of `SKILL.md` for a `skills.sh` item to extract its `description`.
+#[must_use]
+pub fn fetch_skill_description_for_item(item: &SkillsShSearchItem) -> Option<String> {
+    let client = http_client(3).ok()?;
+    let candidates = [
+        format!(
+            "https://raw.githubusercontent.com/{}/main/skills/{}/SKILL.md",
+            item.source, item.skill_id
+        ),
+        format!(
+            "https://raw.githubusercontent.com/{}/main/{}/SKILL.md",
+            item.source, item.skill_id
+        ),
+        format!(
+            "https://raw.githubusercontent.com/{}/main/SKILL.md",
+            item.source
+        ),
+    ];
+    for url in candidates {
+        if let Ok(resp) = client.get(&url).header("Range", "bytes=0-2048").send()
+            && (resp.status().is_success() || resp.status().as_u16() == 206)
+            && let Ok(text) = resp.text()
+            && let Some(desc) = extract_frontmatter_description(&text)
+        {
+            return Some(desc);
+        }
+    }
+    None
+}
+
+/// Hydrates up to `max_fetch` `skills.sh` item descriptions concurrently (capped at 4 workers).
+#[must_use]
+pub fn hydrate_skills_sh_descriptions_batch(
+    items: &[SkillsShSearchItem],
+    max_fetch: usize,
+) -> Vec<(String, Option<String>)> {
+    let batch: Vec<&SkillsShSearchItem> = items.iter().take(max_fetch).collect();
+    if batch.is_empty() {
+        return Vec::new();
+    }
+    let mut results = Vec::with_capacity(batch.len());
+    for chunk in batch.chunks(4) {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|item| {
+                    s.spawn(move || {
+                        let desc = fetch_skill_description_for_item(item);
+                        (item.id.clone(), desc)
+                    })
+                })
+                .collect();
+            for h in handles {
+                if let Ok(pair) = h.join() {
+                    results.push(pair);
+                }
+            }
+        });
+    }
+    results
 }
 
 /// Recommends up to two context-appropriate skills based on current workspace signals.
@@ -659,5 +802,10 @@ mod tests {
         assert_eq!(format_installs_count(2451), "2.4k installs");
         assert_eq!(format_installs_count(301), "301 installs");
         assert_eq!(format_installs_count(1), "1 install");
+        assert_eq!(
+            extract_frontmatter_description("---\nname: typst\ndescription: \"Typst helper\"\n---\n# Body"),
+            Some("Typst helper".to_owned())
+        );
+        assert_eq!(extract_frontmatter_description("No frontmatter"), None);
     }
 }
