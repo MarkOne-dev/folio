@@ -192,6 +192,14 @@ impl FolioShell {
             ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. } => return,
             ThreadKind::Terminal => None,
             ThreadKind::ExternalAgent { command, .. } => {
+                let resolved_cmd = self
+                    .agent_panel
+                    .external_agents
+                    .iter()
+                    .find(|agent| agent.command == *command)
+                    .and_then(|agent| agent.resolved_path.as_ref())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| command.clone());
                 let custom = self
                     .config
                     .agent
@@ -201,7 +209,7 @@ impl FolioShell {
                 let base_args = custom.map_or(&[][..], |entry| entry.args.as_slice());
                 let prompt_flag = custom.and_then(|entry| entry.prompt_flag.as_deref());
                 Some(build_cli_launch_command(
-                    command,
+                    &resolved_cmd,
                     base_args,
                     prompt_flag,
                     initial_prompt,
