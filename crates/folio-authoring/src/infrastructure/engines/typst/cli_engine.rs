@@ -244,25 +244,6 @@ impl Drop for TempCompileDir {
     }
 }
 
-struct TempShadowFile {
-    path: PathBuf,
-}
-
-impl TempShadowFile {
-    fn create(dir: &Path, content: &str) -> Option<Self> {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!(".folio-preview-{}-{seq}.typ", std::process::id()));
-        fs::write(&path, content).ok()?;
-        Some(Self { path })
-    }
-}
-
-impl Drop for TempShadowFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 fn run_typst_compile(
     binary_path: &Path,
     format: &str,
@@ -294,10 +275,12 @@ fn run_typst_compile(
     // When compiling unsaved or style-wrapped content inside the workspace, write a
     // temporary shadow file in the document's directory so relative paths (e.g. `../../assets/...`)
     // resolve from the file's real folder rather than `<stdin>` at the project root.
-    let shadow = ws_root
-        .filter(|root| doc_path.starts_with(root))
-        .and_then(|_| doc_path.parent())
-        .and_then(|dir| TempShadowFile::create(dir, document.text()));
+    let shadow = super::super::TempShadowFile::create_for_document(
+        doc_path,
+        ws_root,
+        "typ",
+        document.text(),
+    );
     if let Some(ref shadow_file) = shadow {
         cmd.arg(&shadow_file.path).arg(out_path);
         return cmd.output().map_err(|err| CoreError::EngineFailure {

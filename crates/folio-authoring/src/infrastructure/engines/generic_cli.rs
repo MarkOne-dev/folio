@@ -301,7 +301,12 @@ fn execute_cli(
             && fs::read_to_string(doc_path).ok().as_deref() == Some(document.text())
     });
 
-    let staged_temp = if input_mode == CliInputMode::TempFile && !use_disk_file {
+    let shadow = if use_disk_file {
+        None
+    } else {
+        super::TempShadowFile::create_for_document(doc_path, ws_root, "txt", document.text())
+    };
+    let staged_temp = if shadow.is_none() && input_mode == CliInputMode::TempFile && !use_disk_file {
         let ext = doc_path
             .extension()
             .and_then(|e| e.to_str())
@@ -318,6 +323,8 @@ fn execute_cli(
 
     let input_arg = if use_disk_file {
         doc_path.to_path_buf()
+    } else if let Some(ref s) = shadow {
+        s.path.clone()
     } else if let Some(ref p) = staged_temp {
         p.clone()
     } else {
@@ -355,7 +362,7 @@ fn execute_cli(
         cmd.current_dir(root);
     }
 
-    let needs_stdin = input_mode == CliInputMode::Stdin && !use_disk_file;
+    let needs_stdin = input_mode == CliInputMode::Stdin && !use_disk_file && shadow.is_none();
     if !needs_stdin {
         return cmd.output().map_err(|err| CoreError::EngineFailure {
             engine: engine_id.to_owned(),
