@@ -194,8 +194,9 @@ pub(super) fn try_create_session(
     match wait_for_response(reader, writer, sess_req_id, event_tx, permission_rx, cancelled) {
         Ok(resp) => emit_session_ready(&resp, None, capabilities, event_tx),
         Err(err) => {
-            if auth_methods.is_empty() {
-                let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+            let msg = err.to_string();
+            if auth_methods.is_empty() && !super::actor::is_acp_auth_error(&msg) {
+                let _ = event_tx.send(AgentEvent::Error(msg));
             } else {
                 let _ = event_tx.send(AgentEvent::AcpAuthRequired {
                     agent_name: agent_name.to_owned(),

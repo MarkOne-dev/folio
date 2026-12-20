@@ -417,7 +417,7 @@ fn send_session_config_rpc(
     }
 }
 
-fn is_acp_auth_error(err_msg: &str) -> bool {
+pub(super) fn is_acp_auth_error(err_msg: &str) -> bool {
     let lower = err_msg.to_ascii_lowercase();
     lower.contains("auth")
         || lower.contains("login")
@@ -462,7 +462,7 @@ fn send_prompt_turn(
     if let Err(err) = wait_for_response(reader, writer, prompt_id, event_tx, permission_rx, cancelled)
     {
         let msg = err.to_string();
-        if !auth_methods.is_empty() && is_acp_auth_error(&msg) {
+        if is_acp_auth_error(&msg) {
             let _ = event_tx.send(AgentEvent::AcpAuthRequired {
                 agent_name: agent_name.to_owned(),
                 methods: auth_methods.to_vec(),
