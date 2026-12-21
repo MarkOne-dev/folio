@@ -126,6 +126,7 @@ impl FolioShell {
             installing_lsp_names: BTreeSet::new(),
             lsp_recent_reactions: HashMap::new(),
             lsp_anim_task: None,
+            prompted_lsp_suggestions: BTreeSet::new(),
             engine_catalog: ext.engine_catalog,
             engine_resolved_cache: ext.engine_resolved_cache,
             engine_installed_versions_cache: ext.engine_installed_versions_cache,

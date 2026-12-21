@@ -134,6 +134,7 @@ pub struct FolioShell {
     pub(crate) installing_lsp_names: BTreeSet<String>,
     pub(crate) lsp_recent_reactions: HashMap<String, (bool, Option<String>, std::time::Instant)>,
     pub(crate) lsp_anim_task: Option<Task<()>>,
+    pub(crate) prompted_lsp_suggestions: BTreeSet<String>,
     pub(crate) engine_catalog: Vec<EngineRegistryPackage>,
     pub(crate) engine_resolved_cache: HashMap<String, Option<ResolvedEngineToolchain>>,
     pub(crate) engine_installed_versions_cache: HashMap<String, Vec<EngineToolchainManifest>>,
