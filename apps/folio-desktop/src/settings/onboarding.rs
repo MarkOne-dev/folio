@@ -93,15 +93,15 @@ impl FolioShell {
         let items = if is_es {
             [
                 (LucideIcon::BookOpen, "Idioma y Tema", "Elige idioma y apariencia"),
-                (LucideIcon::Terminal, "Motores", "Typst, Tectonic y Pandoc"),
-                (LucideIcon::Sparkles, "Agentes ACP e IA", "Registro ACP y predicción"),
+                (LucideIcon::Terminal, "Motores y LSP", "Typst, Tectonic, Pandoc y LSP"),
+                (LucideIcon::Sparkles, "Agentes y Skills", "ACP, skills.sh y predicción"),
                 (LucideIcon::FolderOpen, "Comenzar", "Crea o abre un proyecto"),
             ]
         } else {
             [
                 (LucideIcon::BookOpen, "Language & Theme", "Choose locale and theme"),
-                (LucideIcon::Terminal, "Document Engines", "Typst, Tectonic & Pandoc"),
-                (LucideIcon::Sparkles, "ACP Agents & AI", "ACP registry & prediction"),
+                (LucideIcon::Terminal, "Engines & LSP", "Typst, Tectonic, Pandoc & LSP"),
+                (LucideIcon::Sparkles, "Agents & Skills", "ACP, skills.sh & prediction"),
                 (LucideIcon::FolderOpen, "Get Started", "Create or open a project"),
             ]
         };
@@ -454,6 +454,15 @@ impl FolioShell {
                     }),
             )
             .child(self.render_engines_settings(cx))
+            .child(render_zed_section_header(
+                if is_es {
+                    "Servidores de Lenguaje (LSP)"
+                } else {
+                    "Language Servers (LSP)"
+                },
+                cx,
+            ))
+            .child(self.render_languages_lsp_settings(cx))
             .into_any_element()
     }
 
@@ -530,6 +539,15 @@ impl FolioShell {
                 cx,
             ))
             .child(self.render_acp_registry_settings(cx))
+            .child(render_zed_section_header(
+                if is_es {
+                    "Skills de Agente (skills.sh)"
+                } else {
+                    "Agent Skills (skills.sh)"
+                },
+                cx,
+            ))
+            .child(self.render_skills_settings(cx))
             .into_any_element()
     }
 
@@ -572,6 +590,26 @@ impl FolioShell {
                 cx,
             ))
             .child(self.render_onboarding_summary_bar(is_es, cx))
+            .child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary.opacity(0.25))
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(LucideIcon::ShieldAlert).xsmall())
+                    .child(if is_es {
+                        "Seguridad por defecto: los proyectos nuevos se abren en Restricted Mode hasta que confíes en la carpeta."
+                    } else {
+                        "Secure by default: new projects open in Restricted Mode until you trust the folder."
+                    }),
+            )
             .child(
                 div()
                     .w_full()
@@ -630,6 +668,8 @@ impl FolioShell {
             })
             .count();
         let installed_acps = self.agent_panel.installed_acp_ids.len();
+        let installed_lsps = self.installed_lsp_names.len();
+        let installed_skills = self.agent_panel.skills.len();
         let theme_name = self
             .config
             .general
@@ -671,6 +711,16 @@ impl FolioShell {
             .child(Self::render_summary_stat(
                 if is_es { "Agentes ACP" } else { "ACP Agents" },
                 installed_acps.to_string(),
+                cx,
+            ))
+            .child(Self::render_summary_stat(
+                "LSP",
+                installed_lsps.to_string(),
+                cx,
+            ))
+            .child(Self::render_summary_stat(
+                "Skills",
+                installed_skills.to_string(),
                 cx,
             ))
             .into_any_element()
