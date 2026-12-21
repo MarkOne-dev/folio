@@ -713,7 +713,14 @@ impl FolioShell {
             wrapped,
         );
 
-        Arc::make_mut(&mut self.typst_block_cache).insert(key.clone(), TypstBlockRender::Loading);
+        let evicted = insert_lru_bounded(
+            Arc::make_mut(&mut self.typst_block_cache),
+            &mut self.typst_block_lru,
+            key.clone(),
+            TypstBlockRender::Loading,
+            96,
+        );
+        let _ = evicted;
 
         let typst_bin = self.engine_binary_slot("typst");
         let ws_root_shared = Arc::clone(&self.active_workspace_root);
@@ -746,7 +753,13 @@ impl FolioShell {
                     Err(Ok(msg)) => TypstBlockRender::Error(shell.t(&msg)),
                     Err(Err(text)) => TypstBlockRender::Error(SharedString::from(text)),
                 };
-                Arc::make_mut(&mut shell.typst_block_cache).insert(key, entry);
+                let _ = insert_lru_bounded(
+                    Arc::make_mut(&mut shell.typst_block_cache),
+                    &mut shell.typst_block_lru,
+                    key,
+                    entry,
+                    96,
+                );
                 cx.notify();
             });
         })
@@ -758,8 +771,13 @@ impl FolioShell {
             return;
         }
         let key = url.to_owned();
-        self.markdown_image_cache
-            .insert(key.clone(), AvatarEntry::Loading);
+        let _ = insert_lru_bounded(
+            &mut self.markdown_image_cache,
+            &mut self.markdown_image_lru,
+            key.clone(),
+            AvatarEntry::Loading,
+            64,
+        );
         let fetch_url = key.clone();
         let task = cx
             .background_executor()
@@ -775,11 +793,42 @@ impl FolioShell {
                     }
                     None => AvatarEntry::Missing,
                 };
-                shell.markdown_image_cache.insert(key, entry);
+                let evicted = insert_lru_bounded(
+                    &mut shell.markdown_image_cache,
+                    &mut shell.markdown_image_lru,
+                    key,
+                    entry,
+                    64,
+                );
+                if !evicted.is_empty() {
+                    let remote = Arc::make_mut(&mut shell.markdown_remote_images);
+                    for old_key in evicted {
+                        remote.remove(&old_key);
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
     }
+}
 
+pub(crate) fn insert_lru_bounded<V>(
+    map: &mut std::collections::HashMap<String, V>,
+    lru: &mut std::collections::VecDeque<String>,
+    key: String,
+    value: V,
+    max_entries: usize,
+) -> Vec<String> {
+    lru.retain(|existing| existing != &key);
+    lru.push_back(key.clone());
+    map.insert(key, value);
+    let mut evicted = Vec::new();
+    while lru.len() > max_entries {
+        if let Some(oldest) = lru.pop_front() {
+            map.remove(&oldest);
+            evicted.push(oldest);
+        }
+    }
+    evicted
 }

@@ -32,6 +32,7 @@ impl FolioShell {
         self.reload_active_icon_theme_for_appearance(cx);
         apply_folio_highlight_theme(cx, next == ThemeMode::Dark);
         Arc::make_mut(&mut self.typst_block_cache).clear();
+        self.typst_block_lru.clear();
         if self.config.preview.auto_compile {
             self.refresh_preview_for_active(cx);
         }
@@ -119,6 +120,7 @@ impl FolioShell {
         self.apply_ui_typography_to_theme(cx);
         self.reload_active_icon_theme_for_appearance(cx);
         Arc::make_mut(&mut self.typst_block_cache).clear();
+        self.typst_block_lru.clear();
         if self.config.preview.auto_compile {
             self.refresh_preview_for_active(cx);
         }

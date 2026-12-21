@@ -354,6 +354,20 @@ pub fn default_engine_packages() -> Vec<EngineRegistryPackage> {
     pkgs
 }
 
+fn shared_catalog_client() -> Option<&'static reqwest::blocking::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::blocking::Client>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .user_agent("Folio-IDE/1.0")
+                .timeout(std::time::Duration::from_secs(12))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 /// Fetches the latest stable releases for all supported engines from GitHub Releases API
 /// and filters additional document tools from `aquaproj/aqua-registry`.
 ///
@@ -361,40 +375,57 @@ pub fn default_engine_packages() -> Vec<EngineRegistryPackage> {
 /// so local/system toolchains still function.
 #[must_use]
 pub fn fetch_engine_catalog() -> Vec<EngineRegistryPackage> {
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("Folio-IDE/1.0")
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .ok();
+    let client = shared_catalog_client();
 
-    let mut catalog: Vec<EngineRegistryPackage> = BUILTIN_ENGINES
-        .iter()
-        .map(|spec| {
-            let (releases, platforms) = client
-                .as_ref()
-                .map_or((Vec::new(), DEFAULT_PLATFORMS), |c| {
-                    fetch_repo_releases_and_platforms(c, spec.id, spec.repo)
-                });
-            spec.to_package(releases, platforms)
-        })
-        .collect();
+    let (builtin_pkgs, aqua_repos, aqua_results) = std::thread::scope(|scope| {
+        let aqua_handle = scope.spawn(move || client.map(fetch_aqua_doc_repos).unwrap_or_default());
 
-    let aqua_repos = client
-        .as_ref()
-        .map(fetch_aqua_doc_repos)
-        .unwrap_or_default();
+        #[expect(clippy::needless_collect)]
+        let builtin_handles: Vec<_> = BUILTIN_ENGINES
+            .iter()
+            .map(|spec| {
+                scope.spawn(move || {
+                    let (releases, platforms) = client.map_or((Vec::new(), DEFAULT_PLATFORMS), |c| {
+                        fetch_repo_releases_and_platforms(c, spec.id, spec.repo)
+                    });
+                    spec.to_package(releases, platforms)
+                })
+            })
+            .collect();
 
-    for aqua in AQUA_DOC_SPECS {
+        #[expect(clippy::needless_collect)]
+        let aqua_handles: Vec<_> = AQUA_DOC_SPECS
+            .iter()
+            .map(|aqua| {
+                scope.spawn(move || {
+                    let (releases, platforms) = client.map_or((Vec::new(), DEFAULT_PLATFORMS), |c| {
+                        fetch_repo_releases_and_platforms(c, aqua.id, aqua.repo)
+                    });
+                    (aqua, releases, platforms)
+                })
+            })
+            .collect();
+
+        let builtin_pkgs: Vec<EngineRegistryPackage> = builtin_handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect();
+        let aqua_repos = aqua_handle.join().unwrap_or_default();
+        let aqua_results: Vec<_> = aqua_handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect();
+
+        (builtin_pkgs, aqua_repos, aqua_results)
+    });
+
+    let mut catalog = builtin_pkgs;
+    for (aqua, releases, platforms) in aqua_results {
         let source = if aqua_repos.is_empty() || aqua_repos.iter().any(|r| r == aqua.repo) {
             "aqua-registry".to_owned()
         } else {
             "github-releases".to_owned()
         };
-        let (releases, platforms) = client
-            .as_ref()
-            .map_or((Vec::new(), DEFAULT_PLATFORMS), |c| {
-                fetch_repo_releases_and_platforms(c, aqua.id, aqua.repo)
-            });
         catalog.push(EngineRegistryPackage {
             id: aqua.id.to_owned(),
             name: aqua.name.to_owned(),
@@ -444,14 +475,10 @@ pub fn fetch_engine_releases_for_repo(
     engine_id: &str,
     repo: &str,
 ) -> (Vec<EngineReleaseAsset>, EnginePlatformSupport) {
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .user_agent("Folio-IDE/1.0")
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-    else {
+    let Some(client) = shared_catalog_client() else {
         return (Vec::new(), DEFAULT_PLATFORMS);
     };
-    fetch_repo_releases_and_platforms(&client, engine_id, repo)
+    fetch_repo_releases_and_platforms(client, engine_id, repo)
 }
 
 #[derive(Debug, Deserialize)]

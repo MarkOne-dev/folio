@@ -129,6 +129,7 @@ impl FolioShell {
             FontPickerTarget::PreviewSettings => {
                 self.config.preview.font_family = family;
                 Arc::make_mut(&mut self.typst_block_cache).clear();
+                self.typst_block_lru.clear();
                 self.persist_config();
                 self.refresh_preview_for_active(cx);
             }

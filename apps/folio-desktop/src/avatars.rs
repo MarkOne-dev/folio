@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::{Image, ImageFormat};
 use sha2::{Digest as _, Sha256};
@@ -13,6 +13,70 @@ use sha2::{Digest as _, Sha256};
 const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
 /// Network timeout when fetching remote author avatars.
 const AVATAR_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Disk cache freshness TTL for remote images and avatars (7 days).
+const DISK_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Maximum number of cached files kept per image/avatar directory on disk.
+const MAX_DISK_CACHE_FILES: usize = 256;
+
+fn shared_http_client() -> Option<&'static reqwest::blocking::Client> {
+    static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(AVATAR_HTTP_TIMEOUT)
+                .user_agent("Folio/0.1")
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+fn read_fresh_cached_image(path: &Path) -> (Option<Arc<Image>>, bool) {
+    let is_fresh = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .and_then(|mtime| SystemTime::now().duration_since(mtime).map_err(std::io::Error::other))
+        .is_ok_and(|age| age < DISK_CACHE_TTL);
+
+    let image = fs::read(path)
+        .ok()
+        .and_then(|bytes| detect_image_format(&bytes).map(|fmt| Arc::new(Image::from_bytes(fmt, bytes))));
+
+    (image, is_fresh)
+}
+
+fn write_cached_image(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+        if fs::write(path, bytes).is_ok() {
+            prune_disk_cache_dir(parent, MAX_DISK_CACHE_FILES);
+        }
+    }
+}
+
+fn prune_disk_cache_dir(dir: &Path, max_files: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, SystemTime)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((entry.path(), modified))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(_, modified)| *modified);
+    let excess = files.len().saturating_sub(max_files);
+    for (old_path, _) in files.into_iter().take(excess) {
+        let _ = fs::remove_file(old_path);
+    }
+}
 
 /// In-memory cache state for a single normalized author email.
 #[derive(Clone)]
@@ -137,32 +201,36 @@ pub fn fetch_remote_image_cached(url: &str) -> Option<Arc<Image>> {
     }
     let cache_path =
         dirs::cache_dir().map(|base| base.join("folio").join("images").join(format!("{hex}.img")));
-    if let Some(ref path) = cache_path
-        && let Ok(bytes) = fs::read(path)
-        && let Some(format) = detect_image_format(&bytes)
-    {
-        return Some(Arc::new(Image::from_bytes(format, bytes)));
-    }
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(AVATAR_HTTP_TIMEOUT)
-        .user_agent("Folio/0.1")
-        .build()
-        .ok()?;
-    let response = client.get(url).send().ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let bytes = response.bytes().ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
-        return None;
-    }
-    let format = detect_image_format(&bytes)?;
-    if let Some(path) = cache_path {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+    let stale_fallback = if let Some(ref path) = cache_path {
+        let (cached, is_fresh) = read_fresh_cached_image(path);
+        if is_fresh && cached.is_some() {
+            return cached;
         }
-        let _ = fs::write(path, &bytes);
+        cached
+    } else {
+        None
+    };
+
+    let Some(client) = shared_http_client() else {
+        return stale_fallback;
+    };
+    let Some(response) = client.get(url).send().ok() else {
+        return stale_fallback;
+    };
+    if !response.status().is_success() {
+        return stale_fallback;
+    }
+    let Some(bytes) = response.bytes().ok() else {
+        return stale_fallback;
+    };
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+        return stale_fallback;
+    }
+    let Some(format) = detect_image_format(&bytes) else {
+        return stale_fallback;
+    };
+    if let Some(path) = cache_path {
+        write_cached_image(&path, &bytes);
     }
     Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
 }
@@ -174,22 +242,23 @@ pub fn fetch_remote_image_cached(url: &str) -> Option<Arc<Image>> {
 #[must_use]
 pub fn fetch_avatar_image(author_name: &str, email: &str) -> Option<Arc<Image>> {
     let cache_path = cache_path_for_email(email);
-    if let Some(ref path) = cache_path
-        && let Ok(bytes) = fs::read(path)
-        && let Some(format) = detect_image_format(&bytes)
-    {
-        return Some(Arc::new(Image::from_bytes(format, bytes)));
-    }
+    let stale_fallback = if let Some(ref path) = cache_path {
+        let (cached, is_fresh) = read_fresh_cached_image(path);
+        if is_fresh && cached.is_some() {
+            return cached;
+        }
+        cached
+    } else {
+        None
+    };
 
     let urls = avatar_candidate_urls(author_name, email);
     if urls.is_empty() {
-        return None;
+        return stale_fallback;
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(AVATAR_HTTP_TIMEOUT)
-        .user_agent("Folio/0.1")
-        .build()
-        .ok()?;
+    let Some(client) = shared_http_client() else {
+        return stale_fallback;
+    };
 
     for url in urls {
         let Ok(response) = client.get(&url).send() else {
@@ -209,16 +278,13 @@ pub fn fetch_avatar_image(author_name: &str, email: &str) -> Option<Arc<Image>> 
         };
 
         if let Some(path) = cache_path {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(path, &bytes);
+            write_cached_image(&path, &bytes);
         }
 
         return Some(Arc::new(Image::from_bytes(format, bytes.to_vec())));
     }
 
-    None
+    stale_fallback
 }
 
 #[cfg(test)]
