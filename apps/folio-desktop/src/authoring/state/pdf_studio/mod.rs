@@ -349,8 +349,8 @@ impl FolioShell {
         }
         let _ = ws.refresh_index();
         let tree = FileTree::from_workspace(ws);
-        self.expanded_dirs = tree.all_dir_paths();
         self.file_tree = tree;
+        self.expand_ancestors_of(&target_rel);
         self.open_document_path(&target_rel, window, cx);
         self.open_pdf_studio(&ClickEvent::default(), window, cx);
     }
