@@ -897,7 +897,6 @@ impl FolioShell {
                     this.agent_panel.open = true;
                     this.agent_panel.threads_open = false;
                     this.agent_panel.new_thread_menu_open = false;
-                    this.persist_active_agent_thread();
                     cx.notify();
                 });
             }),
