@@ -8,7 +8,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    Styled as _, div, px,
 };
 
 #[derive(Default)]
@@ -98,8 +98,6 @@ pub(super) fn render_template_tree(files: &[DynamicTemplateFile], cx: &App) -> i
     div()
         .id("new-project-tree-preview")
         .w_full()
-        .max_h(px(136.0))
-        .overflow_y_scroll()
         .p_2p5()
         .rounded(cx.theme().radius)
         .border_1()

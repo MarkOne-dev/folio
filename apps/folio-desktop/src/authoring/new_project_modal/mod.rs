@@ -16,6 +16,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -33,8 +34,6 @@ pub struct NewProjectLabels {
     pub location_label: SharedString,
     /// Browse button label.
     pub browse_label: SharedString,
-    /// Template list section label.
-    pub template_label: SharedString,
     /// Tree preview section label.
     pub preview_label: SharedString,
     /// Git init switch label.
@@ -220,10 +219,13 @@ where
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(cx.theme().muted_foreground)
                 .pb_1()
-                .child(labels.template_label.clone()),
+                .child("Engine / Format"),
         );
 
-    for tpl in templates {
+    for tpl in templates
+        .iter()
+        .filter(|tpl| !matches!(tpl.id(), "dual" | "hybrid"))
+    {
         let tpl_id = tpl.id().to_owned();
         let active = tpl.id() == state.selected_template_id;
         let on_pick = Rc::clone(&on_select);
@@ -416,21 +418,26 @@ where
             cx,
         ))
         .when(supports_architecture, |el| {
-            let modes = [
-                (ProjectArchitecture::Native, "new-proj-arch-native", "Native"),
-                (ProjectArchitecture::Dual, "new-proj-arch-dual", "Dual (MD + Engine)"),
-                (ProjectArchitecture::Hybrid, "new-proj-arch-hybrid", "Hybrid"),
-            ];
-            let mut row = div().w_full().h_flex().items_center().gap_1p5();
-            for (arch, btn_id, label) in modes {
-                let is_active = state.architecture == arch;
-                let cb = Rc::clone(&on_select_arch);
-                let btn = Button::new(btn_id).xsmall().label(label);
-                let btn = if is_active { btn.primary() } else { btn.outline() };
-                row = row.child(btn.on_click(move |_, win, app| {
+            let selected_arch_idx = match state.architecture {
+                ProjectArchitecture::Native => 0,
+                ProjectArchitecture::Dual => 1,
+                ProjectArchitecture::Hybrid => 2,
+            };
+            let cb = Rc::clone(&on_select_arch);
+            let arch_tabs = TabBar::new("new-proj-arch-tabs")
+                .pill()
+                .selected_index(selected_arch_idx)
+                .on_click(move |idx: &usize, win, app| {
+                    let arch = match *idx {
+                        0 => ProjectArchitecture::Native,
+                        1 => ProjectArchitecture::Dual,
+                        _ => ProjectArchitecture::Hybrid,
+                    };
                     cb(arch, win, app);
-                }));
-            }
+                })
+                .child(Tab::new().label("Native"))
+                .child(Tab::new().label("Dual (MD + Engine)"))
+                .child(Tab::new().label("Hybrid"));
             el.child(
                 div()
                     .v_flex()
@@ -442,7 +449,7 @@ where
                             .text_color(cx.theme().muted_foreground)
                             .child("Architecture"),
                     )
-                    .child(row),
+                    .child(arch_tabs),
             )
         })
         .child(

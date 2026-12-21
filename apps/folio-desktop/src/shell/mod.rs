@@ -636,7 +636,6 @@ impl Render for FolioShell {
                 name_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_NAME)),
                 location_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_LOCATION)),
                 browse_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_BROWSE)),
-                template_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TEMPLATE)),
                 preview_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_PREVIEW)),
                 init_git_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_INIT_GIT)),
                 create_label: self.t(&LocalizedMessage::new(keys::PROJECT_NEW_CREATE)),
