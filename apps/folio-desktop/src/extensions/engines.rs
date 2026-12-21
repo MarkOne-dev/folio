@@ -139,6 +139,14 @@ impl FolioShell {
         let done_bg = Arc::clone(&done_flag);
 
         let task = cx.background_executor().spawn(async move {
+            struct DoneGuard(Arc<AtomicBool>);
+            impl Drop for DoneGuard {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let _done_guard = DoneGuard(done_bg);
+
             let release = if let Some(r) = cached_release {
                 r
             } else {
@@ -163,7 +171,7 @@ impl FolioShell {
                 }
             };
 
-            let res = install_engine_toolchain_with_progress(
+            install_engine_toolchain_with_progress(
                 &id_bg,
                 &release.version,
                 &release.download_url,
@@ -174,9 +182,7 @@ impl FolioShell {
                     }
                 },
             )
-            .map_err(|e| e.to_string());
-            done_bg.store(true, Ordering::Release);
-            res
+            .map_err(|e| e.to_string())
         });
 
         cx.spawn(async move |this, cx| {
