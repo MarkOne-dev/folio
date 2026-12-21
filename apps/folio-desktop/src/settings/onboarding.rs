@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeMode};
 use gpui_kit::gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, ease_in_out, px,
 };
 
 const TOTAL_STEPS: usize = 4;
@@ -173,28 +173,41 @@ impl FolioShell {
     }
 
     fn render_onboarding_brand_header(is_es: bool, cx: &mut Context<Self>) -> AnyElement {
+        let primary = cx.theme().primary;
+        let radius = cx.theme().radius_lg;
         let logo_badge = div()
-            .size(px(36.0))
-            .rounded(cx.theme().radius_lg)
-            .bg(cx.theme().primary.opacity(0.14))
-            .border_1()
-            .border_color(cx.theme().primary.opacity(0.3))
+            .size(px(38.0))
+            .flex_shrink_0()
             .h_flex()
             .items_center()
             .justify_center()
             .child(
-                Icon::new(LucideIcon::Sparkles)
-                    .small()
-                    .text_color(cx.theme().primary),
-            )
-            .with_animation(
-                "onboarding-logo-entrance",
-                Animation::new(Duration::from_millis(1400))
-                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                |el, delta| {
-                    el.opacity(0.08 + 0.92 * delta)
-                        .mt(px(8.0 * (1.0 - delta)))
-                },
+                div()
+                    .size(px(36.0))
+                    .rounded(radius)
+                    .h_flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(LucideIcon::Sparkles)
+                            .small()
+                            .text_color(primary),
+                    )
+                    .with_animation(
+                        "onboarding-logo-pulse",
+                        Animation::new(Duration::from_secs_f32(2.8))
+                            .repeat()
+                            .with_easing(ease_in_out),
+                        move |el, delta| {
+                            let wave = 1.0 - (delta - 0.5).abs() * 2.0;
+                            let glow = 0.12 + 0.18 * wave;
+                            let border_alpha = 0.25 + 0.55 * wave;
+                            el.bg(primary.opacity(glow))
+                                .border_1()
+                                .border_color(primary.opacity(border_alpha))
+                                .opacity(0.65 + 0.35 * wave)
+                        },
+                    ),
             );
 
         div()
