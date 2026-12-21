@@ -96,7 +96,15 @@ impl ThreadStore {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut store: Self = serde_json::from_str(&raw).unwrap_or_default();
+        let before = store.threads.len();
+        store
+            .threads
+            .retain(|t| !t.messages.is_empty() || t.acp_session_id.is_some());
+        if store.threads.len() != before {
+            store.save_default();
+        }
+        store
     }
 
     /// Persists the store to disk (best-effort).

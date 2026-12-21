@@ -94,6 +94,11 @@ impl FolioShell {
                 _ => None,
             })
             .collect();
+        if messages.is_empty() && thread.acp_session_id.is_none() {
+            let thread_id = thread.id.clone();
+            self.agent_panel.thread_store.remove_thread(&thread_id);
+            return;
+        }
         let persisted = PersistedThread {
             id: thread.id.clone(),
             workspace_root: thread.workspace_root.clone(),
@@ -164,7 +169,6 @@ impl FolioShell {
         if let ThreadKind::AcpAgent { id, name } = kind {
             self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
         }
-        self.persist_active_agent_thread();
         cx.notify();
     }
 
