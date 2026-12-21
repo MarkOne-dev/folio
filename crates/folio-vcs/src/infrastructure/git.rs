@@ -177,29 +177,66 @@ impl VcsProvider for GitCliProvider {
             repo_root,
             &[
                 "for-each-ref",
-                "--format=%(HEAD)|%(refname:short)",
+                "--format=%(HEAD)|%(refname)",
                 "refs/heads",
+                "refs/remotes",
             ],
         )?;
         let mut branches: Vec<BranchInfo> = stdout
             .lines()
             .filter_map(|line| {
-                let (head_flag, name) = line.split_once('|')?;
-                let trimmed = name.trim();
-                if trimmed.is_empty() {
-                    return None;
+                let (head_flag, full_ref) = line.split_once('|')?;
+                let full_ref = full_ref.trim();
+                if let Some(local) = full_ref.strip_prefix("refs/heads/") {
+                    if local.is_empty() {
+                        return None;
+                    }
+                    return Some(BranchInfo {
+                        name: local.to_owned(),
+                        is_current: head_flag.trim() == "*",
+                        is_remote: false,
+                    });
                 }
-                Some(BranchInfo {
-                    name: trimmed.to_owned(),
-                    is_current: head_flag.trim() == "*",
-                })
+                if let Some(remote) = full_ref.strip_prefix("refs/remotes/") {
+                    if remote.is_empty()
+                        || remote.ends_with("/HEAD")
+                        || !remote.contains('/')
+                    {
+                        return None;
+                    }
+                    return Some(BranchInfo {
+                        name: remote.to_owned(),
+                        is_current: false,
+                        is_remote: true,
+                    });
+                }
+                None
             })
             .collect();
-        branches.sort_by(|a, b| a.name.cmp(&b.name));
+        branches.sort_by(|a, b| a.is_remote.cmp(&b.is_remote).then_with(|| a.name.cmp(&b.name)));
         Ok(branches)
     }
 
     fn checkout_branch(&self, repo_root: &Path, name: &str) -> Result<(), VcsError> {
+        let local_ref = format!("refs/heads/{name}");
+        let remote_ref = format!("refs/remotes/{name}");
+        let is_local = Self::run_git(repo_root, &["rev-parse", "--verify", "--quiet", &local_ref]).is_ok();
+        let is_remote = !is_local
+            && Self::run_git(repo_root, &["rev-parse", "--verify", "--quiet", &remote_ref]).is_ok();
+        if is_remote && let Some((_, short_local)) = name.split_once('/') {
+            let target_local_ref = format!("refs/heads/{short_local}");
+            if Self::run_git(
+                repo_root,
+                &["rev-parse", "--verify", "--quiet", &target_local_ref],
+            )
+            .is_ok()
+            {
+                let _ = Self::run_git(repo_root, &["checkout", short_local])?;
+            } else {
+                let _ = Self::run_git(repo_root, &["checkout", "--track", name])?;
+            }
+            return Ok(());
+        }
         let _ = Self::run_git(repo_root, &["checkout", name])?;
         Ok(())
     }

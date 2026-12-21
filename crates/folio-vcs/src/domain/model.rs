@@ -246,10 +246,12 @@ impl CommitSummary {
 /// Metadata for a local Git branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchInfo {
-    /// Local branch name (for example `main` or `develop`).
+    /// Branch name (for example `main`, `develop`, or `origin/main`).
     pub name: String,
     /// Whether this branch is currently checked out (`HEAD`).
     pub is_current: bool,
+    /// Whether this entry is a remote-tracking branch (`refs/remotes/...`).
+    pub is_remote: bool,
 }
 
 /// Per-file addition and deletion counts for a commit.

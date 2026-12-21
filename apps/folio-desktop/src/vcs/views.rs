@@ -1476,13 +1476,36 @@ impl FolioShell {
                                 .h_flex()
                                 .items_center()
                                 .gap_2()
+                                .min_w_0()
+                                .flex_1()
                                 .child(Icon::new(LucideIcon::GitBranch).xsmall())
-                                .child(SharedString::from(branch.name)),
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(if branch.is_remote {
+                                            cx.theme().muted_foreground
+                                        } else {
+                                            cx.theme().foreground
+                                        })
+                                        .child(SharedString::from(branch.name)),
+                                ),
                         )
-                        .children(
-                            branch
-                                .is_current
-                                .then(|| Icon::new(IconName::Check).xsmall()),
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .children(branch.is_remote.then(|| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Remote")
+                                }))
+                                .children(
+                                    branch
+                                        .is_current
+                                        .then(|| Icon::new(IconName::Check).xsmall()),
+                                ),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.switch_to_branch(&name, window, cx);
