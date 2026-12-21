@@ -109,22 +109,6 @@ impl FileTree {
         flatten_dir(&self.root, Path::new(""), 0, expanded, &mut rows);
         rows
     }
-
-    /// Collects all directory paths in the tree (useful for defaulting folders expanded).
-    #[must_use]
-    pub fn all_dir_paths(&self) -> BTreeSet<PathBuf> {
-        let mut dirs = BTreeSet::new();
-        collect_dirs(&self.root, Path::new(""), &mut dirs);
-        dirs
-    }
-}
-
-fn collect_dirs(dir: &DirBuilder, prefix: &Path, out: &mut BTreeSet<PathBuf>) {
-    for (name, child) in &dir.dirs {
-        let path = prefix.join(name);
-        out.insert(path.clone());
-        collect_dirs(child, &path, out);
-    }
 }
 
 fn flatten_dir(

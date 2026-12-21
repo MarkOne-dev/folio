@@ -240,7 +240,7 @@ impl FolioShell {
         self.sync_active_engine_paths();
         if let Some(ws) = &self.workspace {
             let tree = FileTree::from_workspace(ws);
-            self.expanded_dirs = tree.all_dir_paths();
+            self.expanded_dirs.clear();
             self.file_tree = tree;
         }
         self.sidebar_open = true;
@@ -251,10 +251,22 @@ impl FolioShell {
                 .map(|entry| entry.relative_path().to_path_buf())
         });
         if let Some(rel_path) = first_doc {
+            self.expand_ancestors_of(&rel_path);
             self.open_document_path(&rel_path, window, cx);
         }
 
         cx.notify();
+    }
+
+    pub(crate) fn expand_ancestors_of(&mut self, relative_path: &Path) {
+        let mut cur = relative_path.parent();
+        while let Some(dir) = cur {
+            if dir.as_os_str().is_empty() {
+                break;
+            }
+            self.expanded_dirs.insert(dir.to_path_buf());
+            cur = dir.parent();
+        }
     }
 
     #[must_use]
