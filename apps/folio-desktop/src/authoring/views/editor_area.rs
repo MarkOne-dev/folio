@@ -278,6 +278,54 @@ impl FolioShell {
                         });
                     }
                 }),
+                toggle_outline: Box::new({
+                    let ent = cx.entity();
+                    move |_, _, app| {
+                        ent.update(app, |this, cx| {
+                            this.toggle_pdf_outline(cx);
+                        });
+                    }
+                }),
+                jump_to_page: Box::new({
+                    let ent = cx.entity();
+                    move |page_0: usize, _, app| {
+                        ent.update(app, |this, cx| {
+                            this.jump_to_pdf_page(page_0, cx);
+                        });
+                    }
+                }),
+                copy_selection: Box::new({
+                    let ent = cx.entity();
+                    move |_, _, app| {
+                        ent.update(app, |this, cx| {
+                            this.copy_pdf_selection(cx);
+                        });
+                    }
+                }),
+                begin_selection: Box::new({
+                    let ent = cx.entity();
+                    move |page_0, pos, _, app| {
+                        ent.update(app, |this, cx| {
+                            this.begin_pdf_text_selection(page_0, pos, cx);
+                        });
+                    }
+                }),
+                update_selection: Box::new({
+                    let ent = cx.entity();
+                    move |pos, _, app| {
+                        ent.update(app, |this, cx| {
+                            this.update_pdf_text_selection(pos, cx);
+                        });
+                    }
+                }),
+                end_selection: Box::new({
+                    let ent = cx.entity();
+                    move |_, app| {
+                        ent.update(app, |this, cx| {
+                            this.end_pdf_text_selection(cx);
+                        });
+                    }
+                }),
             };
             return render_pdf_studio(
                 &self.pdf_studio,

@@ -5,6 +5,9 @@ mod cli_engine;
 mod fonts;
 mod style;
 
+pub use crate::infrastructure::engines::pdf_rasterizer::{
+    PdfOutlineItem, PdfPageTextLayer, PdfTextWord,
+};
 pub use bundle::{
     BundleInputFile, BundleItem, CalloutStyle, CompiledPdfBundle, CompiledPdfDocument,
     HeadingStyle, MarginPreset, PageOrientation, PaperSize, PdfBundleConfig,

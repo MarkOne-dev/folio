@@ -1,21 +1,23 @@
 //! PDF Studio view with virtualized on-demand page rasterization and top-level layout tabs.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_extensions::infrastructure::design_registry::DesignLibraryPackage;
 
 use folio_authoring::typst::{
-    CalloutStyle, CompiledPdfDocument, HeadingStyle,
-    PdfBundleConfig, StyleCapabilities,
+    CalloutStyle, CompiledPdfDocument, HeadingStyle, PdfBundleConfig, PdfOutlineItem,
+    PdfPageTextLayer, StyleCapabilities,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{StyledExt as _};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
-    App, ClickEvent, Context, Image, IntoElement, ParentElement as _, Pixels, Point, Render,
-    SharedString, Styled as _, Task, UniformListScrollHandle, Window, div,
+    App, Bounds, ClickEvent, Context, Image, IntoElement, ParentElement as _, Pixels, Point,
+    Render, SharedString, Styled as _, Task, UniformListScrollHandle, Window, div,
 };
 
 /// Active sidebar tab inside PDF Studio.
@@ -168,6 +170,33 @@ pub struct PdfStudioState {
     pub design_previews: HashMap<String, DesignPreviewEntry>,
     /// Currently hovered Design Library package ID and cursor position in window coordinates.
     pub hovered_design: Option<(String, Point<Pixels>)>,
+    /// Whether the Google Docs-style document outline sidebar is visible.
+    pub outline_open: bool,
+    /// Hierarchical heading/bookmark entries extracted from the compiled PDF.
+    pub outline_items: Vec<PdfOutlineItem>,
+    /// `0`-based index of the topmost visible page in the preview viewport.
+    pub active_page_0: usize,
+    /// Cached word bounding boxes per `0`-based page index for text selection.
+    pub text_layers: HashMap<usize, Arc<PdfPageTextLayer>>,
+    /// `0`-based page indices whose text layer extraction is currently in flight.
+    pub text_in_flight: HashSet<usize>,
+    /// Active text selection range on a PDF page.
+    pub text_selection: Option<PdfTextSelection>,
+    /// Whether the user is currently dragging to select text on a PDF page.
+    pub dragging_text: bool,
+    /// Latest window-space bounds of rendered PDF sheets keyed by `0`-based page index.
+    pub page_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+}
+
+/// Active word-range text selection on a single PDF page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfTextSelection {
+    /// `0`-based page index containing the selection.
+    pub page_index: usize,
+    /// `0`-based anchor word index in [`PdfPageTextLayer::words`].
+    pub anchor_word: usize,
+    /// `0`-based focus word index in [`PdfPageTextLayer::words`].
+    pub focus_word: usize,
 }
 
 /// Cached visual preview state for a Design Library package.
@@ -188,6 +217,7 @@ impl PdfStudioState {
         Self {
             zoom_pct: 100,
             active_engine: "typst".to_owned(),
+            outline_open: true,
             ..Self::default()
         }
     }
@@ -207,12 +237,39 @@ impl PdfStudioState {
         }
     }
 
-    /// Clears all cached page bitmaps (used on recompile).
+    /// Clears all cached page bitmaps and text layers (used on recompile).
     pub fn clear_page_cache(&mut self) {
         self.page_cache.clear();
         self.page_lru.clear();
         self.in_flight_pages.clear();
         self.failed_pages.clear();
+        self.text_layers.clear();
+        self.text_in_flight.clear();
+        self.text_selection = None;
+        self.dragging_text = false;
+        self.page_bounds.borrow_mut().clear();
+    }
+
+    /// Returns the currently selected text on the active PDF page, preserving line breaks.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.text_selection?;
+        let layer = self.text_layers.get(&sel.page_index)?;
+        if layer.words.is_empty() {
+            return None;
+        }
+        let lo = sel.anchor_word.min(sel.focus_word).min(layer.words.len() - 1);
+        let hi = sel.anchor_word.max(sel.focus_word).min(layer.words.len() - 1);
+        let mut out = String::new();
+        let mut prev_line: Option<usize> = None;
+        for word in &layer.words[lo..=hi] {
+            if let Some(prev) = prev_line {
+                out.push(if word.line_idx == prev { ' ' } else { '\n' });
+            }
+            out.push_str(&word.text);
+            prev_line = Some(word.line_idx);
+        }
+        (!out.is_empty()).then_some(out)
     }
 }
 
@@ -290,6 +347,10 @@ pub type PdfToggleCb = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 pub type PdfActionCb<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
 /// Payload sent when hovering or leaving a Design Library preset card.
 pub type HoveredDesignUpdate = (String, Option<Point<Pixels>>);
+/// Callback starting text selection on a PDF page at window coordinates.
+pub type PdfBeginSelectionCb = Box<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static>;
+/// Zero-argument window/app callback used in PDF Studio.
+pub type PdfUnitCb = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// Callback bundle for advanced `Page layout` interactions in PDF Studio.
 pub struct PdfLayoutCallbacks {
@@ -327,6 +388,18 @@ pub struct PdfLayoutCallbacks {
     pub set_hovered_design: PdfActionCb<HoveredDesignUpdate>,
     /// Download and insert a preset's sample snippet into the active/first document and recompile.
     pub insert_design_sample: PdfActionCb<String>,
+    /// Toggle the Google Docs-style document outline sidebar.
+    pub toggle_outline: PdfClickCb,
+    /// Jump the PDF preview viewport to a `0`-based page index.
+    pub jump_to_page: PdfActionCb<usize>,
+    /// Copy the active PDF text selection to the system clipboard.
+    pub copy_selection: PdfClickCb,
+    /// Start text selection on a PDF page at window coordinates.
+    pub begin_selection: PdfBeginSelectionCb,
+    /// Update active text selection drag to window coordinates.
+    pub update_selection: PdfActionCb<Point<Pixels>>,
+    /// Finish active text selection drag.
+    pub end_selection: PdfUnitCb,
 }
 
 /// Payload carried while dragging a document row inside PDF Studio.

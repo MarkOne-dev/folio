@@ -912,6 +912,11 @@ impl Render for FolioShell {
             .on_action(cx.listener(|this, _: &crate::keybindings::RedoActiveEditor, win, cx| {
                 this.dispatch_active_editor_action(gpui_kit::component::input::Redo, win, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::CopyPdfSelection, _, cx| {
+                if this.pdf_studio.open {
+                    this.copy_pdf_selection(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::keybindings::CloseActiveTab, win, cx| {
                 if let Some(pane_id) = this.pane_tree.focused()
                     && let Some(tab) = this.pane_tree.active_tab_of(pane_id).cloned()
