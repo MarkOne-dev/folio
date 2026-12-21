@@ -281,7 +281,11 @@ pub fn extract_pdf_outline(pdf_path: &Path) -> Vec<PdfOutlineItem> {
 }
 
 fn parse_pdftotext_bbox_xml(xml: &str) -> Option<PdfPageTextLayer> {
-    let doc = roxmltree::Document::parse(xml).ok()?;
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let doc = roxmltree::Document::parse_with_options(xml, opts).ok()?;
     let page_node = doc
         .descendants()
         .find(|n| n.is_element() && n.tag_name().name() == "page")?;
@@ -332,7 +336,11 @@ fn parse_pdftotext_bbox_xml(xml: &str) -> Option<PdfPageTextLayer> {
 }
 
 fn parse_pdftohtml_outline_xml(xml: &str) -> Vec<PdfOutlineItem> {
-    let Ok(doc) = roxmltree::Document::parse(xml) else {
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let Ok(doc) = roxmltree::Document::parse_with_options(xml, opts) else {
         return Vec::new();
     };
     let Some(root_outline) = doc
@@ -412,7 +420,7 @@ mod tests {
 
     #[test]
     fn parses_pdftotext_bbox_words_and_lines() {
-        let xml = r#"<doc><page width="595.27" height="841.89"><flow><block><line><word xMin="70.0" yMin="67.0" xMax="120.0" yMax="84.0">Hello</word><word xMin="124.0" yMin="67.0" xMax="160.0" yMax="84.0">World</word></line><line><word xMin="70.0" yMin="90.0" xMax="110.0" yMax="105.0">Next</word></line></block></flow></page></doc>"#;
+        let xml = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body><doc><page width="595.27" height="841.89"><flow><block><line><word xMin="70.0" yMin="67.0" xMax="120.0" yMax="84.0">Hello</word><word xMin="124.0" yMin="67.0" xMax="160.0" yMax="84.0">World</word></line><line><word xMin="70.0" yMin="90.0" xMax="110.0" yMax="105.0">Next</word></line></block></flow></page></doc></body></html>"#;
         let Some(layer) = parse_pdftotext_bbox_xml(xml) else {
             panic!("valid bbox xml");
         };
@@ -428,7 +436,7 @@ mod tests {
 
     #[test]
     fn parses_pdftohtml_nested_outline() {
-        let xml = r#"<pdf2xml><page number="1"/><outline><item page="1">Chapter 1</item><outline><item page="2">Section 1.1</item></outline><item page="5">Chapter 2</item></outline></pdf2xml>"#;
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE pdf2xml SYSTEM "pdf2xml.dtd"><pdf2xml><page number="1"/><outline><item page="1">Chapter 1</item><outline><item page="2">Section 1.1</item></outline><item page="5">Chapter 2</item></outline></pdf2xml>"#;
         let items = parse_pdftohtml_outline_xml(xml);
         assert_eq!(
             items,
