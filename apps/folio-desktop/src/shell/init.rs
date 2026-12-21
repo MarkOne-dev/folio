@@ -92,13 +92,22 @@ impl FolioShell {
             }
         });
         let search_input = cx.new(|cx| InputState::new(window, cx));
-        let search_sub = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.search_query = input.read(cx).value().to_string();
-                this.run_project_search();
-                cx.notify();
-            }
-        });
+        let search_sub =
+            cx.subscribe_in(&search_input, window, |this, input, event: &InputEvent, win, cx| {
+                match event {
+                    InputEvent::Change => {
+                        this.search_query = input.read(cx).value().to_string();
+                        this.run_project_search();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(first) = this.search_results.first().cloned() {
+                            this.open_document_path(&first.relative_path, win, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            });
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
         let agent_prompt_input = cx.new(|cx| {
@@ -108,11 +117,38 @@ impl FolioShell {
                 .placeholder("Ask anything, @ to mention, / for actions (Shift+Enter for newline)")
         });
         let keystroke_sub = cx.observe_keystrokes(|this, event: &KeystrokeEvent, window, cx| {
-            if this.preview_image_path.is_some()
-                && event.keystroke.key.eq_ignore_ascii_case("escape")
+            if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                if this.preview_image_path.is_some() {
+                    this.preview_image_path = None;
+                    cx.notify();
+                    return;
+                }
+                if this.workspace_trust_modal_open {
+                    this.close_workspace_trust_modal(cx);
+                    return;
+                }
+                if this.font_picker_target.is_some() {
+                    this.font_picker_target = None;
+                    cx.notify();
+                    return;
+                }
+                if this.search_input.read(cx).focus_handle(cx).is_focused(window) {
+                    if this.search_query.is_empty() {
+                        this.sidebar_open = false;
+                    } else {
+                        this.search_query.clear();
+                        this.search_results.clear();
+                        this.search_input.update(cx, |s, cx| s.set_value("", window, cx));
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+            if event.keystroke.key.eq_ignore_ascii_case("enter")
+                && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                && this.commit_input.read(cx).focus_handle(cx).is_focused(window)
             {
-                this.preview_image_path = None;
-                cx.notify();
+                this.commit_git_changes(&gpui_kit::gpui::ClickEvent::default(), window, cx);
                 return;
             }
             if this.agent_panel.open
