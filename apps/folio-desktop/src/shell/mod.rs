@@ -906,6 +906,12 @@ impl Render for FolioShell {
             .on_action(cx.listener(|this, _: &crate::keybindings::FindInFile, win, cx| {
                 this.toggle_file_find(&gpui_kit::gpui::ClickEvent::default(), win, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::UndoActiveEditor, win, cx| {
+                this.dispatch_active_editor_action(gpui_kit::component::input::Undo, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::RedoActiveEditor, win, cx| {
+                this.dispatch_active_editor_action(gpui_kit::component::input::Redo, win, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::keybindings::CloseActiveTab, win, cx| {
                 if let Some(pane_id) = this.pane_tree.focused()
                     && let Some(tab) = this.pane_tree.active_tab_of(pane_id).cloned()

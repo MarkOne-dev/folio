@@ -9,7 +9,7 @@ use folio_settings::i18n::LocalizedMessage;
 use folio_settings::i18n::locales::keys;
 use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::gpui::{
-    AppContext as _, ClickEvent, Context, Window,
+    Action, AppContext as _, ClickEvent, Context, Focusable as _, Window,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -83,10 +83,33 @@ impl FolioShell {
         self.status_error = None;
         self.pane_tree.activate_tab(pane_id, tab);
         self.sync_pane_editors(window, cx);
+        if matches!(tab, PaneTab::Document(_))
+            && let Some(pe) = self.pane_editors.get(&pane_id)
+        {
+            pe.editor.read(cx).focus_handle(cx).focus(window, cx);
+        }
         if !tab.is_image() {
             self.refresh_preview_for_doc(tab.document_id(), cx);
         }
         cx.notify();
+    }
+
+    /// Focuses the active pane's code editor and dispatches an input action (e.g. Undo/Redo).
+    pub(crate) fn dispatch_active_editor_action<A: Action>(
+        &mut self,
+        action: A,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_open || self.pdf_studio.open || self.onboarding_open {
+            return;
+        }
+        if let Some(pane_id) = self.pane_tree.focused()
+            && let Some(pe) = self.pane_editors.get(&pane_id)
+        {
+            pe.editor.read(cx).focus_handle(cx).focus(window, cx);
+            window.dispatch_action(Box::new(action), cx);
+        }
     }
 
     pub(crate) fn close_pane_tab(
