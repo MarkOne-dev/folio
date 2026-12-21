@@ -18,8 +18,10 @@ use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::marker::{Marker, MarkerContent, MarkerLoadingStyle};
 use gpui_kit::component::progress::{Progress, ProgressCircle};
 use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::gpui::{
     Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -553,41 +555,16 @@ impl FolioShell {
             .map(|r| r.version.clone())
             .or_else(|| latest_ver.clone())
         {
-            title_row = title_row.child(
-                div()
-                    .flex_shrink_0()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().background)
-                    .text_size(px(10.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(ver),
-            );
+            title_row = title_row.child(Tag::secondary().xsmall().child(ver));
         }
 
-        title_row = title_row.child(
-            div()
-                .flex_shrink_0()
-                .px_1p5()
-                .py_0p5()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().primary.opacity(0.12))
-                .text_size(px(10.0))
-                .text_color(cx.theme().primary)
-                .child(pkg.source.clone()),
-        );
+        title_row = title_row.child(Tag::info().outline().xsmall().child(pkg.source.clone()));
 
         for ext in pkg.extensions.iter().take(3) {
             title_row = title_row.child(
-                div()
-                    .flex_shrink_0()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().background)
-                    .text_size(px(10.0))
-                    .text_color(cx.theme().foreground.opacity(0.8))
+                Tag::secondary()
+                    .outline()
+                    .xsmall()
                     .child(format!(".{ext}")),
             );
         }
@@ -615,10 +592,16 @@ impl FolioShell {
             );
         }
 
-        let origin_label = match resolved.as_ref().map(|r| r.source) {
-            Some(EngineToolchainSource::Managed) => Some(("Managed", cx.theme().success)),
-            Some(EngineToolchainSource::CustomPath) => Some(("Custom", cx.theme().success)),
-            Some(EngineToolchainSource::SystemPath) => Some(("PATH", cx.theme().success)),
+        let origin_tag = match resolved.as_ref().map(|r| r.source) {
+            Some(EngineToolchainSource::Managed) => {
+                Some(Tag::success().rounded_full().xsmall().child("Installed · Folio"))
+            }
+            Some(EngineToolchainSource::CustomPath) => {
+                Some(Tag::info().rounded_full().xsmall().child("Custom"))
+            }
+            Some(EngineToolchainSource::SystemPath) => {
+                Some(Tag::success().rounded_full().xsmall().child("Installed · PATH"))
+            }
             None => None,
         };
 
@@ -635,14 +618,8 @@ impl FolioShell {
                     .child(pkg.repo.clone()),
             );
 
-        if let Some((origin, color)) = origin_label {
-            meta_row = meta_row.child(
-                div()
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color)
-                    .child(format!("● {origin}")),
-            );
+        if let Some(tag) = origin_tag {
+            meta_row = meta_row.child(tag);
         }
 
         let id_install = pkg.id.clone();
@@ -801,10 +778,13 @@ impl FolioShell {
                         .color(cx.theme().primary),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(stage_label),
+                        Marker::new()
+                            .id(ElementId::Name(
+                                format!("engine-marker-{}", pkg.id).into(),
+                            ))
+                            .loading(true)
+                            .with_loading_style(MarkerLoadingStyle::Shimmer)
+                            .content(MarkerContent::new().text(stage_label)),
                     ),
             );
         }
