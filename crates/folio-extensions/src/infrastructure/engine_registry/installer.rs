@@ -334,25 +334,47 @@ pub fn list_installed_engine_versions(engine_id: &str) -> Vec<EngineToolchainMan
 /// Probes `PATH` for a system-installed engine binary and reads `--version`.
 #[must_use]
 pub fn probe_system_engine(binary_name: &str) -> Option<(PathBuf, String)> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    type ProbeCache = HashMap<String, (Instant, Option<(PathBuf, String)>)>;
+    static CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((ts, cached)) = guard.get(binary_name)
+        && ts.elapsed() < Duration::from_secs(10)
+    {
+        return cached.clone();
+    }
+
     let finder = if cfg!(windows) { "where" } else { "which" };
-    let out = Command::new(finder).arg(binary_name).output().ok()?;
-    if !out.status.success() {
-        return None;
+    let probed = Command::new(finder)
+        .arg(binary_name)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            let first_line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()?
+                .trim()
+                .to_owned();
+            if first_line.is_empty() {
+                return None;
+            }
+            let path = PathBuf::from(first_line);
+            if !path.is_file() {
+                return None;
+            }
+            let ver = read_binary_version(&path).unwrap_or_else(|| "system".to_owned());
+            Some((path, ver))
+        });
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(binary_name.to_owned(), (Instant::now(), probed.clone()));
     }
-    let first_line = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()?
-        .trim()
-        .to_owned();
-    if first_line.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(first_line);
-    if !path.is_file() {
-        return None;
-    }
-    let ver = read_binary_version(&path).unwrap_or_else(|| "system".to_owned());
-    Some((path, ver))
+    probed
 }
 
 /// Resolves the active engine toolchain without any embedded fallback.
@@ -405,16 +427,38 @@ pub fn resolve_active_engine(
 }
 
 fn read_binary_version(binary: &Path) -> Option<String> {
-    let out = Command::new(binary).arg("--version").output().ok()?;
-    if !out.status.success() {
-        return None;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    type VerCache = HashMap<PathBuf, (Instant, Option<String>)>;
+    static CACHE: OnceLock<Mutex<VerCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((ts, cached)) = guard.get(binary)
+        && ts.elapsed() < Duration::from_secs(10)
+    {
+        return cached.clone();
     }
-    let line = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()?
-        .trim()
-        .to_owned();
-    (!line.is_empty()).then_some(line)
+
+    let ver = Command::new(binary)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            let line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()?
+                .trim()
+                .to_owned();
+            (!line.is_empty()).then_some(line)
+        });
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(binary.to_path_buf(), (Instant::now(), ver.clone()));
+    }
+    ver
 }
 
 fn extract_archive(archive: &Path, dest: &Path) -> Result<(), DomainError> {
