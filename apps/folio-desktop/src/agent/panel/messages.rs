@@ -15,6 +15,7 @@ use gpui_kit::component::message::{
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, App, ElementId,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -24,29 +25,68 @@ use gpui_kit::{
 use super::pickers::model_provider_icon;
 use super::types::{AgentChatEntry, AgentDiffCb, AgentArgCb};
 
+#[expect(clippy::too_many_lines)]
 fn render_markdown_prose(text: &str, cx: &App) -> impl IntoElement {
     let mono_font = cx.theme().mono_font_family.clone();
-    let mut blocks = div().w_full().v_flex().gap_1p5();
+    let mut blocks = div().w_full().min_w_0().v_flex().gap_1p5();
+    let mut in_code_block = false;
+    let mut code_lines: Vec<String> = Vec::new();
 
     for line in text.lines() {
         let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if in_code_block {
+                let code_text = code_lines.join("\n");
+                code_lines.clear();
+                in_code_block = false;
+                blocks = blocks.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .p_2()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .font_family(mono_font.clone())
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .child(code_text),
+                );
+            } else {
+                in_code_block = true;
+            }
+            continue;
+        }
+        if in_code_block {
+            code_lines.push(line.to_owned());
+            continue;
+        }
         if trimmed.is_empty() {
             continue;
         }
-        let mut row = div()
-            .w_full()
+
+        let (heading_level, bullet_prefix, content) = parse_line_structure(trimmed);
+        let mut inline_row = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_wrap()
             .items_baseline()
             .gap_x_1()
-            .text_xs()
+            .text_size(if heading_level > 0 && heading_level <= 2 {
+                px(13.0)
+            } else {
+                px(12.0)
+            })
             .line_height(px(18.0))
+            .when(heading_level > 0, |el| el.font_weight(FontWeight::SEMIBOLD))
             .text_color(cx.theme().foreground);
 
-        for token in parse_inline_tokens(trimmed) {
+        for token in parse_inline_tokens(content) {
             match token {
                 InlineToken::Code(code) => {
-                    row = row.child(
+                    inline_row = inline_row.child(
                         div()
                             .px_1()
                             .rounded(px(4.0))
@@ -59,30 +99,105 @@ fn render_markdown_prose(text: &str, cx: &App) -> impl IntoElement {
                 }
                 InlineToken::Bold(bold) => {
                     for word in bold.split_whitespace() {
-                        row = row.child(
+                        inline_row = inline_row.child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(word.to_owned()),
                         );
                     }
                 }
+                InlineToken::Link { label, url } => {
+                    inline_row = inline_row.child(
+                        div()
+                            .id(ElementId::Name(format!("md-link-{url}").into()))
+                            .text_color(cx.theme().primary)
+                            .underline()
+                            .cursor_pointer()
+                            .on_click(move |_, _, app| {
+                                app.open_url(&url);
+                            })
+                            .child(label),
+                    );
+                }
                 InlineToken::Plain(plain) => {
                     for word in plain.split_whitespace() {
-                        row = row.child(word.to_owned());
+                        inline_row = inline_row.child(word.to_owned());
                     }
                 }
             }
         }
-        blocks = blocks.child(row);
+
+        if let Some(prefix) = bullet_prefix {
+            blocks = blocks.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .h_flex()
+                    .items_start()
+                    .gap_1p5()
+                    .pl_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(px(18.0))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(prefix),
+                    )
+                    .child(inline_row),
+            );
+        } else {
+            blocks = blocks.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(heading_level > 0, gpui_kit::Styled::pt_1)
+                    .child(inline_row),
+            );
+        }
+    }
+
+    if in_code_block && !code_lines.is_empty() {
+        blocks = blocks.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().secondary)
+                .font_family(mono_font)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(code_lines.join("\n")),
+        );
     }
 
     blocks
+}
+
+fn parse_line_structure(trimmed: &str) -> (usize, Option<String>, &str) {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if hashes > 0 && hashes <= 6 && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+        return (hashes, None, trimmed[hashes + 1..].trim_start());
+    }
+    if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        return (0, Some("•".to_owned()), rest);
+    }
+    if let Some((num, rest)) = trimmed.split_once(". ")
+        && !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit())
+    {
+        return (0, Some(format!("{num}.")), rest);
+    }
+    (0, None, trimmed)
 }
 
 enum InlineToken {
     Plain(String),
     Bold(String),
     Code(String),
+    Link { label: String, url: String },
 }
 
 fn parse_inline_tokens(input: &str) -> Vec<InlineToken> {
@@ -91,53 +206,75 @@ fn parse_inline_tokens(input: &str) -> Vec<InlineToken> {
     while !rest.is_empty() {
         let next_code = rest.find('`');
         let next_bold = rest.find("**");
-        match (next_code, next_bold) {
-            (Some(c), Some(b)) if c < b => {
-                if c > 0 {
-                    tokens.push(InlineToken::Plain(rest[..c].to_owned()));
+        let next_link = find_markdown_link(rest);
+
+        let earliest = [
+            next_code.map(|i| (i, 0usize)),
+            next_bold.map(|i| (i, 1usize)),
+            next_link.as_ref().map(|(i, _, _, _)| (*i, 2usize)),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(i, _)| *i);
+
+        match earliest {
+            Some((idx, 0)) => {
+                if idx > 0 {
+                    tokens.push(InlineToken::Plain(rest[..idx].to_owned()));
                 }
-                let after = &rest[c + 1..];
+                let after = &rest[idx + 1..];
                 if let Some(end) = after.find('`') {
                     tokens.push(InlineToken::Code(after[..end].to_owned()));
                     rest = &after[end + 1..];
                 } else {
-                    tokens.push(InlineToken::Plain(rest[c..].to_owned()));
+                    tokens.push(InlineToken::Plain(rest[idx..].to_owned()));
                     break;
                 }
             }
-            (Some(c), None) => {
-                if c > 0 {
-                    tokens.push(InlineToken::Plain(rest[..c].to_owned()));
+            Some((idx, 1)) => {
+                if idx > 0 {
+                    tokens.push(InlineToken::Plain(rest[..idx].to_owned()));
                 }
-                let after = &rest[c + 1..];
-                if let Some(end) = after.find('`') {
-                    tokens.push(InlineToken::Code(after[..end].to_owned()));
-                    rest = &after[end + 1..];
-                } else {
-                    tokens.push(InlineToken::Plain(rest[c..].to_owned()));
-                    break;
-                }
-            }
-            (_, Some(b)) => {
-                if b > 0 {
-                    tokens.push(InlineToken::Plain(rest[..b].to_owned()));
-                }
-                let after = &rest[b + 2..];
+                let after = &rest[idx + 2..];
                 if let Some(end) = after.find("**") {
                     tokens.push(InlineToken::Bold(after[..end].to_owned()));
                     rest = &after[end + 2..];
                 } else {
-                    tokens.push(InlineToken::Plain(rest[b..].to_owned()));
+                    tokens.push(InlineToken::Plain(rest[idx..].to_owned()));
                     break;
                 }
             }
-            (None, None) => {
+            Some((idx, 2)) => {
+                if let Some((_, label, url, total_end)) = next_link {
+                    if idx > 0 {
+                        tokens.push(InlineToken::Plain(rest[..idx].to_owned()));
+                    }
+                    tokens.push(InlineToken::Link { label, url });
+                    rest = &rest[total_end..];
+                }
+            }
+            _ => {
                 tokens.push(InlineToken::Plain(rest.to_owned()));
                 break;
             }
         }
     }
     tokens
+}
+
+fn find_markdown_link(input: &str) -> Option<(usize, String, String, usize)> {
+    let start = input.find('[')?;
+    let after_bracket = &input[start + 1..];
+    let close_bracket = after_bracket.find("](")?;
+    let label = &after_bracket[..close_bracket];
+    let after_paren = &after_bracket[close_bracket + 2..];
+    let close_paren = after_paren.find(')')?;
+    let url = &after_paren[..close_paren];
+    if label.is_empty() || url.is_empty() {
+        return None;
+    }
+    let total_end = start + 1 + close_bracket + 2 + close_paren + 1;
+    Some((start, label.to_owned(), url.to_owned(), total_end))
 }
 
 #[expect(clippy::too_many_lines)]
@@ -155,20 +292,39 @@ pub(super) fn render_chat_entry(
             let bubble = Bubble::new()
                 .with_variant(BubbleVariant::Secondary)
                 .max_w(px(280.0))
+                .overflow_hidden()
                 .px_3()
                 .py_1p5()
                 .rounded(px(14.0))
                 .children((!files.is_empty()).then(|| {
-                    div().text_xs().text_color(cx.theme().primary).child(
-                        files
-                            .iter()
-                            .map(|p| format!("@{}", p.display()))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    )
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().primary)
+                        .child(
+                            files
+                                .iter()
+                                .map(|p| {
+                                    let name = p
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or_default();
+                                    if name.is_empty() {
+                                        format!("@{}", p.display())
+                                    } else {
+                                        format!("@{name}")
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
                 }))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_xs()
                         .text_color(cx.theme().foreground)
                         .child(text.clone()),

@@ -356,7 +356,15 @@ impl FolioShell {
                             session.set_model(model_id.clone());
                         }
                     }
-                    this.agent_panel.current_thread_mut().acp_current_model = Some(model_id);
+                    let thread_mut = this.agent_panel.current_thread_mut();
+                    if let Some(cfg_opt) = thread_mut
+                        .acp_config_options
+                        .iter_mut()
+                        .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
+                    {
+                        cfg_opt.current_value.clone_from(&model_id);
+                    }
+                    thread_mut.acp_current_model = Some(model_id);
                     this.agent_panel.model_picker_open = false;
                     cx.notify();
                 });

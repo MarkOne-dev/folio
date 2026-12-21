@@ -379,12 +379,30 @@ pub fn render_agent_panel<V: 'static>(
     let feed_rows = Rc::new(build_agent_feed_rows(state));
     let assistant_label = active_thread
         .and_then(|t| match &t.kind {
-            ThreadKind::AcpAgent { name, .. } => Some(
-                t.acp_current_model
-                    .as_deref()
-                    .unwrap_or(name.as_str())
-                    .to_owned(),
-            ),
+            ThreadKind::AcpAgent { name, .. } => {
+                let model_from_cfg = t
+                    .acp_config_options
+                    .iter()
+                    .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
+                    .and_then(|o| {
+                        o.options
+                            .iter()
+                            .find(|v| v.value == o.current_value)
+                            .map(|v| v.name.clone())
+                    });
+                let model_from_list = t.acp_current_model.as_deref().and_then(|cur| {
+                    t.acp_models
+                        .iter()
+                        .find(|m| m.model_id == cur)
+                        .map(|m| m.name.clone())
+                });
+                Some(
+                    model_from_cfg
+                        .or(model_from_list)
+                        .or_else(|| t.acp_current_model.clone())
+                        .unwrap_or_else(|| name.clone()),
+                )
+            }
             _ => None,
         })
         .unwrap_or_else(|| active_model.to_owned());
