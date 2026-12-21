@@ -310,4 +310,75 @@ pub fn english() -> InMemoryCatalog {
             keys::SETTINGS_EDITOR_EDIT_PREDICTION_DELAY,
             "Edit prediction delay",
         )
+        .with_message(keys::ONBOARDING_SPLASH_PREPARING, "Preparing your workspace…")
+        .with_message(keys::ONBOARDING_WELCOME_TITLE, "Welcome to Folio")
+        .with_message(keys::ONBOARDING_WELCOME_SUBTITLE, "Docs-as-Code Setup")
+        .with_message(keys::ONBOARDING_SKIP, "Skip setup")
+        .with_message(keys::ONBOARDING_STEP_COUNTER, "Step {current} of {total}")
+        .with_message(keys::ONBOARDING_BACK, "Back")
+        .with_message(keys::ONBOARDING_NEXT, "Next")
+        .with_message(keys::ONBOARDING_FINISH, "Finish & Start")
+        .with_message(keys::ONBOARDING_STEP1_TITLE, "Language & Theme")
+        .with_message(keys::ONBOARDING_STEP1_SUBTITLE, "Choose locale and theme")
+        .with_message(keys::ONBOARDING_STEP2_TITLE, "Document Engines")
+        .with_message(keys::ONBOARDING_STEP2_SUBTITLE, "Compilation & PDF export")
+        .with_message(keys::ONBOARDING_STEP3_TITLE, "ACP Agents & AI")
+        .with_message(keys::ONBOARDING_STEP3_SUBTITLE, "ACP registry & prediction")
+        .with_message(keys::ONBOARDING_STEP4_TITLE, "Get Started")
+        .with_message(keys::ONBOARDING_STEP4_SUBTITLE, "Create or open a project")
+        .with_message(keys::ONBOARDING_SECTION_LANGUAGE, "Language")
+        .with_message(keys::ONBOARDING_LANG_LABEL, "Interface Language")
+        .with_message(
+            keys::ONBOARDING_LANG_DESC,
+            "Choose the display language for menus, panels, and settings.",
+        )
+        .with_message(keys::ONBOARDING_SECTION_APPEARANCE, "Appearance & Theme")
+        .with_message(keys::ONBOARDING_THEME_MODE_LABEL, "Theme Mode")
+        .with_message(
+            keys::ONBOARDING_THEME_MODE_DESC,
+            "Quickly switch between dark and light mode or pick a theme below.",
+        )
+        .with_message(keys::ONBOARDING_THEME_DARK, "Dark")
+        .with_message(keys::ONBOARDING_THEME_LIGHT, "Light")
+        .with_message(
+            keys::ONBOARDING_SECTION_THEME_CATALOG,
+            "Install New Themes (zed.dev)",
+        )
+        .with_message(keys::ONBOARDING_SECTION_ENGINES, "Document Engines")
+        .with_message(
+            keys::ONBOARDING_ENGINES_DESC,
+            "Install or manage the engines used to compile PDFs and live previews.",
+        )
+        .with_message(
+            keys::ONBOARDING_SECTION_ASSISTANCE,
+            "Editing Assistance & Saving",
+        )
+        .with_message(keys::ONBOARDING_PRED_LABEL, "Edit Prediction (Tab)")
+        .with_message(
+            keys::ONBOARDING_PRED_DESC,
+            "Inline ghost suggestions while typing (configure provider or Ollama in Settings)",
+        )
+        .with_message(keys::ONBOARDING_AUTOSAVE_LABEL, "Real-time Auto-save")
+        .with_message(
+            keys::ONBOARDING_AUTOSAVE_DESC,
+            "Keeps disk in sync for PDF Studio and live preview",
+        )
+        .with_message(keys::ONBOARDING_SECTION_ACP, "Official ACP Agent Registry")
+        .with_message(keys::ONBOARDING_TOGGLE_ON, "On")
+        .with_message(keys::ONBOARDING_TOGGLE_OFF, "Off")
+        .with_message(keys::ONBOARDING_SECTION_READY, "Ready to start")
+        .with_message(keys::ONBOARDING_STAT_LANGUAGE, "Language")
+        .with_message(keys::ONBOARDING_STAT_THEME, "Theme")
+        .with_message(keys::ONBOARDING_STAT_ENGINES, "Engines")
+        .with_message(keys::ONBOARDING_STAT_ACP, "ACP Agents")
+        .with_message(keys::ONBOARDING_NEW_PROJECT_TITLE, "New Project")
+        .with_message(
+            keys::ONBOARDING_NEW_PROJECT_DESC,
+            "Scaffold an academic paper, thesis, or report with templates and presets.",
+        )
+        .with_message(keys::ONBOARDING_OPEN_FOLDER_TITLE, "Open Folder")
+        .with_message(
+            keys::ONBOARDING_OPEN_FOLDER_DESC,
+            "Open an existing document folder or Git repository.",
+        )
 }

@@ -51,6 +51,9 @@ impl FolioShell {
         Self::refresh_acp_registry(cx);
         shell.refresh_external_agents(cx);
         Self::refresh_remote_skills_catalog(cx);
+        if shell.onboarding_splash {
+            Self::start_onboarding_splash_timer(cx);
+        }
         spawn_preview_scroll_sync_loop(cx);
 
         shell
@@ -234,6 +237,8 @@ impl FolioShell {
             app_menu_open: false,
             settings_open: false,
             onboarding_open: !config.general.onboarding_completed,
+            onboarding_splash: !config.general.onboarding_completed,
+            onboarding_splash_progress: 0.0,
             onboarding_step: 0,
             branch_switcher_open: false,
             branch_input: ui.branch_input,

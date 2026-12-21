@@ -248,6 +248,8 @@ pub struct FolioShell {
     pub(crate) app_menu_open: bool,
     pub(crate) settings_open: bool,
     pub(crate) onboarding_open: bool,
+    pub(crate) onboarding_splash: bool,
+    pub(crate) onboarding_splash_progress: f32,
     pub(crate) onboarding_step: usize,
     pub(crate) branch_switcher_open: bool,
     pub(crate) branch_input: Entity<InputState>,

@@ -435,3 +435,116 @@ pub const SETTINGS_EDITOR_EDIT_PREDICTION_PROVIDER: MessageKey =
 /// Setting label: edit prediction delay.
 pub const SETTINGS_EDITOR_EDIT_PREDICTION_DELAY: MessageKey =
     MessageKey::from_static("settings.editor.edit_prediction_delay");
+/// Onboarding splash status message.
+pub const ONBOARDING_SPLASH_PREPARING: MessageKey =
+    MessageKey::from_static("onboarding.splash.preparing");
+/// Onboarding brand header title.
+pub const ONBOARDING_WELCOME_TITLE: MessageKey =
+    MessageKey::from_static("onboarding.welcome.title");
+/// Onboarding brand header subtitle.
+pub const ONBOARDING_WELCOME_SUBTITLE: MessageKey =
+    MessageKey::from_static("onboarding.welcome.subtitle");
+/// Onboarding skip button label.
+pub const ONBOARDING_SKIP: MessageKey = MessageKey::from_static("onboarding.skip");
+/// Onboarding step counter (`Step {current} of {total}`).
+pub const ONBOARDING_STEP_COUNTER: MessageKey =
+    MessageKey::from_static("onboarding.step_counter");
+/// Onboarding back button.
+pub const ONBOARDING_BACK: MessageKey = MessageKey::from_static("onboarding.back");
+/// Onboarding next button.
+pub const ONBOARDING_NEXT: MessageKey = MessageKey::from_static("onboarding.next");
+/// Onboarding finish button.
+pub const ONBOARDING_FINISH: MessageKey = MessageKey::from_static("onboarding.finish");
+/// Onboarding step 1 title.
+pub const ONBOARDING_STEP1_TITLE: MessageKey = MessageKey::from_static("onboarding.step1.title");
+/// Onboarding step 1 subtitle.
+pub const ONBOARDING_STEP1_SUBTITLE: MessageKey =
+    MessageKey::from_static("onboarding.step1.subtitle");
+/// Onboarding step 2 title.
+pub const ONBOARDING_STEP2_TITLE: MessageKey = MessageKey::from_static("onboarding.step2.title");
+/// Onboarding step 2 subtitle.
+pub const ONBOARDING_STEP2_SUBTITLE: MessageKey =
+    MessageKey::from_static("onboarding.step2.subtitle");
+/// Onboarding step 3 title.
+pub const ONBOARDING_STEP3_TITLE: MessageKey = MessageKey::from_static("onboarding.step3.title");
+/// Onboarding step 3 subtitle.
+pub const ONBOARDING_STEP3_SUBTITLE: MessageKey =
+    MessageKey::from_static("onboarding.step3.subtitle");
+/// Onboarding step 4 title.
+pub const ONBOARDING_STEP4_TITLE: MessageKey = MessageKey::from_static("onboarding.step4.title");
+/// Onboarding step 4 subtitle.
+pub const ONBOARDING_STEP4_SUBTITLE: MessageKey =
+    MessageKey::from_static("onboarding.step4.subtitle");
+/// Onboarding language section header.
+pub const ONBOARDING_SECTION_LANGUAGE: MessageKey =
+    MessageKey::from_static("onboarding.section.language");
+/// Onboarding interface language row label.
+pub const ONBOARDING_LANG_LABEL: MessageKey = MessageKey::from_static("onboarding.lang.label");
+/// Onboarding interface language row description.
+pub const ONBOARDING_LANG_DESC: MessageKey = MessageKey::from_static("onboarding.lang.desc");
+/// Onboarding appearance section header.
+pub const ONBOARDING_SECTION_APPEARANCE: MessageKey =
+    MessageKey::from_static("onboarding.section.appearance");
+/// Onboarding theme mode row label.
+pub const ONBOARDING_THEME_MODE_LABEL: MessageKey =
+    MessageKey::from_static("onboarding.theme_mode.label");
+/// Onboarding theme mode row description.
+pub const ONBOARDING_THEME_MODE_DESC: MessageKey =
+    MessageKey::from_static("onboarding.theme_mode.desc");
+/// Onboarding dark theme button label.
+pub const ONBOARDING_THEME_DARK: MessageKey = MessageKey::from_static("onboarding.theme.dark");
+/// Onboarding light theme button label.
+pub const ONBOARDING_THEME_LIGHT: MessageKey = MessageKey::from_static("onboarding.theme.light");
+/// Onboarding theme catalog section header.
+pub const ONBOARDING_SECTION_THEME_CATALOG: MessageKey =
+    MessageKey::from_static("onboarding.section.theme_catalog");
+/// Onboarding document engines section header.
+pub const ONBOARDING_SECTION_ENGINES: MessageKey =
+    MessageKey::from_static("onboarding.section.engines");
+/// Onboarding document engines section description.
+pub const ONBOARDING_ENGINES_DESC: MessageKey =
+    MessageKey::from_static("onboarding.engines.desc");
+/// Onboarding editing assistance section header.
+pub const ONBOARDING_SECTION_ASSISTANCE: MessageKey =
+    MessageKey::from_static("onboarding.section.assistance");
+/// Onboarding edit prediction toggle label.
+pub const ONBOARDING_PRED_LABEL: MessageKey = MessageKey::from_static("onboarding.pred.label");
+/// Onboarding edit prediction toggle description.
+pub const ONBOARDING_PRED_DESC: MessageKey = MessageKey::from_static("onboarding.pred.desc");
+/// Onboarding auto-save toggle label.
+pub const ONBOARDING_AUTOSAVE_LABEL: MessageKey =
+    MessageKey::from_static("onboarding.autosave.label");
+/// Onboarding auto-save toggle description.
+pub const ONBOARDING_AUTOSAVE_DESC: MessageKey =
+    MessageKey::from_static("onboarding.autosave.desc");
+/// Onboarding ACP registry section header.
+pub const ONBOARDING_SECTION_ACP: MessageKey = MessageKey::from_static("onboarding.section.acp");
+/// Onboarding toggle active label.
+pub const ONBOARDING_TOGGLE_ON: MessageKey = MessageKey::from_static("onboarding.toggle.on");
+/// Onboarding toggle inactive label.
+pub const ONBOARDING_TOGGLE_OFF: MessageKey = MessageKey::from_static("onboarding.toggle.off");
+/// Onboarding start step section header.
+pub const ONBOARDING_SECTION_READY: MessageKey =
+    MessageKey::from_static("onboarding.section.ready");
+/// Onboarding summary stat: language.
+pub const ONBOARDING_STAT_LANGUAGE: MessageKey =
+    MessageKey::from_static("onboarding.stat.language");
+/// Onboarding summary stat: theme.
+pub const ONBOARDING_STAT_THEME: MessageKey = MessageKey::from_static("onboarding.stat.theme");
+/// Onboarding summary stat: engines.
+pub const ONBOARDING_STAT_ENGINES: MessageKey =
+    MessageKey::from_static("onboarding.stat.engines");
+/// Onboarding summary stat: ACP agents.
+pub const ONBOARDING_STAT_ACP: MessageKey = MessageKey::from_static("onboarding.stat.acp");
+/// Onboarding quick-start new project card title.
+pub const ONBOARDING_NEW_PROJECT_TITLE: MessageKey =
+    MessageKey::from_static("onboarding.new_project.title");
+/// Onboarding quick-start new project card description.
+pub const ONBOARDING_NEW_PROJECT_DESC: MessageKey =
+    MessageKey::from_static("onboarding.new_project.desc");
+/// Onboarding quick-start open folder card title.
+pub const ONBOARDING_OPEN_FOLDER_TITLE: MessageKey =
+    MessageKey::from_static("onboarding.open_folder.title");
+/// Onboarding quick-start open folder card description.
+pub const ONBOARDING_OPEN_FOLDER_DESC: MessageKey =
+    MessageKey::from_static("onboarding.open_folder.desc");
