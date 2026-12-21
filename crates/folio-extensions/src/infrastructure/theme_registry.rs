@@ -79,31 +79,21 @@ pub fn load_cached_theme_registry() -> Vec<ZedThemeExtension> {
 ///
 /// Returns [`DomainError`] if the HTTP request or JSON parsing fails.
 pub fn fetch_theme_registry() -> Result<Vec<ZedThemeExtension>, DomainError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .user_agent("Folio-Theme-Client/0.1")
-        .build()
-        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
-
     let url = format!("{ZED_EXTENSIONS_API_URL}?max_schema_version=1");
-    let body = client
-        .get(&url)
-        .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|err| DomainError::Infrastructure(format!("Theme registry fetch failed: {err}")))?
-        .text()
-        .map_err(|err| DomainError::Infrastructure(format!("Failed reading registry body: {err}")))?;
+    let body = if let Some(cache_path) = zed_theme_cache_path() {
+        super::fetch_text_with_etag(&url, &cache_path)?
+    } else {
+        super::shared_http_client()?
+            .get(&url)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|err| DomainError::Infrastructure(format!("Theme registry fetch failed: {err}")))?
+            .text()
+            .map_err(|err| DomainError::Infrastructure(format!("Failed reading registry body: {err}")))?
+    };
 
     let mut exts = parse_theme_extensions(&body)?;
     exts.sort_by_key(|a| std::cmp::Reverse(a.download_count));
-
-    if let Some(cache_path) = zed_theme_cache_path() {
-        if let Some(parent) = cache_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(cache_path, &body);
-    }
-
     Ok(exts)
 }
 

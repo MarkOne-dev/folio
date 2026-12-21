@@ -400,11 +400,7 @@ fn load_design_preview_png(pkg: &DesignLibraryPackage) -> Option<Vec<u8>> {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("Folio-IDE/1.0")
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .ok()?;
+    let client = folio_extensions::infrastructure::shared_http_client().ok()?;
     let resp = client.get(pkg.preview_url()).send().ok()?;
     if !resp.status().is_success() {
         return None;

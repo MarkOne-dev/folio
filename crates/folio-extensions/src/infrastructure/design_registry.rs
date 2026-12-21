@@ -96,13 +96,12 @@ impl DesignLibraryPackage {
     }
 }
 
-/// Returns the disk cache path (`~/.folio/cache/folio_designs_catalog.json`).
+/// Returns the disk cache path (`~/.cache/folio/folio_designs_catalog.json`).
 #[must_use]
 pub fn design_catalog_cache_path() -> PathBuf {
-    dirs::home_dir()
+    dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".folio")
-        .join("cache")
+        .join("folio")
         .join("folio_designs_catalog.json")
 }
 
@@ -131,7 +130,7 @@ pub fn load_cached_design_catalog() -> Vec<DesignLibraryPackage> {
     parsed
 }
 
-/// Persists the Folio Designs catalog to `~/.folio/cache/folio_designs_catalog.json`.
+/// Persists the Folio Designs catalog to `~/.cache/folio/folio_designs_catalog.json`.
 pub fn save_design_catalog(packages: &[DesignLibraryPackage]) {
     let path = design_catalog_cache_path();
     if let Some(parent) = path.parent() {
@@ -148,31 +147,25 @@ pub fn save_design_catalog(packages: &[DesignLibraryPackage]) {
 ///
 /// Returns [`DomainError`] if the HTTP client fails or neither engine index could be fetched.
 pub fn fetch_design_catalog() -> Result<Vec<DesignLibraryPackage>, DomainError> {
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("Folio-IDE/1.0")
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
-
     let mut all = Vec::new();
     let mut last_err = None;
+    let cache_dir = design_catalog_cache_path()
+        .parent()
+        .map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf);
 
-    for endpoint in ["typst/index.json", "latex/index.json"] {
+    for (endpoint, cache_name) in [
+        ("typst/index.json", "folio_designs_typst_index.json"),
+        ("latex/index.json", "folio_designs_latex_index.json"),
+    ] {
         let url = format!("{FOLIO_DESIGNS_BASE_URL}/{endpoint}");
-        match client
-            .get(&url)
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::text)
-        {
+        let endpoint_cache = cache_dir.join(cache_name);
+        match super::fetch_text_with_etag(&url, &endpoint_cache) {
             Ok(body) => match parse_design_index_json(&body) {
                 Ok(mut items) => all.append(&mut items),
                 Err(err) => last_err = Some(err),
             },
             Err(err) => {
-                last_err = Some(DomainError::Infrastructure(format!(
-                    "Failed fetching {endpoint}: {err}"
-                )));
+                last_err = Some(err);
             }
         }
     }

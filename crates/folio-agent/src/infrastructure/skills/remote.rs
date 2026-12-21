@@ -55,12 +55,20 @@ pub fn load_cached_manifest() -> Option<RemoteSkillManifest> {
     serde_json::from_str(&raw).ok()
 }
 
-fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, AgentError> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("Folio-Desktop/0.1")
-        .build()
-        .map_err(|e| AgentError::Io(std::io::Error::other(e)))
+fn http_client(timeout_secs: u64) -> Result<&'static reqwest::blocking::Client, AgentError> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> =
+        std::sync::OnceLock::new();
+    let _ = timeout_secs;
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .user_agent("Folio-Desktop/0.1")
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| AgentError::Io(std::io::Error::other(e.clone())))
 }
 
 fn now_epoch_secs_skills() -> u64 {
