@@ -13,7 +13,7 @@ use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, ImageSource, InteractiveElement as _,
+    AnyElement, App, ClickEvent, ClipboardItem, ElementId, FontWeight, ImageSource, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, img, px, uniform_list,
 };
@@ -51,6 +51,7 @@ pub(super) fn render_pdf_sheets_panel(
     let total_pages = state.page_count;
 
     let preview_body = if let Some(err) = &state.error {
+        let err_for_copy = err.clone();
         div()
             .size_full()
             .p_6()
@@ -60,14 +61,55 @@ pub(super) fn render_pdf_sheets_panel(
                 div()
                     .w_full()
                     .max_w(px(640.0))
+                    .v_flex()
+                    .gap_2()
                     .p_3()
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().danger)
                     .bg(cx.theme().background)
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(SharedString::from(err.clone())),
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().danger)
+                                    .child(
+                                        Icon::new(LucideIcon::TriangleAlert)
+                                            .xsmall()
+                                            .text_color(cx.theme().danger),
+                                    )
+                                    .child("Compilation Error"),
+                            )
+                            .child(
+                                Button::new("pdf-copy-error")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(LucideIcon::Copy)
+                                    .label("Copy")
+                                    .tooltip("Copy error message")
+                                    .on_click(move |_, _, app| {
+                                        app.write_to_clipboard(ClipboardItem::new_string(
+                                            err_for_copy.clone(),
+                                        ));
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(SharedString::from(err.clone())),
+                    ),
             )
             .into_any_element()
     } else if total_pages == 0 {
