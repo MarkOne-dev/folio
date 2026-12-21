@@ -160,13 +160,13 @@ impl FolioShell {
                 if is_focused || !has_splits {
                     tab_item = tab_item
                         .bg(cx.theme().secondary)
-                        .border_b_2()
+                        .border_t_2()
                         .border_color(cx.theme().primary)
                         .font_weight(FontWeight::SEMIBOLD);
                 } else {
                     tab_item = tab_item
                         .bg(cx.theme().secondary.opacity(0.45))
-                        .border_b_2()
+                        .border_t_2()
                         .border_color(cx.theme().border);
                 }
             } else {
@@ -339,12 +339,9 @@ impl FolioShell {
         let has_splits = self.pane_tree.pane_ids().len() > 1;
         if has_splits {
             if is_focused {
-                bar = bar
-                    .bg(cx.theme().background)
-                    .border_t_2()
-                    .border_color(cx.theme().primary);
+                bar = bar.bg(cx.theme().background);
             } else {
-                bar = bar.bg(cx.theme().sidebar).opacity(0.5);
+                bar = bar.bg(cx.theme().sidebar).opacity(0.6);
             }
         }
         bar
@@ -705,13 +702,7 @@ impl FolioShell {
                     } else {
                         cx.theme().background
                     })
-                    .when(has_splits, |el| {
-                        if is_focused {
-                            el.border_2().border_color(cx.theme().primary)
-                        } else {
-                            el.border_1().border_color(cx.theme().border)
-                        }
-                    })
+                    .when(has_splits, |el| el.border_1().border_color(cx.theme().border))
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
