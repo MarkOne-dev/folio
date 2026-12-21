@@ -288,16 +288,29 @@ pub fn uninstall_engine_toolchain(engine_id: &str, version: &str) -> Result<(), 
     Ok(())
 }
 
+type InstalledVersionsCache =
+    std::collections::HashMap<String, (std::time::Instant, Vec<EngineToolchainManifest>)>;
+
+fn installed_versions_cache() -> &'static std::sync::Mutex<InstalledVersionsCache> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<InstalledVersionsCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Clears the cached installed versions for `engine_id` after an install or uninstall.
+pub fn invalidate_installed_engine_cache(engine_id: &str) {
+    if let Ok(mut guard) = installed_versions_cache().lock() {
+        guard.remove(engine_id);
+    }
+}
+
 /// Lists all Folio-managed versions installed for `engine_id`.
 #[must_use]
 pub fn list_installed_engine_versions(engine_id: &str) -> Vec<EngineToolchainManifest> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    type CacheMap = HashMap<String, (Instant, Vec<EngineToolchainManifest>)>;
-    static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = installed_versions_cache();
     if let Ok(guard) = cache.lock()
         && let Some((ts, cached)) = guard.get(engine_id)
         && ts.elapsed() < Duration::from_secs(2)

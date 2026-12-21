@@ -27,7 +27,33 @@ fn modal_progress_metrics(prog: Option<EngineInstallProgress>) -> (f32, bool) {
             let pct = ((p.downloaded_bytes as f32 / total as f32) * 100.0).clamp(0.0, 100.0);
             (pct, false)
         }
+        (EngineInstallStage::Extracting, _) => (100.0, true),
         _ => (0.0, true),
+    }
+}
+
+fn format_modal_progress_label(prog: Option<EngineInstallProgress>) -> String {
+    let Some(p) = prog else {
+        return "Starting installation…".to_owned();
+    };
+    match p.stage {
+        EngineInstallStage::Downloading => {
+            #[expect(clippy::cast_precision_loss)]
+            let dl_mb = p.downloaded_bytes as f64 / (1024.0 * 1024.0);
+            if let Some(total) = p.total_bytes.filter(|&t| t > 0) {
+                #[expect(clippy::cast_precision_loss)]
+                let tot_mb = total as f64 / (1024.0 * 1024.0);
+                #[expect(clippy::cast_precision_loss)]
+                let pct = ((p.downloaded_bytes as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+                format!("Downloading… {pct:.0}% ({dl_mb:.1} / {tot_mb:.1} MB)")
+            } else if p.downloaded_bytes > 0 {
+                format!("Downloading… {dl_mb:.1} MB")
+            } else {
+                "Downloading…".to_owned()
+            }
+        }
+        EngineInstallStage::Extracting => "Extracting archive…".to_owned(),
+        EngineInstallStage::Verifying => "Verifying binary…".to_owned(),
     }
 }
 
@@ -292,13 +318,26 @@ pub(super) fn render_required_engines_section(
                         .children(eng.installing.then(|| {
                             let (pct, indeterminate) =
                                 modal_progress_metrics(eng.install_progress);
-                            Progress::new(ElementId::Name(
-                                format!("new-proj-eng-bar-{}", eng.engine_id).into(),
-                            ))
-                            .xsmall()
-                            .loading(indeterminate)
-                            .value(pct)
-                            .color(cx.theme().primary)
+                            let status_label = format_modal_progress_label(eng.install_progress);
+                            div()
+                                .w_full()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    Progress::new(ElementId::Name(
+                                        format!("new-proj-eng-bar-{}", eng.engine_id).into(),
+                                    ))
+                                    .xsmall()
+                                    .loading(indeterminate)
+                                    .value(pct)
+                                    .color(cx.theme().primary),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(status_label),
+                                )
                         }))
                         .children(dropdown_menu),
                 );
