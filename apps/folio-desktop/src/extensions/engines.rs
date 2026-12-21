@@ -116,6 +116,9 @@ impl FolioShell {
         }
         self.engine_installing.insert(engine_id.clone());
         self.engine_status = Some(format!("Installing {engine_id} toolchain…"));
+        if self.new_project_open {
+            self.new_project_error = None;
+        }
         cx.notify();
 
         let cached_pkg = self.engine_catalog.iter().find(|p| p.id == engine_id);
@@ -208,6 +211,9 @@ impl FolioShell {
         self.engine_install_progress.remove(engine_id);
         match result {
             Ok(manifest) => {
+                folio_extensions::infrastructure::engine_registry::invalidate_installed_engine_cache(
+                    &manifest.engine_id,
+                );
                 let entry = self
                     .config
                     .engines
@@ -227,7 +233,11 @@ impl FolioShell {
                 }
             }
             Err(err) => {
-                self.engine_status = Some(format!("Install failed: {err}"));
+                let msg = format!("Install failed: {err}");
+                if self.new_project_open {
+                    self.new_project_error = Some(format!("Install failed ({engine_id}): {err}"));
+                }
+                self.engine_status = Some(msg);
             }
         }
         cx.notify();
