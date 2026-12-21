@@ -1,5 +1,7 @@
 //! Full-screen First-Run Onboarding Experience (Language & Theme, Document Engines, ACP Agents & AI, and Quick Start).
 
+use std::time::Duration;
+
 use crate::shell::settings::views::{render_zed_section_header, render_zed_setting_row};
 use crate::shell::{FolioShell, UiLocale};
 use folio_settings::config::{AutoSaveMode, LocalePreference, ThemePreference};
@@ -10,8 +12,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeMode};
 use gpui_kit::gpui::{
-    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 
 const TOTAL_STEPS: usize = 4;
@@ -170,26 +173,35 @@ impl FolioShell {
     }
 
     fn render_onboarding_brand_header(is_es: bool, cx: &mut Context<Self>) -> AnyElement {
+        let logo_badge = div()
+            .size(px(36.0))
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().primary.opacity(0.14))
+            .border_1()
+            .border_color(cx.theme().primary.opacity(0.3))
+            .h_flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(LucideIcon::Sparkles)
+                    .small()
+                    .text_color(cx.theme().primary),
+            )
+            .with_animation(
+                "onboarding-logo-entrance",
+                Animation::new(Duration::from_millis(1400))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                |el, delta| {
+                    el.opacity(0.08 + 0.92 * delta)
+                        .mt(px(8.0 * (1.0 - delta)))
+                },
+            );
+
         div()
             .h_flex()
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .size(px(36.0))
-                    .rounded(cx.theme().radius_lg)
-                    .bg(cx.theme().primary.opacity(0.14))
-                    .border_1()
-                    .border_color(cx.theme().primary.opacity(0.3))
-                    .h_flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(LucideIcon::Sparkles)
-                            .small()
-                            .text_color(cx.theme().primary),
-                    ),
-            )
+            .child(logo_badge)
             .child(
                 div()
                     .v_flex()
