@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-/// Native system package-manager install suggestion for the current host.
+/// Native system package-manager install and uninstall recipes for the current host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemPackageManagerInfo {
     /// Package manager command name (`"pacman"`, `"apt"`, `"dnf"`, `"brew"`, `"winget"`, `"scoop"`).
@@ -12,6 +12,8 @@ pub struct SystemPackageManagerInfo {
     pub os_label: &'static str,
     /// Ready-to-run shell command to install the engine system-wide.
     pub install_command: String,
+    /// Ready-to-run shell command to uninstall the engine system-wide.
+    pub uninstall_command: String,
 }
 
 /// Detects the primary native package manager for the current OS / Linux distribution.
@@ -87,95 +89,103 @@ pub fn detect_host_package_manager() -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// Returns the native system package-manager install command for `engine_id` on this host, if known.
+/// Returns the native system package-manager install and uninstall commands for `engine_id` on this host, if known.
 #[must_use]
 pub fn system_install_command(engine_id: &str) -> Option<SystemPackageManagerInfo> {
     let (manager, os_label) = detect_host_package_manager()?;
     let install_command = command_for_manager(manager, engine_id)?;
+    let uninstall_command = uninstall_command_for_manager(manager, engine_id)?;
     Some(SystemPackageManagerInfo {
         manager,
         os_label,
         install_command,
+        uninstall_command,
     })
+}
+
+fn package_for_manager<'a>(manager: &str, engine_id: &'a str) -> Option<&'a str> {
+    match manager {
+        "pacman" => match engine_id {
+            "typst" | "tectonic" | "pandoc" | "mdbook" | "zola" | "hugo" | "d2" | "vale"
+            | "lychee" | "glow" | "slides" | "presenterm" | "typstyle" | "pandoc-crossref" => {
+                Some(engine_id)
+            }
+            _ => None,
+        },
+        "apt" => match engine_id {
+            "pandoc" | "hugo" | "pandoc-crossref" => Some(engine_id),
+            _ => None,
+        },
+        "dnf" => match engine_id {
+            "typst" | "pandoc" | "hugo" | "zola" | "pandoc-crossref" => Some(engine_id),
+            _ => None,
+        },
+        "zypper" => match engine_id {
+            "typst" | "pandoc" | "hugo" | "zola" => Some(engine_id),
+            _ => None,
+        },
+        "apk" => match engine_id {
+            "typst" | "pandoc" | "hugo" | "zola" | "mdbook" => Some(engine_id),
+            _ => None,
+        },
+        "brew" => match engine_id {
+            "typst" | "tectonic" | "pandoc" | "quarto" | "mdbook" | "zola" | "hugo" | "d2"
+            | "vale" | "lychee" | "glow" | "slides" | "presenterm" | "typstyle"
+            | "pandoc-crossref" => Some(engine_id),
+            _ => None,
+        },
+        "winget" => match engine_id {
+            "typst" => Some("Typst.Typst"),
+            "tectonic" => Some("Tectonic.Tectonic"),
+            "pandoc" => Some("JohnMacFarlane.Pandoc"),
+            "quarto" => Some("Posit.Quarto"),
+            "hugo" => Some("Hugo.Hugo.Extended"),
+            "zola" => Some("getzola.zola"),
+            "glow" => Some("charmbracelet.glow"),
+            "d2" => Some("Terrastruct.D2"),
+            _ => None,
+        },
+        "scoop" => match engine_id {
+            "typst" | "tectonic" | "pandoc" | "quarto" | "mdbook" | "zola" | "hugo" | "d2"
+            | "vale" | "lychee" | "glow" | "slides" | "typstyle" => Some(engine_id),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Builds the install command for a specific `(manager, engine_id)` pair.
 #[must_use]
 pub fn command_for_manager(manager: &str, engine_id: &str) -> Option<String> {
+    let pkg = package_for_manager(manager, engine_id)?;
     match manager {
-        "pacman" => {
-            let pkg = match engine_id {
-                "typst" | "tectonic" | "pandoc" | "mdbook" | "zola" | "hugo" | "d2" | "vale"
-                | "lychee" | "glow" | "slides" | "presenterm" | "typstyle" | "pandoc-crossref" => {
-                    engine_id
-                }
-                _ => return None,
-            };
-            Some(format!("sudo pacman -S {pkg}"))
-        }
-        "apt" => {
-            let pkg = match engine_id {
-                "pandoc" | "hugo" | "pandoc-crossref" => engine_id,
-                _ => return None,
-            };
-            Some(format!("sudo apt update && sudo apt install -y {pkg}"))
-        }
-        "dnf" => {
-            let pkg = match engine_id {
-                "typst" | "pandoc" | "hugo" | "zola" | "pandoc-crossref" => engine_id,
-                _ => return None,
-            };
-            Some(format!("sudo dnf install -y {pkg}"))
-        }
-        "zypper" => {
-            let pkg = match engine_id {
-                "typst" | "pandoc" | "hugo" | "zola" => engine_id,
-                _ => return None,
-            };
-            Some(format!("sudo zypper install -y {pkg}"))
-        }
-        "apk" => {
-            let pkg = match engine_id {
-                "typst" | "pandoc" | "hugo" | "zola" | "mdbook" => engine_id,
-                _ => return None,
-            };
-            Some(format!("sudo apk add {pkg}"))
-        }
-        "brew" => {
-            if engine_id == "quarto" {
-                return Some("brew install --cask quarto".to_owned());
-            }
-            let pkg = match engine_id {
-                "typst" | "tectonic" | "pandoc" | "mdbook" | "zola" | "hugo" | "d2" | "vale"
-                | "lychee" | "glow" | "slides" | "presenterm" | "typstyle" | "pandoc-crossref" => {
-                    engine_id
-                }
-                _ => return None,
-            };
-            Some(format!("brew install {pkg}"))
-        }
-        "winget" => {
-            let pkg = match engine_id {
-                "typst" => "Typst.Typst",
-                "tectonic" => "Tectonic.Tectonic",
-                "pandoc" => "JohnMacFarlane.Pandoc",
-                "quarto" => "Posit.Quarto",
-                "hugo" => "Hugo.Hugo.Extended",
-                "zola" => "getzola.zola",
-                "glow" => "charmbracelet.glow",
-                "d2" => "Terrastruct.D2",
-                _ => return None,
-            };
-            Some(format!("winget install {pkg}"))
-        }
-        "scoop" => {
-            let pkg = match engine_id {
-                "typst" | "tectonic" | "pandoc" | "quarto" | "mdbook" | "zola" | "hugo" | "d2"
-                | "vale" | "lychee" | "glow" | "slides" | "typstyle" => engine_id,
-                _ => return None,
-            };
-            Some(format!("scoop install {pkg}"))
-        }
+        "pacman" => Some(format!("sudo pacman -S {pkg}")),
+        "apt" => Some(format!("sudo apt update && sudo apt install -y {pkg}")),
+        "dnf" => Some(format!("sudo dnf install -y {pkg}")),
+        "zypper" => Some(format!("sudo zypper install -y {pkg}")),
+        "apk" => Some(format!("sudo apk add {pkg}")),
+        "brew" if engine_id == "quarto" => Some("brew install --cask quarto".to_owned()),
+        "brew" => Some(format!("brew install {pkg}")),
+        "winget" => Some(format!("winget install {pkg}")),
+        "scoop" => Some(format!("scoop install {pkg}")),
+        _ => None,
+    }
+}
+
+/// Builds the uninstall command for a specific `(manager, engine_id)` pair.
+#[must_use]
+pub fn uninstall_command_for_manager(manager: &str, engine_id: &str) -> Option<String> {
+    let pkg = package_for_manager(manager, engine_id)?;
+    match manager {
+        "pacman" => Some(format!("sudo pacman -R {pkg}")),
+        "apt" => Some(format!("sudo apt remove -y {pkg}")),
+        "dnf" => Some(format!("sudo dnf remove -y {pkg}")),
+        "zypper" => Some(format!("sudo zypper remove -y {pkg}")),
+        "apk" => Some(format!("sudo apk del {pkg}")),
+        "brew" if engine_id == "quarto" => Some("brew uninstall --cask quarto".to_owned()),
+        "brew" => Some(format!("brew uninstall {pkg}")),
+        "winget" => Some(format!("winget uninstall {pkg}")),
+        "scoop" => Some(format!("scoop uninstall {pkg}")),
         _ => None,
     }
 }
@@ -206,5 +216,14 @@ mod tests {
             Some("winget install JohnMacFarlane.Pandoc")
         );
         assert_eq!(command_for_manager("apt", "quarto"), None);
+        assert_eq!(
+            uninstall_command_for_manager("pacman", "typst").as_deref(),
+            Some("sudo pacman -R typst")
+        );
+        assert_eq!(
+            uninstall_command_for_manager("brew", "quarto").as_deref(),
+            Some("brew uninstall --cask quarto")
+        );
+        assert_eq!(uninstall_command_for_manager("apt", "quarto"), None);
     }
 }
