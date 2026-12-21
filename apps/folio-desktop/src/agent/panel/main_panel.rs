@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::icons::acp_agent_icon_element;
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::skills::AgentSkill;
 use folio_agent::infrastructure::threads::{
@@ -15,6 +16,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
+use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity,
@@ -266,6 +268,21 @@ pub fn render_agent_panel<V: 'static>(
         .map(|t| t.title.clone())
         .filter(|s| !s.trim().is_empty())
         .map_or_else(|| labels.title.clone(), SharedString::from);
+    let active_acp_id: Option<String> = active_thread.and_then(|t| match &t.kind {
+        ThreadKind::AcpAgent { id, .. } => Some(id.clone()),
+        _ => None,
+    });
+    let header_icon: AnyElement = match active_thread.map(|t| &t.kind) {
+        Some(ThreadKind::AcpAgent { id, .. }) => acp_agent_icon_element(id, 14.0, cx),
+        Some(ThreadKind::Terminal | ThreadKind::ExternalAgent { .. }) => Icon::new(LucideIcon::Terminal)
+            .xsmall()
+            .text_color(cx.theme().muted_foreground)
+            .into_any_element(),
+        _ => Icon::new(LucideIcon::Sparkles)
+            .xsmall()
+            .text_color(cx.theme().primary)
+            .into_any_element(),
+    };
 
     let header = div()
         .w_full()
@@ -292,6 +309,7 @@ pub fn render_agent_panel<V: 'static>(
                         .tooltip("Toggle threads sidebar")
                         .on_click(move |ev, win, app| cb(ev, win, app))
                 })
+                .child(header_icon)
                 .child(
                     div()
                         .text_sm()
@@ -418,6 +436,7 @@ pub fn render_agent_panel<V: 'static>(
         let copy_text = Rc::clone(&copy_text_rc);
         let respond_perm = Rc::clone(&respond_perm_rc);
         let assistant_label_owned = assistant_label;
+        let active_acp_id_owned = active_acp_id;
         let pulse_tick = state.pulse_tick;
 
         let cancel_acp = Rc::clone(&cancel_acp_rc);
@@ -441,10 +460,9 @@ pub fn render_agent_panel<V: 'static>(
                         .justify_between()
                         .gap_2()
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(app.theme().muted_foreground)
-                                .child(format!("Connecting to {title}…")),
+                            ShimmerText::new(format!("Connecting to {title}…"))
+                                .id("acp-connecting-shimmer")
+                                .text_xs(),
                         )
                         .child(
                             Button::new("acp-connect-cancel")
@@ -615,6 +633,7 @@ pub fn render_agent_panel<V: 'static>(
                     *idx,
                     entry,
                     &assistant_label_owned,
+                    active_acp_id_owned.as_deref(),
                     &open_diff,
                     &toggle_expand,
                     &copy_text,
