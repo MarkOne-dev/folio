@@ -11,6 +11,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
     ClipboardItem, Context, IntoElement, ParentElement as _, Styled as _, div, px,
@@ -140,33 +141,25 @@ impl FolioShell {
                     })),
             );
 
-        let tabs = [
-            (
-                SkillsSettingsTab::Installed,
-                "skills-tab-installed",
-                format!("Installed ({installed_count})"),
-            ),
-            (
-                SkillsSettingsTab::FolioOfficial,
-                "skills-tab-folio",
-                format!("Folio Official ({folio_count})"),
-            ),
-            (
-                SkillsSettingsTab::SkillsSh,
-                "skills-tab-sh",
-                format!("skills.sh ({remote_count})"),
-            ),
-        ];
-        let mut tab_bar = div().h_flex().items_center().gap_1p5();
-        for (tab, id, label) in tabs {
-            let active = self.skills_settings_tab == tab;
-            let btn = Button::new(id).small().label(label);
-            let btn = if active { btn.primary() } else { btn.outline() };
-            tab_bar = tab_bar.child(btn.on_click(cx.listener(move |this, _, _, cx| {
-                this.skills_settings_tab = tab;
+        let selected_idx = match self.skills_settings_tab {
+            SkillsSettingsTab::Installed => 0,
+            SkillsSettingsTab::FolioOfficial => 1,
+            SkillsSettingsTab::SkillsSh => 2,
+        };
+        let tab_bar = TabBar::new("skills-settings-tabs")
+            .pill()
+            .selected_index(selected_idx)
+            .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                this.skills_settings_tab = match *idx {
+                    0 => SkillsSettingsTab::Installed,
+                    1 => SkillsSettingsTab::FolioOfficial,
+                    _ => SkillsSettingsTab::SkillsSh,
+                };
                 cx.notify();
-            })));
-        }
+            }))
+            .child(Tab::new().label(format!("Installed ({installed_count})")))
+            .child(Tab::new().label(format!("Folio Official ({folio_count})")))
+            .child(Tab::new().label(format!("skills.sh ({remote_count})")));
 
         let needle = self.skills_sh_filter.trim().to_ascii_lowercase();
         let list_body = match self.skills_settings_tab {

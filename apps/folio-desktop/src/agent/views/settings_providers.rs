@@ -12,6 +12,7 @@ use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
     Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
@@ -20,61 +21,28 @@ use gpui_kit::gpui::{
 
 impl FolioShell {
     pub(crate) fn render_agent_settings_tabbed(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_general = self.agent_settings_tab == AgentSettingsTab::General;
-        let is_providers = self.agent_settings_tab == AgentSettingsTab::Providers;
-        let is_acp = self.agent_settings_tab == AgentSettingsTab::AcpRegistry;
-
-        let tab_bar = div()
-            .h_flex()
-            .items_center()
-            .gap_1()
-            .p_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                if is_general {
-                    Button::new("agent-tab-general").primary()
-                } else {
-                    Button::new("agent-tab-general").ghost()
-                }
-                .xsmall()
-                .label("General")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.agent_settings_tab = AgentSettingsTab::General;
-                    cx.notify();
-                })),
-            )
-            .child(
-                if is_providers {
-                    Button::new("agent-tab-providers").primary()
-                } else {
-                    Button::new("agent-tab-providers").ghost()
-                }
-                .xsmall()
-                .label("LLM Providers")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.agent_settings_tab = AgentSettingsTab::Providers;
-                    cx.notify();
-                })),
-            )
-            .child(
-                if is_acp {
-                    Button::new("agent-tab-acp").primary()
-                } else {
-                    Button::new("agent-tab-acp").ghost()
-                }
-                .xsmall()
-                .label(format!(
-                    "ACP Registry ({})",
-                    self.agent_panel.acp_registry.len()
-                ))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.agent_settings_tab = AgentSettingsTab::AcpRegistry;
-                    cx.notify();
-                })),
-            );
+        let selected_idx = match self.agent_settings_tab {
+            AgentSettingsTab::General => 0,
+            AgentSettingsTab::Providers => 1,
+            AgentSettingsTab::AcpRegistry => 2,
+        };
+        let tab_bar = TabBar::new("agent-settings-tabs")
+            .pill()
+            .selected_index(selected_idx)
+            .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                this.agent_settings_tab = match *idx {
+                    0 => AgentSettingsTab::General,
+                    1 => AgentSettingsTab::Providers,
+                    _ => AgentSettingsTab::AcpRegistry,
+                };
+                cx.notify();
+            }))
+            .child(Tab::new().label("General"))
+            .child(Tab::new().label("LLM Providers"))
+            .child(Tab::new().label(format!(
+                "ACP Registry ({})",
+                self.agent_panel.acp_registry.len()
+            )));
 
         let content = match self.agent_settings_tab {
             AgentSettingsTab::General => self.render_acp_options_card(cx).into_any_element(),
@@ -103,27 +71,25 @@ impl FolioShell {
             self.config.agent.model.clone()
         };
 
-        let mut provider_pills = div().w_full().h_flex().flex_wrap().gap_1p5();
-        for (idx, provider) in AgentProviderKind::ALL.iter().enumerate() {
-            let selected = *provider == active_provider;
-            let prov = *provider;
-            provider_pills = provider_pills.child(
-                if selected {
-                    Button::new(ElementId::Name(format!("agent-prov-pill-{idx}").into())).primary()
-                } else {
-                    Button::new(ElementId::Name(format!("agent-prov-pill-{idx}").into())).outline()
-                }
-                .small()
-                .label(provider.display_name())
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let active_provider_idx = AgentProviderKind::ALL
+            .iter()
+            .position(|p| *p == active_provider)
+            .unwrap_or(0);
+        let mut provider_pills = TabBar::new("agent-provider-tabs")
+            .pill()
+            .selected_index(active_provider_idx)
+            .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                if let Some(prov) = AgentProviderKind::ALL.get(*idx) {
                     prov.id().clone_into(&mut this.config.agent.provider);
                     prov.default_model()
                         .clone_into(&mut this.config.agent.model);
                     this.agent_connection_status = None;
                     this.persist_config();
                     cx.notify();
-                })),
-            );
+                }
+            }));
+        for provider in AgentProviderKind::ALL {
+            provider_pills = provider_pills.child(Tab::new().label(provider.display_name()));
         }
 
         let key_configured = match active_provider {
