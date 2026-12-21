@@ -17,6 +17,7 @@ use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::list::ListItem;
+use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tree::tree;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
@@ -830,19 +831,16 @@ impl FolioShell {
             ),
         };
 
-        div()
+        StatusBar::new()
             .h(px(28.0))
             .w_full()
-            .h_flex()
-            .items_center()
-            .justify_between()
             .px_3()
             .border_t_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(left_group)
-            .child(right_group)
+            .left(left_group)
+            .right(right_group)
     }
 }
