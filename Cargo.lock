@@ -2125,6 +2125,7 @@ dependencies = [
  "fontdb 0.23.0",
  "notify 8.2.1",
  "ropey 1.6.1",
+ "roxmltree",
  "serde",
  "thiserror 2.0.21",
  "tokio",

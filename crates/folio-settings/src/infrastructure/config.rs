@@ -52,6 +52,7 @@ pub enum LocalePreference {
 /// General appearance and localization settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct GeneralConfig {
     /// Active UI language.
     pub locale: LocalePreference,
@@ -77,6 +78,16 @@ pub struct GeneralConfig {
     /// Trust all workspaces automatically without Restricted Mode prompts (like Zed's `trust_all_worktrees`).
     #[serde(default)]
     pub trust_all_workspaces: bool,
+    /// Prompt with a non-blocking notification when opening a file whose LSP is not installed.
+    #[serde(default = "default_true")]
+    pub suggest_missing_lsp: bool,
+    /// Language/LSP keys dismissed with "Don't ask again" for missing-LSP prompts.
+    #[serde(default)]
+    pub ignored_lsp_suggestions: Vec<String>,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 impl Default for GeneralConfig {
@@ -93,6 +104,8 @@ impl Default for GeneralConfig {
             restore_last_workspace: true,
             onboarding_completed: false,
             trust_all_workspaces: false,
+            suggest_missing_lsp: true,
+            ignored_lsp_suggestions: Vec::new(),
         }
     }
 }

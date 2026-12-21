@@ -35,6 +35,7 @@ impl FolioShell {
         self.status_error = None;
         let pane_id = self.pane_tree.open_tab(PaneTab::Document(doc_id));
         self.sync_pane_editors(window, cx);
+        self.maybe_suggest_missing_lsp(relative_path, window, cx);
         if let Some(tab) = self.pane_tree.active_tab_of(pane_id).cloned() {
             self.activate_pane_tab(pane_id, &tab, window, cx);
         } else {

@@ -9,7 +9,10 @@ use folio_extensions::infrastructure::lsp_registry::{
     preferred_lsp_names_for_extension, resolve_lsp_command, uninstall_lsp_package,
 };
 use folio_intelligence::infrastructure::lsp::{LspClientHandle, LspEvent};
-use gpui_kit::gpui::{ClickEvent, Context, Window};
+use gpui_kit::component::{Sizable as _, WindowExt as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::gpui::{Anchor, ClickEvent, Context, ElementId, IntoElement as _, Window};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -357,5 +360,119 @@ impl FolioShell {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn maybe_suggest_missing_lsp(
+        &mut self,
+        relative_path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        struct MissingLspNotification;
+
+        if !self.config.general.suggest_missing_lsp {
+            return;
+        }
+        let Some(ext) = relative_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .filter(|e| !e.is_empty())
+        else {
+            return;
+        };
+        if self.prompted_lsp_suggestions.contains(&ext)
+            || self
+                .config
+                .general
+                .ignored_lsp_suggestions
+                .iter()
+                .any(|ignored| ignored.eq_ignore_ascii_case(&ext))
+        {
+            return;
+        }
+
+        let candidates = preferred_lsp_names_for_extension(&ext);
+        if candidates.is_empty() {
+            return;
+        }
+        if candidates.iter().any(|name| {
+            self.installed_lsp_names.contains(*name) || self.installing_lsp_names.contains(*name)
+        }) {
+            return;
+        }
+
+        let Some(pkg) = candidates.iter().find_map(|name| {
+            self.lsp_registry
+                .iter()
+                .find(|p| p.name == *name)
+                .cloned()
+        }) else {
+            return;
+        };
+
+        self.prompted_lsp_suggestions.insert(ext.clone());
+
+        let shell_for_install = cx.weak_entity();
+        let shell_for_ignore = cx.weak_entity();
+        let pkg_for_install = pkg.clone();
+        let pkg_name_label = pkg.name.clone();
+        let ext_for_ignore = ext.clone();
+        let ext_for_label = ext.clone();
+
+        let notification = Notification::new()
+            .id1::<MissingLspNotification>(ElementId::Name(format!("missing-lsp-{ext}").into()))
+            .with_type(NotificationType::Info)
+            .placement(Anchor::BottomRight)
+            .title(format!("Language server for .{ext}"))
+            .message(format!(
+                "Install {} for diagnostics, hover, and autocomplete?",
+                pkg.name
+            ))
+            .content(move |_, _, cx| {
+                let shell_weak = shell_for_ignore.clone();
+                let ext_ignore = ext_for_ignore.clone();
+                let notif_entity = cx.entity();
+                Button::new(ElementId::Name(
+                    format!("missing-lsp-ignore-{ext_for_label}").into(),
+                ))
+                .ghost()
+                .xsmall()
+                .label(format!("Don't ask again for .{ext_for_label}"))
+                .on_click(move |_, win, app| {
+                    let ext_val = ext_ignore.clone();
+                    let _ = shell_weak.update(app, |shell, _| {
+                        if !shell
+                            .config
+                            .general
+                            .ignored_lsp_suggestions
+                            .iter()
+                            .any(|s| s.eq_ignore_ascii_case(&ext_val))
+                        {
+                            shell.config.general.ignored_lsp_suggestions.push(ext_val);
+                            shell.persist_config();
+                        }
+                    });
+                    notif_entity.update(app, |notif, cx| notif.dismiss(win, cx));
+                })
+                .into_any_element()
+            })
+            .action(move |_, _, cx| {
+                let shell_weak = shell_for_install.clone();
+                let pkg_install = pkg_for_install.clone();
+                let notif_entity = cx.entity();
+                Button::new("missing-lsp-install-btn")
+                    .primary()
+                    .label(format!("Install {pkg_name_label}"))
+                    .on_click(move |_, win, app| {
+                        let pkg = pkg_install.clone();
+                        let _ = shell_weak.update(app, |shell, cx| {
+                            shell.install_lsp_server(pkg, cx);
+                        });
+                        notif_entity.update(app, |notif, cx| notif.dismiss(win, cx));
+                    })
+            });
+
+        window.push_notification(notification, cx);
     }
 }

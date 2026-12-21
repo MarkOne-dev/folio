@@ -10,6 +10,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
     Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -500,6 +501,69 @@ impl FolioShell {
                     }))
                     .child(msg.clone())
             }))
+            .child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary)
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().foreground)
+                                    .child("Suggest missing LSP when opening files"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Show a bottom-right install notification for unsupported file extensions."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .children(
+                                (!self.config.general.ignored_lsp_suggestions.is_empty()).then(|| {
+                                    let count = self.config.general.ignored_lsp_suggestions.len();
+                                    Button::new("lsp-reset-ignored")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("Reset ignored ({count})"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.config.general.ignored_lsp_suggestions.clear();
+                                            this.prompted_lsp_suggestions.clear();
+                                            this.persist_config();
+                                            cx.notify();
+                                        }))
+                                }),
+                            )
+                            .child(
+                                Switch::new("lsp-suggest-missing-switch")
+                                    .small()
+                                    .checked(self.config.general.suggest_missing_lsp)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.config.general.suggest_missing_lsp = *checked;
+                                        this.persist_config();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
             .child(
                 div()
                     .w_full()
