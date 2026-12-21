@@ -7,6 +7,7 @@ mod command_palette;
 mod extensions;
 mod icons;
 mod intelligence;
+mod keybindings;
 mod shell;
 mod terminal;
 mod vcs;
@@ -19,6 +20,7 @@ fn main() {
         .with_assets(icons::FolioAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            keybindings::register_default_keybindings(cx);
             extensions::syntax_theme::register_extra_languages();
 
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);

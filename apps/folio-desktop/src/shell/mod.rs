@@ -874,6 +874,50 @@ impl Render for FolioShell {
             .v_flex()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|this, _: &crate::keybindings::SaveActiveDocument, win, cx| {
+                this.save_active_document(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::OpenCommandPalette, win, cx| {
+                this.open_palette(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::ToggleProjectSearch, win, cx| {
+                this.show_search(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::FindInFile, win, cx| {
+                this.toggle_file_find(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::CloseActiveTab, win, cx| {
+                if let Some(pane_id) = this.pane_tree.focused()
+                    && let Some(tab) = this.pane_tree.active_tab_of(pane_id).cloned()
+                {
+                    this.close_pane_tab(pane_id, &tab, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::ToggleSidebar, win, cx| {
+                this.toggle_sidebar(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::OpenSettings, win, cx| {
+                this.toggle_settings(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::ToggleBottomTerminal, win, cx| {
+                this.toggle_terminal(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::SplitPaneVertical, win, cx| {
+                if let Some(pane_id) = this.pane_tree.focused() {
+                    this.split_pane_action(
+                        pane_id,
+                        crate::authoring::pane_tree::SplitAxis::Vertical,
+                        win,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::ToggleAgentPanel, win, cx| {
+                this.toggle_agent_panel(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::TogglePreview, win, cx| {
+                this.toggle_preview(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
             .child(title_bar)
             .child(div().flex_1().min_h_0().overflow_hidden().child(main_area))
             .children((!self.onboarding_open).then_some(status_bar))
