@@ -545,17 +545,17 @@ impl FolioShell {
                     .px_1p5()
                     .rounded(cx.theme().radius)
                     .selected(is_active)
-                    .on_click(move |_, win, app| {
-                        click_entity.update(app, |this, cx| {
-                            this.explorer_context_menu = None;
-                            if is_folder {
-                                this.toggle_dir(&click_path, cx);
-                            } else if is_image_asset_path(&click_path) {
-                                this.open_image_path(&click_path, win, cx);
-                            } else {
-                                this.open_document_path(&click_path, win, cx);
-                            }
-                        });
+                    .when(!is_folder, |el| {
+                        el.on_click(move |_, win, app| {
+                            click_entity.update(app, |this, cx| {
+                                this.explorer_context_menu = None;
+                                if is_image_asset_path(&click_path) {
+                                    this.open_image_path(&click_path, win, cx);
+                                } else {
+                                    this.open_document_path(&click_path, win, cx);
+                                }
+                            });
+                        })
                     })
                     .on_mouse_down(
                         gpui_kit::MouseButton::Right,

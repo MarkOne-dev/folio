@@ -599,14 +599,6 @@ impl FolioShell {
         });
     }
 
-    pub(crate) fn toggle_dir(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if !self.expanded_dirs.remove(path) {
-            self.expanded_dirs.insert(path.to_path_buf());
-        }
-        self.sync_explorer_tree(cx);
-        cx.notify();
-    }
-
     pub(crate) fn show_explorer(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer {
             self.sidebar_open = false;
