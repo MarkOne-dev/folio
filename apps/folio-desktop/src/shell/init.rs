@@ -837,13 +837,28 @@ impl FolioShell {
         Self::refresh_remote_skills_catalog(cx);
         cx.spawn(async move |this, cx| {
             loop {
+                let preview_active = this
+                    .read_with(cx, |shell, _| {
+                        shell.preview_open
+                            && shell.config.preview.sync_scroll
+                            && !shell.settings_open
+                            && !shell.pdf_studio.open
+                            && !shell.new_project_open
+                            && !shell.onboarding_open
+                    })
+                    .unwrap_or(false);
+                let interval_ms = if preview_active { 60 } else { 250 };
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(30))
+                    .timer(std::time::Duration::from_millis(interval_ms))
                     .await;
-                let alive = this.update(cx, |shell, cx| {
-                    shell.sync_preview_scroll(cx);
-                });
-                if alive.is_err() {
+                if preview_active {
+                    let alive = this.update(cx, |shell, cx| {
+                        shell.sync_preview_scroll(cx);
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                } else if this.upgrade().is_none() {
                     break;
                 }
             }

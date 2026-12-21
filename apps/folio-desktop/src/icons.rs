@@ -95,19 +95,32 @@ impl AssetSource for FolioAssets {
         if let Some(data) = bytes {
             return Ok(Some(Cow::Borrowed(data)));
         }
-        if let Some(agent_id) = path
-            .strip_prefix("icons/acp/")
-            .and_then(|rest| rest.strip_suffix(".svg"))
-            && let Some(file_path) = acp_agent_icon_file(agent_id)
-            && let Ok(data) = std::fs::read(&file_path)
-        {
-            return Ok(Some(Cow::Owned(data)));
-        }
-        if path.starts_with("icons/icon-theme/")
-            && let Some(file_path) = resolve_icon_theme_disk_path(path)
-            && let Ok(data) = std::fs::read(&file_path)
-        {
-            return Ok(Some(Cow::Owned(data)));
+        if path.starts_with("icons/acp/") || path.starts_with("icons/icon-theme/") {
+            type IconByteMap = HashMap<String, Option<Cow<'static, [u8]>>>;
+            static DISK_ICON_CACHE: OnceLock<Mutex<IconByteMap>> = OnceLock::new();
+            let cache = DISK_ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            if let Ok(guard) = cache.lock()
+                && let Some(cached) = guard.get(path)
+            {
+                return Ok(cached.clone());
+            }
+            let disk_path = if let Some(agent_id) = path
+                .strip_prefix("icons/acp/")
+                .and_then(|rest| rest.strip_suffix(".svg"))
+            {
+                acp_agent_icon_file(agent_id)
+            } else {
+                resolve_icon_theme_disk_path(path)
+            };
+            let loaded = disk_path
+                .and_then(|p| std::fs::read(&p).ok())
+                .map(Cow::Owned);
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(path.to_owned(), loaded.clone());
+            }
+            if loaded.is_some() {
+                return Ok(loaded);
+            }
         }
         AllAssets.load(path)
     }
