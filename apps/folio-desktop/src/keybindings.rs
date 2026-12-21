@@ -16,6 +16,8 @@ actions!(
         SplitPaneVertical,
         ToggleAgentPanel,
         TogglePreview,
+        UndoActiveEditor,
+        RedoActiveEditor,
     ]
 );
 
@@ -48,5 +50,13 @@ pub fn register_default_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-a", ToggleAgentPanel, None),
         KeyBinding::new("ctrl-shift-v", TogglePreview, None),
         KeyBinding::new("cmd-shift-v", TogglePreview, None),
+        KeyBinding::new("ctrl-shift-z", gpui_kit::component::input::Redo, Some("Input")),
+        KeyBinding::new("cmd-shift-z", gpui_kit::component::input::Redo, Some("Input")),
+        KeyBinding::new("ctrl-z", UndoActiveEditor, None),
+        KeyBinding::new("cmd-z", UndoActiveEditor, None),
+        KeyBinding::new("ctrl-y", RedoActiveEditor, None),
+        KeyBinding::new("cmd-y", RedoActiveEditor, None),
+        KeyBinding::new("ctrl-shift-z", RedoActiveEditor, None),
+        KeyBinding::new("cmd-shift-z", RedoActiveEditor, None),
     ]);
 }
