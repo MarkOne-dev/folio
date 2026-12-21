@@ -291,23 +291,43 @@ pub fn uninstall_engine_toolchain(engine_id: &str, version: &str) -> Result<(), 
 /// Lists all Folio-managed versions installed for `engine_id`.
 #[must_use]
 pub fn list_installed_engine_versions(engine_id: &str) -> Vec<EngineToolchainManifest> {
-    let dir = toolchains_root().join(engine_id);
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let manifest_path = entry.path().join("toolchain.json");
-        let Ok(raw) = fs::read_to_string(&manifest_path) else {
-            continue;
-        };
-        if let Ok(manifest) = serde_json::from_str::<EngineToolchainManifest>(&raw)
-            && manifest.binary_path.is_file()
-        {
-            out.push(manifest);
-        }
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    type CacheMap = HashMap<String, (Instant, Vec<EngineToolchainManifest>)>;
+    static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((ts, cached)) = guard.get(engine_id)
+        && ts.elapsed() < Duration::from_secs(2)
+    {
+        return cached.clone();
     }
-    out.sort_by_key(|a| std::cmp::Reverse(a.installed_at_epoch));
+
+    let dir = toolchains_root().join(engine_id);
+    let out = if let Ok(entries) = fs::read_dir(&dir) {
+        let mut items = Vec::new();
+        for entry in entries.flatten() {
+            let manifest_path = entry.path().join("toolchain.json");
+            let Ok(raw) = fs::read_to_string(&manifest_path) else {
+                continue;
+            };
+            if let Ok(manifest) = serde_json::from_str::<EngineToolchainManifest>(&raw)
+                && manifest.binary_path.is_file()
+            {
+                items.push(manifest);
+            }
+        }
+        items.sort_by_key(|a| std::cmp::Reverse(a.installed_at_epoch));
+        items
+    } else {
+        Vec::new()
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(engine_id.to_owned(), (Instant::now(), out.clone()));
+    }
     out
 }
 

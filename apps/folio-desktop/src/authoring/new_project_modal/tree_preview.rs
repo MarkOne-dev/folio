@@ -98,6 +98,7 @@ pub(super) fn render_template_tree(files: &[DynamicTemplateFile], cx: &App) -> i
     div()
         .id("new-project-tree-preview")
         .w_full()
+        .min_h(px(270.0))
         .p_2p5()
         .rounded(cx.theme().radius)
         .border_1()
