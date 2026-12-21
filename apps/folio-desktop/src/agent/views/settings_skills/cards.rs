@@ -7,6 +7,7 @@ use folio_agent::infrastructure::skills::{AgentSkill, SkillOrigin, format_instal
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
     Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -51,6 +52,50 @@ impl FolioShell {
             .collect();
 
         if filtered.is_empty() {
+            if self.skills_sh_searching {
+                let mut skeletons = div().w_full().v_flex().gap_2();
+                for _ in 0..3 {
+                    skeletons = skeletons.child(
+                        div()
+                            .w_full()
+                            .p_3()
+                            .rounded(cx.theme().radius_lg)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .v_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        Skeleton::new()
+                                            .w(px(170.0))
+                                            .h(px(14.0))
+                                            .rounded(cx.theme().radius),
+                                    )
+                                    .child(
+                                        Skeleton::new()
+                                            .secondary()
+                                            .w_3_4()
+                                            .h(px(11.0))
+                                            .rounded(cx.theme().radius),
+                                    ),
+                            )
+                            .child(
+                                Skeleton::new()
+                                    .w(px(64.0))
+                                    .h(px(24.0))
+                                    .rounded(cx.theme().radius),
+                            ),
+                    );
+                }
+                return skeletons.into_any_element();
+            }
             return div()
                 .w_full()
                 .p_6()
@@ -211,6 +256,50 @@ impl FolioShell {
             .collect();
 
         if filtered.is_empty() {
+            if self.skills_sh_searching {
+                let mut skeletons = div().w_full().v_flex().gap_2();
+                for _ in 0..3 {
+                    skeletons = skeletons.child(
+                        div()
+                            .w_full()
+                            .p_3()
+                            .rounded(cx.theme().radius_lg)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .v_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        Skeleton::new()
+                                            .w(px(170.0))
+                                            .h(px(14.0))
+                                            .rounded(cx.theme().radius),
+                                    )
+                                    .child(
+                                        Skeleton::new()
+                                            .secondary()
+                                            .w_3_4()
+                                            .h(px(11.0))
+                                            .rounded(cx.theme().radius),
+                                    ),
+                            )
+                            .child(
+                                Skeleton::new()
+                                    .w(px(64.0))
+                                    .h(px(24.0))
+                                    .rounded(cx.theme().radius),
+                            ),
+                    );
+                }
+                return skeletons.into_any_element();
+            }
             return div()
                 .w_full()
                 .p_6()

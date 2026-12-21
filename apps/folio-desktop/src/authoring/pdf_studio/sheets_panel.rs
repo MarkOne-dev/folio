@@ -334,14 +334,28 @@ pub(super) fn render_pdf_sheets_panel(
             .rposition(|item| item.page_1 <= active_page_1);
         let mut outline_list = div().v_flex().gap_0p5().w_full();
         if state.outline_items.is_empty() {
-            outline_list = outline_list.child(
-                div()
-                    .px_2()
-                    .py_3()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("No headings in PDF"),
-            );
+            if state.compiling {
+                for (i, indent_px) in [8.0, 20.0, 20.0, 8.0, 20.0].into_iter().enumerate() {
+                    outline_list = outline_list.child(
+                        div().w_full().pl(px(indent_px)).pr_2().py_1().child(
+                            Skeleton::new()
+                                .secondary()
+                                .w(px(if i % 2 == 0 { 130.0 } else { 105.0 }))
+                                .h(px(11.0))
+                                .rounded(cx.theme().radius),
+                        ),
+                    );
+                }
+            } else {
+                outline_list = outline_list.child(
+                    div()
+                        .px_2()
+                        .py_3()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No headings in PDF"),
+                );
+            }
         } else {
             for (item_idx, item) in state.outline_items.iter().enumerate() {
                 let indent = f32::from(

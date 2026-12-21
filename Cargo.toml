@@ -46,3 +46,6 @@ clone_on_copy = "deny"
 manual_while_let_some = "deny"
 unwrap_used = "warn"
 expect_used = "warn"
+
+[profile.dev.package."*"]
+opt-level = 2

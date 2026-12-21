@@ -15,6 +15,7 @@ use gpui_kit::component::message::{
     Message, MessageAlignment, MessageContent, MessageFooter, MessageHeader,
 };
 use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -391,29 +392,51 @@ pub(super) fn render_running_indicator(
 
     div()
         .w_full()
-        .h_flex()
-        .items_center()
-        .justify_between()
+        .v_flex()
+        .gap_2()
         .px_2()
         .py_1()
         .child(
             div()
+                .w_full()
                 .h_flex()
                 .items_center()
-                .gap_2()
-                .child(Spinner::new().xsmall().color(cx.theme().primary))
+                .justify_between()
                 .child(
-                    ShimmerText::new(label)
-                        .id("agent-running-shimmer")
-                        .duration(Duration::from_secs_f32(1.4))
-                        .text_xs(),
-                ),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Spinner::new().xsmall().color(cx.theme().primary))
+                        .child(
+                            ShimmerText::new(label)
+                                .id("agent-running-shimmer")
+                                .duration(Duration::from_secs_f32(1.4))
+                                .text_xs(),
+                        ),
+                )
+                .children((elapsed > 0).then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{elapsed}s"))
+                })),
         )
-        .children((elapsed > 0).then(|| {
+        .children(active_tool.is_none().then(|| {
             div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("{elapsed}s"))
+                .w_full()
+                .v_flex()
+                .gap_1p5()
+                .pt_0p5()
+                .child(Skeleton::new().w_4_5().h(px(10.0)).rounded(cx.theme().radius))
+                .child(
+                    Skeleton::new()
+                        .secondary()
+                        .w_full()
+                        .h(px(10.0))
+                        .rounded(cx.theme().radius),
+                )
+                .child(Skeleton::new().w_3_5().h(px(10.0)).rounded(cx.theme().radius))
         }))
 }
 
