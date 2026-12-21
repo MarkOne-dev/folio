@@ -80,6 +80,7 @@ pub struct FolioAssets;
 impl AssetSource for FolioAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
+            "icons/folio/folio.svg" => Some(include_bytes!("../assets/icons/folio.svg")),
             "icons/folio/gemini.svg" => Some(include_bytes!("../assets/icons/gemini.svg")),
             "icons/folio/claude.svg" => Some(include_bytes!("../assets/icons/claude.svg")),
             "icons/folio/openai.svg" => Some(include_bytes!("../assets/icons/openai.svg")),
@@ -128,6 +129,7 @@ impl AssetSource for FolioAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut items = AllAssets.list(path)?;
         for custom in [
+            "icons/folio/folio.svg",
             "icons/folio/gemini.svg",
             "icons/folio/claude.svg",
             "icons/folio/openai.svg",

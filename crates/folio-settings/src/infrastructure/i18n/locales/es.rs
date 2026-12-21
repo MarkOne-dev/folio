@@ -355,4 +355,87 @@ pub fn spanish() -> InMemoryCatalog {
             keys::SETTINGS_EDITOR_EDIT_PREDICTION_DELAY,
             "Retardo de predicción",
         )
+        .with_message(keys::ONBOARDING_SPLASH_PREPARING, "Preparando tu entorno…")
+        .with_message(keys::ONBOARDING_WELCOME_TITLE, "Bienvenido a Folio")
+        .with_message(
+            keys::ONBOARDING_WELCOME_SUBTITLE,
+            "Configuración Docs-as-Code",
+        )
+        .with_message(keys::ONBOARDING_SKIP, "Omitir configuración")
+        .with_message(keys::ONBOARDING_STEP_COUNTER, "Paso {current} de {total}")
+        .with_message(keys::ONBOARDING_BACK, "Atrás")
+        .with_message(keys::ONBOARDING_NEXT, "Siguiente")
+        .with_message(keys::ONBOARDING_FINISH, "Finalizar y empezar")
+        .with_message(keys::ONBOARDING_STEP1_TITLE, "Idioma y Tema")
+        .with_message(keys::ONBOARDING_STEP1_SUBTITLE, "Elige idioma y apariencia")
+        .with_message(keys::ONBOARDING_STEP2_TITLE, "Motores")
+        .with_message(
+            keys::ONBOARDING_STEP2_SUBTITLE,
+            "Compilación y exportación PDF",
+        )
+        .with_message(keys::ONBOARDING_STEP3_TITLE, "Agentes ACP e IA")
+        .with_message(
+            keys::ONBOARDING_STEP3_SUBTITLE,
+            "Registro ACP y predicción",
+        )
+        .with_message(keys::ONBOARDING_STEP4_TITLE, "Comenzar")
+        .with_message(keys::ONBOARDING_STEP4_SUBTITLE, "Crea o abre un proyecto")
+        .with_message(keys::ONBOARDING_SECTION_LANGUAGE, "Idioma")
+        .with_message(keys::ONBOARDING_LANG_LABEL, "Idioma de la interfaz")
+        .with_message(
+            keys::ONBOARDING_LANG_DESC,
+            "Selecciona el idioma principal de menús, paneles y configuración.",
+        )
+        .with_message(keys::ONBOARDING_SECTION_APPEARANCE, "Apariencia y Tema")
+        .with_message(keys::ONBOARDING_THEME_MODE_LABEL, "Modo de tema")
+        .with_message(
+            keys::ONBOARDING_THEME_MODE_DESC,
+            "Cambia rápidamente entre modo oscuro y claro o elige un tema debajo.",
+        )
+        .with_message(keys::ONBOARDING_THEME_DARK, "Oscuro")
+        .with_message(keys::ONBOARDING_THEME_LIGHT, "Claro")
+        .with_message(
+            keys::ONBOARDING_SECTION_THEME_CATALOG,
+            "Instalar Nuevos Temas (zed.dev)",
+        )
+        .with_message(keys::ONBOARDING_SECTION_ENGINES, "Motores de Documentos")
+        .with_message(
+            keys::ONBOARDING_ENGINES_DESC,
+            "Instala o gestiona los motores que usarás para compilar PDF y previsualizaciones en tiempo real.",
+        )
+        .with_message(
+            keys::ONBOARDING_SECTION_ASSISTANCE,
+            "Asistencia de Edición y Guardado",
+        )
+        .with_message(keys::ONBOARDING_PRED_LABEL, "Predicción de Edición (Tab)")
+        .with_message(
+            keys::ONBOARDING_PRED_DESC,
+            "Sugerencias inline mientras escribes (configura proveedor u Ollama en Ajustes)",
+        )
+        .with_message(keys::ONBOARDING_AUTOSAVE_LABEL, "Autoguardado en tiempo real")
+        .with_message(
+            keys::ONBOARDING_AUTOSAVE_DESC,
+            "Mantiene sincronizado el disco para Estudio PDF y vista previa",
+        )
+        .with_message(
+            keys::ONBOARDING_SECTION_ACP,
+            "Registro Oficial de Agentes ACP",
+        )
+        .with_message(keys::ONBOARDING_TOGGLE_ON, "Activado")
+        .with_message(keys::ONBOARDING_TOGGLE_OFF, "Desactivado")
+        .with_message(keys::ONBOARDING_SECTION_READY, "Todo listo para empezar")
+        .with_message(keys::ONBOARDING_STAT_LANGUAGE, "Idioma")
+        .with_message(keys::ONBOARDING_STAT_THEME, "Tema")
+        .with_message(keys::ONBOARDING_STAT_ENGINES, "Motores")
+        .with_message(keys::ONBOARDING_STAT_ACP, "Agentes ACP")
+        .with_message(keys::ONBOARDING_NEW_PROJECT_TITLE, "Nuevo Proyecto")
+        .with_message(
+            keys::ONBOARDING_NEW_PROJECT_DESC,
+            "Crea un documento académico, tesis o reporte con plantillas y presets.",
+        )
+        .with_message(keys::ONBOARDING_OPEN_FOLDER_TITLE, "Abrir Carpeta")
+        .with_message(
+            keys::ONBOARDING_OPEN_FOLDER_DESC,
+            "Abre un repositorio o carpeta de documentos existente.",
+        )
 }

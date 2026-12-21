@@ -1,6 +1,7 @@
 //! Folio desktop application entry point.
 
 mod agent;
+mod animated_logo;
 mod authoring;
 mod avatars;
 mod command_palette;
