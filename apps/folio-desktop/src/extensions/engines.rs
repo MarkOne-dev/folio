@@ -555,10 +555,10 @@ impl FolioShell {
             .map(|r| r.version.clone())
             .or_else(|| latest_ver.clone())
         {
-            title_row = title_row.child(Tag::secondary().xsmall().child(ver));
+            title_row = title_row.child(Tag::secondary().outline().xsmall().child(ver));
         }
 
-        title_row = title_row.child(Tag::info().outline().xsmall().child(pkg.source.clone()));
+        title_row = title_row.child(Tag::secondary().outline().xsmall().child(pkg.source.clone()));
 
         for ext in pkg.extensions.iter().take(3) {
             title_row = title_row.child(
@@ -593,15 +593,27 @@ impl FolioShell {
         }
 
         let origin_tag = match resolved.as_ref().map(|r| r.source) {
-            Some(EngineToolchainSource::Managed) => {
-                Some(Tag::success().rounded_full().xsmall().child("Installed · Folio"))
-            }
-            Some(EngineToolchainSource::CustomPath) => {
-                Some(Tag::info().rounded_full().xsmall().child("Custom"))
-            }
-            Some(EngineToolchainSource::SystemPath) => {
-                Some(Tag::success().rounded_full().xsmall().child("Installed · PATH"))
-            }
+            Some(EngineToolchainSource::Managed) => Some(
+                Tag::success()
+                    .outline()
+                    .rounded_full()
+                    .xsmall()
+                    .child("Installed · Folio"),
+            ),
+            Some(EngineToolchainSource::CustomPath) => Some(
+                Tag::info()
+                    .outline()
+                    .rounded_full()
+                    .xsmall()
+                    .child("Custom"),
+            ),
+            Some(EngineToolchainSource::SystemPath) => Some(
+                Tag::success()
+                    .outline()
+                    .rounded_full()
+                    .xsmall()
+                    .child("Installed · PATH"),
+            ),
             None => None,
         };
 
