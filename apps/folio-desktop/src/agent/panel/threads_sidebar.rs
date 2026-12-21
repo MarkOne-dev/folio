@@ -17,9 +17,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, App, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
 use super::messages::render_chat_entry;
@@ -59,6 +58,7 @@ pub fn render_threads_sidebar_panel<V: 'static>(
         );
         let cb_new = Rc::clone(&on_new_in_ws);
         let ws_owned = ws_path;
+        let thread_count = threads.len();
         let mut group_el = div().w_full().v_flex().gap_0p5().child(
             div()
                 .w_full()
@@ -69,17 +69,34 @@ pub fn render_threads_sidebar_panel<V: 'static>(
                 .py_0p5()
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().muted_foreground)
-                        .truncate()
-                        .child(ws_name),
+                        .h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(ws_name),
+                        )
+                        .children((thread_count > 0).then(|| {
+                            div()
+                                .px_1()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().secondary)
+                                .text_size(px(10.0))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{thread_count}"))
+                        })),
                 )
                 .child(
                     Button::new(ElementId::Name(format!("agent-ws-add-{ws_idx}").into()))
                         .ghost()
                         .xsmall()
                         .icon(IconName::Plus)
+                        .tooltip("New thread in workspace")
                         .on_click(move |_, win, app| cb_new(ws_owned.clone(), win, app)),
                 ),
         );
@@ -100,6 +117,8 @@ pub fn render_threads_sidebar_panel<V: 'static>(
         } else {
             for (t_idx, thread) in threads.into_iter().enumerate() {
                 let selected = active_thread_id == Some(thread.id.as_str());
+                let is_running = selected && state.running;
+                let row_group: SharedString = format!("thread-row-{ws_idx}-{t_idx}").into();
                 let icon_el: AnyElement = match &thread.kind {
                     ThreadKind::FolioAgent => Icon::new(LucideIcon::Sparkles)
                         .xsmall()
@@ -122,12 +141,13 @@ pub fn render_threads_sidebar_panel<V: 'static>(
                         .id(ElementId::Name(
                             format!("agent-persisted-{ws_idx}-{t_idx}").into(),
                         ))
+                        .group(row_group.clone())
                         .w_full()
                         .h_flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
-                        .px_2()
+                        .gap_1p5()
+                        .px_1p5()
                         .py_1()
                         .rounded(cx.theme().radius)
                         .bg(if selected {
@@ -145,10 +165,26 @@ pub fn render_threads_sidebar_panel<V: 'static>(
                                 .gap_1p5()
                                 .min_w_0()
                                 .flex_1()
+                                .child(
+                                    div()
+                                        .w(px(3.0))
+                                        .h(px(14.0))
+                                        .rounded_full()
+                                        .bg(if selected {
+                                            cx.theme().primary
+                                        } else {
+                                            cx.theme().sidebar
+                                        }),
+                                )
                                 .child(icon_el)
                                 .child(
                                     div()
                                         .text_xs()
+                                        .font_weight(if selected {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
                                         .text_color(cx.theme().foreground)
                                         .truncate()
                                         .child(thread.title.clone()),
@@ -160,21 +196,34 @@ pub fn render_threads_sidebar_panel<V: 'static>(
                                 .items_center()
                                 .gap_1()
                                 .flex_shrink_0()
+                                .children(
+                                    is_running.then(|| {
+                                        Spinner::new().xsmall().color(cx.theme().primary)
+                                    }),
+                                )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(10.0))
                                         .text_color(cx.theme().muted_foreground)
                                         .child(format_relative_age(thread.updated_epoch_secs)),
                                 )
                                 .child(
-                                    Button::new(ElementId::Name(
-                                        format!("agent-persisted-del-{ws_idx}-{t_idx}").into(),
-                                    ))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .tooltip("Delete thread")
-                                    .on_click(move |_, win, app| cb_del(tid_del.clone(), win, app)),
+                                    div()
+                                        .opacity(if selected { 1.0 } else { 0.0 })
+                                        .group_hover(row_group, |s| s.opacity(1.0))
+                                        .child(
+                                            Button::new(ElementId::Name(
+                                                format!("agent-persisted-del-{ws_idx}-{t_idx}")
+                                                    .into(),
+                                            ))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Close)
+                                            .tooltip("Delete thread")
+                                            .on_click(move |_, win, app| {
+                                                cb_del(tid_del.clone(), win, app);
+                                            }),
+                                        ),
                                 ),
                         ),
                 );
@@ -434,6 +483,7 @@ pub(super) fn render_work_group(
                 entry_idx,
                 entry,
                 "",
+                None,
                 on_open_diff,
                 on_toggle_expand,
                 &Rc::new(Box::new(|_, _, _| {})),
