@@ -523,33 +523,42 @@ pub fn acp_agent_icon_file(agent_id: &str) -> Option<PathBuf> {
     None
 }
 
-/// Downloads missing SVG icons for ACP registry agents into Folio's local cache.
+/// Downloads missing SVG icons for ACP registry agents into Folio's local cache in parallel.
 pub fn cache_acp_registry_icons(agents: &[AcpRegistryAgent]) {
     let icons_dir = folio_acp_root().join("icons");
     if std::fs::create_dir_all(&icons_dir).is_err() {
         return;
     }
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .user_agent("Folio/0.1")
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-    else {
+    let Ok(client) = super::shared_http_client() else {
         return;
     };
-    for agent in agents {
-        if acp_agent_icon_file(&agent.id).is_some() {
-            continue;
-        }
-        let Some(url) = agent.icon.as_deref().filter(|u| u.starts_with("https://")) else {
-            continue;
-        };
-        if let Ok(resp) = client.get(url).send()
-            && resp.status().is_success()
-            && let Ok(bytes) = resp.bytes()
-        {
-            let _ = std::fs::write(icons_dir.join(format!("{}.svg", agent.id)), &bytes);
-        }
+    let pending: Vec<(&str, &str)> = agents
+        .iter()
+        .filter(|agent| acp_agent_icon_file(&agent.id).is_none())
+        .filter_map(|agent| {
+            agent
+                .icon
+                .as_deref()
+                .filter(|u| u.starts_with("https://"))
+                .map(|url| (agent.id.as_str(), url))
+        })
+        .collect();
+    if pending.is_empty() {
+        return;
     }
+    std::thread::scope(|scope| {
+        for (agent_id, url) in pending {
+            let icons_dir = &icons_dir;
+            scope.spawn(move || {
+                if let Ok(resp) = client.get(url).send()
+                    && resp.status().is_success()
+                    && let Ok(bytes) = resp.bytes()
+                {
+                    let _ = std::fs::write(icons_dir.join(format!("{agent_id}.svg")), &bytes);
+                }
+            });
+        }
+    });
 }
 
 /// Returns the current platform's ACP target key (e.g. `linux-x86_64`).
@@ -595,19 +604,9 @@ pub const fn current_target_key() -> &'static str {
 pub fn fetch_acp_registry() -> Result<AcpRegistryManifest, DomainError> {
     let cache_path = folio_acp_root().join("registry.json");
 
-    if let Ok(client) = reqwest::blocking::Client::builder()
-        .user_agent("Folio/0.1")
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        && let Ok(resp) = client.get(ACP_REGISTRY_URL).send()
-        && resp.status().is_success()
-        && let Ok(body) = resp.text()
+    if let Ok(body) = super::fetch_text_with_etag(ACP_REGISTRY_URL, &cache_path)
         && let Ok(manifest) = serde_json::from_str::<AcpRegistryManifest>(&body)
     {
-        if let Some(parent) = cache_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(&cache_path, &body);
         return Ok(manifest);
     }
 
