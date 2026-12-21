@@ -49,8 +49,11 @@ impl FolioShell {
         let is_latex_style = style_template.as_deref().is_some_and(|p| {
             matches!(p.extension().and_then(|x| x.to_str()), Some("tex" | "sty"))
         });
+        let has_md = self.pdf_studio.entries.iter().any(|e| e.is_markdown);
         self.pdf_studio.active_engine = if is_latex_style || (has_tex && !has_typ) {
-            "latex".to_owned()
+            "tectonic".to_owned()
+        } else if !has_typ && has_md && self.resolved_engine("typst").is_none() {
+            "pandoc".to_owned()
         } else {
             "typst".to_owned()
         };
@@ -95,6 +98,7 @@ impl FolioShell {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn build_pdf_studio_entries(
         ws: &Workspace,
         manifest: &PdfProjectConfig,
@@ -102,8 +106,16 @@ impl FolioShell {
     ) -> (Vec<PdfBundleEntry>, Option<PathBuf>, bool) {
         let mut by_path: HashMap<PathBuf, bool> = HashMap::new();
         for entry in ws.entries() {
-            if entry.format() == &DocumentFormat::TYPST {
-                by_path.insert(entry.relative_path().to_path_buf(), false);
+            let fmt = entry.format();
+            if fmt == &DocumentFormat::TYPST
+                || fmt == &DocumentFormat::LATEX
+                || fmt == &DocumentFormat::MARKDOWN
+                || fmt == &DocumentFormat::ASCIIDOC
+            {
+                by_path.insert(
+                    entry.relative_path().to_path_buf(),
+                    fmt == &DocumentFormat::MARKDOWN,
+                );
             }
         }
 
