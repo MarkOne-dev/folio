@@ -1,23 +1,30 @@
 //! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
 
 
+use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::icons::icon_theme_svg_element;
+use crate::vcs::panel::status_letter;
+use folio_authoring::workspace::is_image_asset_path;
+use folio_kernel::DocumentId;
 use folio_settings::config::DockSide;
 use folio_settings::i18n::locales::keys;
 use folio_settings::i18n::LocalizedMessage;
+use folio_vcs::domain::FileStatus;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::tree::tree;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    Anchor, ClickEvent, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 
 
@@ -391,6 +398,7 @@ impl FolioShell {
             }))
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.sidebar_mode == SidebarMode::Search {
             return self.render_search_panel(cx).into_any_element();
@@ -405,26 +413,200 @@ impl FolioShell {
                 .text_color(cx.theme().muted_foreground)
                 .child(self.t(&LocalizedMessage::new(keys::SHELL_EXPLORER_EMPTY)))
                 .into_any_element()
+        } else if self.file_tree.is_empty() {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t(&LocalizedMessage::new(keys::EXPLORER_NO_DOCUMENTS)))
+                .into_any_element()
         } else {
-            let rows = self.file_tree.flatten(&self.expanded_dirs);
-            if rows.is_empty() {
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.t(&LocalizedMessage::new(keys::EXPLORER_NO_DOCUMENTS)))
-                    .into_any_element()
-            } else {
-                let mut list = div()
-                    .id("explorer-tree-scroll")
-                    .size_full()
-                    .v_flex()
-                    .gap_0p5()
-                    .overflow_y_scroll();
-                for row in rows {
-                    list = list.child(self.render_tree_row(row, cx));
-                }
-                list.into_any_element()
-            }
+            let shell_entity = cx.entity();
+            let active_doc_id = self.active_doc();
+            let icon_theme = self.active_icon_theme.clone();
+            let show_tree_badges = self.config.git.show_tree_badges;
+            let git_entries: Vec<(PathBuf, FileStatus)> = self
+                .git_status
+                .as_ref()
+                .map(|repo| {
+                    repo.entries()
+                        .iter()
+                        .filter_map(|e| {
+                            self.git_status_for_path(e.path())
+                                .map(|st| (e.path().to_path_buf(), st))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            tree(&self.explorer_tree, move |ix, entry, _selected, _win, cx| {
+                let item = entry.item();
+                let is_folder = entry.is_folder();
+                let expanded = entry.is_expanded();
+                let name = item.label.to_string();
+                let rel_path = item
+                    .id
+                    .as_ref()
+                    .strip_prefix("dir:")
+                    .or_else(|| item.id.as_ref().strip_prefix("file:"))
+                    .map_or_else(|| PathBuf::from(&name), PathBuf::from);
+                let doc_id = DocumentId::from_path(&rel_path);
+                let is_active = !is_folder && active_doc_id.as_ref() == Some(&doc_id);
+                let indent = px(f32::from(u16::try_from(entry.depth()).unwrap_or(8)) * 12.0);
+
+                let chevron_el = if is_folder {
+                    icon_theme
+                        .as_ref()
+                        .and_then(|theme| theme.chevron_icon_asset(expanded))
+                        .map_or_else(
+                            || {
+                                Icon::new(if expanded {
+                                    LucideIcon::ChevronDown
+                                } else {
+                                    LucideIcon::ChevronRight
+                                })
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground)
+                                .into_any_element()
+                            },
+                            |asset| icon_theme_svg_element(&asset, 14.0, cx),
+                        )
+                } else {
+                    div().w(px(14.0)).into_any_element()
+                };
+
+                let icon_el = if is_folder {
+                    icon_theme
+                        .as_ref()
+                        .and_then(|theme| theme.directory_icon_asset(&name, expanded))
+                        .map_or_else(
+                            || {
+                                Icon::new(if expanded {
+                                    LucideIcon::FolderOpen
+                                } else {
+                                    LucideIcon::Folder
+                                })
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground)
+                                .into_any_element()
+                            },
+                            |asset| icon_theme_svg_element(&asset, 15.0, cx),
+                        )
+                } else {
+                    let is_image = is_image_asset_path(&rel_path);
+                    icon_theme
+                        .as_ref()
+                        .and_then(|theme| theme.file_icon_asset(&name))
+                        .map_or_else(
+                            || {
+                                Icon::new(if is_image {
+                                    LucideIcon::Image
+                                } else {
+                                    LucideIcon::FileText
+                                })
+                                .xsmall()
+                                .text_color(if is_active {
+                                    cx.theme().foreground
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .into_any_element()
+                            },
+                            |asset| icon_theme_svg_element(&asset, 15.0, cx),
+                        )
+                };
+
+                let git_badge = (!is_folder && show_tree_badges)
+                    .then(|| {
+                        git_entries
+                            .iter()
+                            .find(|(p, _)| *p == rel_path)
+                            .map(|&(_, st)| {
+                                let color = match st {
+                                    FileStatus::Added | FileStatus::Untracked => cx.theme().success,
+                                    FileStatus::Deleted | FileStatus::Conflicted => {
+                                        cx.theme().danger
+                                    }
+                                    FileStatus::Modified | FileStatus::Renamed => {
+                                        cx.theme().warning
+                                    }
+                                };
+                                (status_letter(st), color)
+                            })
+                    })
+                    .flatten();
+
+                let click_entity = shell_entity.clone();
+                let click_path = rel_path.clone();
+                let ctx_entity = shell_entity.clone();
+                let ctx_path = rel_path;
+
+                ListItem::new(ix)
+                    .py_1()
+                    .px_1p5()
+                    .rounded(cx.theme().radius)
+                    .selected(is_active)
+                    .on_click(move |_, win, app| {
+                        click_entity.update(app, |this, cx| {
+                            this.explorer_context_menu = None;
+                            if is_folder {
+                                this.toggle_dir(&click_path, cx);
+                            } else if is_image_asset_path(&click_path) {
+                                this.open_image_path(&click_path, win, cx);
+                            } else {
+                                this.open_document_path(&click_path, win, cx);
+                            }
+                        });
+                    })
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Right,
+                        move |ev: &gpui_kit::MouseDownEvent, _, app| {
+                            ctx_entity.update(app, |this, cx| {
+                                this.explorer_context_menu =
+                                    Some((ctx_path.clone(), is_folder, ev.position));
+                                cx.notify();
+                            });
+                        },
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .pl(indent)
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(chevron_el)
+                                    .child(icon_el)
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .when(is_active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                            .text_color(if is_active || is_folder {
+                                                cx.theme().foreground
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            })
+                                            .truncate()
+                                            .child(SharedString::from(name)),
+                                    ),
+                            )
+                            .children(git_badge.map(|(letter, color)| {
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color)
+                                    .child(letter)
+                            })),
+                    )
+            })
+            .into_any_element()
         };
 
         div()

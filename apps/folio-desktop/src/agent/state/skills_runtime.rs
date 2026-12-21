@@ -382,6 +382,7 @@ impl FolioShell {
                     self.file_tree = FileTree::from_workspace(ws);
                     let report = inspect_workspace_structure(ws.root());
                     self.migration_banner_visible = !report.is_folio_compliant;
+                    self.sync_explorer_tree(cx);
                 }
             }
             Err(err) => {
