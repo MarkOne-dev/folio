@@ -361,6 +361,7 @@ impl FolioShell {
             if report.is_folio_compliant {
                 self.migration_banner_visible = false;
             }
+            self.sync_explorer_tree(cx);
             self.refresh_git_data(cx);
             self.persist_active_agent_thread();
         }

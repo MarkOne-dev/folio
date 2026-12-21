@@ -245,6 +245,7 @@ impl FolioShell {
         if restore_checkpoint(ws.root(), &cp).is_ok() {
             let _ = ws.refresh_index();
             self.file_tree = FileTree::from_workspace(ws);
+            self.sync_explorer_tree(cx);
             self.refresh_git_data(cx);
             self.persist_active_agent_thread();
         }

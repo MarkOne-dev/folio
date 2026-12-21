@@ -563,6 +563,25 @@ impl FolioShell {
         .detach();
 
         let preview_scroll = ScrollHandle::new();
+        let explorer_tree = cx.new(|cx| gpui_kit::component::tree::TreeState::new(cx));
+        let explorer_tree_sub = cx.subscribe(
+            &explorer_tree,
+            |this: &mut Self, _, ev: &gpui_kit::component::tree::TreeEvent, cx| {
+                match ev {
+                    gpui_kit::component::tree::TreeEvent::Expanded(id) => {
+                        if let Some(rel) = id.as_ref().strip_prefix("dir:") {
+                            this.expanded_dirs.insert(PathBuf::from(rel));
+                        }
+                    }
+                    gpui_kit::component::tree::TreeEvent::Collapsed(id) => {
+                        if let Some(rel) = id.as_ref().strip_prefix("dir:") {
+                            this.expanded_dirs.remove(std::path::Path::new(rel));
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
         let mut shell = Self {
             sidebar_open: true,
             sidebar_mode: SidebarMode::Explorer,
@@ -745,6 +764,8 @@ impl FolioShell {
             watcher_task: None,
             pending_editor_reloads: BTreeSet::new(),
             file_tree: FileTree::default(),
+            explorer_tree,
+            _explorer_tree_sub: explorer_tree_sub,
             expanded_dirs: BTreeSet::new(),
             explorer_context_menu: None,
             explorer_prompt: None,

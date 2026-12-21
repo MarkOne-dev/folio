@@ -1,36 +1,10 @@
-//! Hierarchical directory tree builder and flattener for the Zed-style project explorer.
+//! Hierarchical directory tree builder for the project explorer using `gpui-kit` `TreeItem`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use folio_kernel::DocumentId;
-
-/// A single visible row produced by flattening an expanded [`FileTree`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VisibleTreeRow {
-    /// A collapsible directory row.
-    Directory {
-        /// Display name of this folder segment.
-        name: String,
-        /// Workspace-relative path used as stable identity and expand key.
-        path: PathBuf,
-        /// Nesting depth starting at 0.
-        depth: usize,
-        /// Whether this directory is currently expanded.
-        expanded: bool,
-    },
-    /// A selectable documentation file row.
-    File {
-        /// File name with extension.
-        name: String,
-        /// Stable document identifier.
-        id: DocumentId,
-        /// Workspace-relative file path.
-        relative_path: PathBuf,
-        /// Nesting depth starting at 0.
-        depth: usize,
-    },
-}
+use gpui_kit::component::tree::TreeItem;
 
 #[derive(Debug, Default)]
 struct DirBuilder {
@@ -45,14 +19,10 @@ pub struct FileTree {
 }
 
 impl FileTree {
-    /// Builds a tree from an iterator of `(DocumentId, relative_path)` pairs.
+    /// Returns `true` when the tree contains no directories or files.
     #[must_use]
-    pub fn from_entries(entries: impl IntoIterator<Item = (DocumentId, PathBuf)>) -> Self {
-        let mut tree = Self::default();
-        for (id, rel_path) in entries {
-            tree.insert(id, rel_path);
-        }
-        tree
+    pub fn is_empty(&self) -> bool {
+        self.root.dirs.is_empty() && self.root.files.is_empty()
     }
 
     /// Builds a complete explorer tree from a [`folio_authoring::workspace::Workspace`],
@@ -102,44 +72,38 @@ impl FileTree {
         current.files.insert(file_name.clone(), (id, rel_path));
     }
 
-    /// Returns all currently visible rows in display order (directories before files).
+    /// Converts this tree into `gpui-kit` [`TreeItem`]s sorted directories-first.
     #[must_use]
-    pub fn flatten(&self, expanded: &BTreeSet<PathBuf>) -> Vec<VisibleTreeRow> {
-        let mut rows = Vec::new();
-        flatten_dir(&self.root, Path::new(""), 0, expanded, &mut rows);
-        rows
+    pub fn to_tree_items(&self, expanded: &BTreeSet<PathBuf>) -> Vec<TreeItem> {
+        build_tree_items(&self.root, Path::new(""), expanded)
     }
 }
 
-fn flatten_dir(
+fn build_tree_items(
     dir: &DirBuilder,
     prefix: &Path,
-    depth: usize,
     expanded: &BTreeSet<PathBuf>,
-    out: &mut Vec<VisibleTreeRow>,
-) {
+) -> Vec<TreeItem> {
+    let mut items = Vec::with_capacity(dir.dirs.len() + dir.files.len());
     for (name, child) in &dir.dirs {
         let path = prefix.join(name);
         let is_expanded = expanded.contains(&path);
-        out.push(VisibleTreeRow::Directory {
-            name: name.clone(),
-            path: path.clone(),
-            depth,
-            expanded: is_expanded,
-        });
-        if is_expanded {
-            flatten_dir(child, &path, depth + 1, expanded, out);
-        }
+        let children = build_tree_items(child, &path, expanded);
+        items.push(
+            TreeItem::new(format!("dir:{}", path.display()), name.clone())
+                .folder(true)
+                .expanded(is_expanded)
+                .children(children),
+        );
     }
 
-    for (name, (id, rel_path)) in &dir.files {
-        out.push(VisibleTreeRow::File {
-            name: name.clone(),
-            id: id.clone(),
-            relative_path: rel_path.clone(),
-            depth,
-        });
+    for (name, (_id, rel_path)) in &dir.files {
+        items.push(TreeItem::new(
+            format!("file:{}", rel_path.display()),
+            name.clone(),
+        ));
     }
+    items
 }
 
 #[cfg(test)]
@@ -148,39 +112,29 @@ mod tests {
 
     #[test]
     fn file_tree_should_sort_directories_before_files_and_respect_expand_state() {
-        let entries = vec![
-            (DocumentId::new("README.md"), PathBuf::from("README.md")),
-            (
-                DocumentId::new("docs/guides/intro.typ"),
-                PathBuf::from("docs/guides/intro.typ"),
-            ),
-            (
-                DocumentId::new("docs/index.md"),
-                PathBuf::from("docs/index.md"),
-            ),
-        ];
+        let mut tree = FileTree::default();
+        tree.insert(DocumentId::new("README.md"), PathBuf::from("README.md"));
+        tree.insert(
+            DocumentId::new("docs/guides/intro.typ"),
+            PathBuf::from("docs/guides/intro.typ"),
+        );
+        tree.insert(
+            DocumentId::new("docs/index.md"),
+            PathBuf::from("docs/index.md"),
+        );
 
-        let tree = FileTree::from_entries(entries);
         let mut expanded = BTreeSet::new();
         expanded.insert(PathBuf::from("docs"));
 
-        let rows = tree.flatten(&expanded);
-        assert_eq!(rows.len(), 4);
-        assert!(matches!(
-            &rows[0],
-            VisibleTreeRow::Directory { name, depth: 0, expanded: true, .. } if name == "docs"
-        ));
-        assert!(matches!(
-            &rows[1],
-            VisibleTreeRow::Directory { name, depth: 1, expanded: false, .. } if name == "guides"
-        ));
-        assert!(matches!(
-            &rows[2],
-            VisibleTreeRow::File { name, depth: 1, .. } if name == "index.md"
-        ));
-        assert!(matches!(
-            &rows[3],
-            VisibleTreeRow::File { name, depth: 0, .. } if name == "README.md"
-        ));
+        let items = tree.to_tree_items(&expanded);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id.as_ref(), "dir:docs");
+        assert!(items[0].is_folder());
+        assert!(items[0].is_expanded());
+        assert_eq!(items[0].children.len(), 2);
+        assert_eq!(items[0].children[0].id.as_ref(), "dir:docs/guides");
+        assert!(!items[0].children[0].is_expanded());
+        assert_eq!(items[0].children[1].id.as_ref(), "file:docs/index.md");
+        assert_eq!(items[1].id.as_ref(), "file:README.md");
     }
 }

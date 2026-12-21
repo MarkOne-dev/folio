@@ -9,7 +9,9 @@ use folio_kernel::{
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::input::EditorState;
+use gpui_kit::component::input::{
+    EditorState, GutterDecorationCollection, OverviewRulerDecorationCollection,
+};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::gpui::{
     Context, Entity,
@@ -29,6 +31,8 @@ pub(crate) struct PaneEditor {
     pub(crate) doc_id: Option<DocumentId>,
     pub(crate) editor: Entity<EditorState>,
     pub(crate) _sub: Subscription,
+    pub(crate) overview_decos: Option<OverviewRulerDecorationCollection>,
+    pub(crate) gutter_decos: Option<GutterDecorationCollection>,
 }
 
 #[derive(Clone)]

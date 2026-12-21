@@ -363,6 +363,7 @@ impl FolioShell {
         let tree = FileTree::from_workspace(ws);
         self.file_tree = tree;
         self.expand_ancestors_of(&target_rel);
+        self.sync_explorer_tree(cx);
         self.open_document_path(&target_rel, window, cx);
         self.open_pdf_studio(&ClickEvent::default(), window, cx);
     }

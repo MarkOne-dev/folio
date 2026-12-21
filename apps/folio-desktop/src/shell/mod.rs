@@ -269,6 +269,8 @@ pub struct FolioShell {
     pub(crate) watcher_task: Option<Task<()>>,
     pub(crate) pending_editor_reloads: BTreeSet<DocumentId>,
     pub(crate) file_tree: FileTree,
+    pub(crate) explorer_tree: Entity<gpui_kit::component::tree::TreeState>,
+    pub(crate) _explorer_tree_sub: Subscription,
     pub(crate) expanded_dirs: BTreeSet<PathBuf>,
     pub(crate) explorer_context_menu:
         Option<(PathBuf, bool, gpui_kit::gpui::Point<gpui_kit::gpui::Pixels>)>,

@@ -243,6 +243,7 @@ impl FolioShell {
             self.expanded_dirs.clear();
             self.file_tree = tree;
         }
+        self.sync_explorer_tree(cx);
         self.sidebar_open = true;
 
         let first_doc = self.workspace.as_ref().and_then(|ws| {
@@ -466,6 +467,9 @@ impl FolioShell {
             }
         }
 
+        if needs_tree_refresh {
+            self.sync_explorer_tree(cx);
+        }
         let has_preview_tab = self.pane_tree.pane_ids().into_iter().any(|pid| {
             self.pane_tree
                 .active_tab_of(pid)
@@ -546,6 +550,7 @@ impl FolioShell {
         } else {
             Vec::new()
         };
+        self.sync_explorer_tree(cx);
         for doc_id in &reloaded_docs {
             self.pending_editor_reloads.insert(doc_id.clone());
         }
@@ -587,10 +592,18 @@ impl FolioShell {
         cx.notify();
     }
 
+    pub(crate) fn sync_explorer_tree(&mut self, cx: &mut Context<Self>) {
+        let items = self.file_tree.to_tree_items(&self.expanded_dirs);
+        self.explorer_tree.update(cx, |tree, cx| {
+            tree.set_items(items, cx);
+        });
+    }
+
     pub(crate) fn toggle_dir(&mut self, path: &Path, cx: &mut Context<Self>) {
         if !self.expanded_dirs.remove(path) {
             self.expanded_dirs.insert(path.to_path_buf());
         }
+        self.sync_explorer_tree(cx);
         cx.notify();
     }
 
@@ -606,6 +619,7 @@ impl FolioShell {
 
     pub(crate) fn collapse_all_explorer_dirs(&mut self, cx: &mut Context<Self>) {
         self.expanded_dirs.clear();
+        self.sync_explorer_tree(cx);
         cx.notify();
     }
 
@@ -651,6 +665,7 @@ impl FolioShell {
         self.sync_pane_editors(window, cx);
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn confirm_explorer_prompt(
         &mut self,
         window: &mut Window,
@@ -679,6 +694,7 @@ impl FolioShell {
                         self.file_tree = FileTree::from_workspace(ws);
                         self.explorer_prompt = None;
                         self.status_error = None;
+                        self.sync_explorer_tree(cx);
                         self.expand_ancestors_of(&rel);
                         self.open_document_path(&rel, window, cx);
                         self.refresh_git_data(cx);
@@ -702,6 +718,7 @@ impl FolioShell {
                         self.file_tree = FileTree::from_workspace(ws);
                         self.explorer_prompt = None;
                         self.status_error = None;
+                        self.sync_explorer_tree(cx);
                         self.expand_ancestors_of(&rel);
                         self.expanded_dirs.insert(rel);
                         self.refresh_git_data(cx);
@@ -729,6 +746,7 @@ impl FolioShell {
                         self.file_tree = FileTree::from_workspace(ws);
                         self.explorer_prompt = None;
                         self.status_error = None;
+                        self.sync_explorer_tree(cx);
                         self.close_tabs_matching_path(&target, is_dir, window, cx);
                         if !is_dir {
                             self.open_document_path(&new_rel, window, cx);
@@ -746,6 +764,7 @@ impl FolioShell {
                         self.file_tree = FileTree::from_workspace(ws);
                         self.explorer_prompt = None;
                         self.status_error = None;
+                        self.sync_explorer_tree(cx);
                         self.close_tabs_matching_path(&target, is_dir, window, cx);
                         self.refresh_git_data(cx);
                     }
@@ -808,6 +827,7 @@ impl FolioShell {
         }
         let _ = ws.refresh_index();
         self.file_tree = FileTree::from_workspace(ws);
+        self.sync_explorer_tree(cx);
         self.open_document_path(&candidate, window, cx);
         self.refresh_git_data(cx);
         cx.notify();
