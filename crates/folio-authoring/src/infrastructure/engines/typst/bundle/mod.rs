@@ -428,6 +428,47 @@ pub fn compile_bundle_document(
     compile_bundle_items(engine, &items, config, resolver)
 }
 
+/// Compiles any [`DocumentSnapshot`] with any [`DocumentEngine`] into a lazy [`CompiledPdfDocument`].
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if temporary PDF staging or page inspection fails.
+pub fn compile_snapshot_to_pdf_document(
+    engine: &dyn DocumentEngine,
+    snapshot: &DocumentSnapshot,
+    resolver: &dyn WorkspaceFileResolver,
+) -> Result<CompiledPdfDocument, CoreError> {
+    let source = snapshot.text().to_owned();
+    match engine.export(snapshot, resolver, ExportFormat::Pdf) {
+        Ok(pdf_bytes) => {
+            let pdf_file = Arc::new(TempPdfFile::from_bytes(&pdf_bytes)?);
+            let page_count = inspect_pdf_page_count(pdf_file.path())?;
+            Ok(CompiledPdfDocument {
+                pdf_file: Some(pdf_file),
+                page_count,
+                diagnostics: Vec::new(),
+                typst_source: source,
+            })
+        }
+        Err(export_err) => {
+            let diagnostics = vec![Diagnostic::new(
+                snapshot.id().clone(),
+                SourceSpan::new(0, 0),
+                Severity::Error,
+                DiagnosticSource::Engine,
+                DiagnosticCode::from_static("engine.export_error"),
+                LocalizedMessage::new(export_err.to_string()),
+            )];
+            Ok(CompiledPdfDocument {
+                pdf_file: None,
+                page_count: 0,
+                diagnostics,
+                typst_source: source,
+            })
+        }
+    }
+}
+
 /// Compiles an ordered list of [`BundleItem`]s (files and optional TOC) into a lazy [`CompiledPdfDocument`].
 ///
 /// # Errors
@@ -445,36 +486,9 @@ pub fn compile_bundle_items(
         PathBuf::from("__folio_pdf_bundle__.typ"),
         DocumentFormat::TYPST,
         0,
-        typst_source.clone(),
+        typst_source,
     );
-    match engine.export(&snapshot, resolver, ExportFormat::Pdf) {
-        Ok(pdf_bytes) => {
-            let pdf_file = Arc::new(TempPdfFile::from_bytes(&pdf_bytes)?);
-            let page_count = inspect_pdf_page_count(pdf_file.path())?;
-            Ok(CompiledPdfDocument {
-                pdf_file: Some(pdf_file),
-                page_count,
-                diagnostics: Vec::new(),
-                typst_source,
-            })
-        }
-        Err(export_err) => {
-            let diagnostics = vec![Diagnostic::new(
-                snapshot.id().clone(),
-                SourceSpan::new(0, 0),
-                Severity::Error,
-                DiagnosticSource::Engine,
-                DiagnosticCode::from_static("typst.export_error"),
-                LocalizedMessage::new(export_err.to_string()),
-            )];
-            Ok(CompiledPdfDocument {
-                pdf_file: None,
-                page_count: 0,
-                diagnostics,
-                typst_source,
-            })
-        }
-    }
+    compile_snapshot_to_pdf_document(engine, &snapshot, resolver)
 }
 
 /// Compiles a multi-file PDF bundle into paginated SVG preview pages.

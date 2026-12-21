@@ -22,7 +22,9 @@ pub(super) fn render_pdf_sheets_panel(
     labels: &PdfStudioLabels,
     has_typst_files: bool,
     on_zoom_out: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_zoom_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_zoom_in: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_edit_source: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_request_visible_pages: impl Fn(std::ops::Range<usize>, &mut App) + 'static,
     on_create_main_typ: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
@@ -212,6 +214,17 @@ pub(super) fn render_pdf_sheets_panel(
                         .gap_2()
                         .child(
                             div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().secondary)
+                                .text_xs()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .child(state.active_engine.to_ascii_uppercase()),
+                        )
+                        .child(
+                            div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(labels.page_count_label.clone()),
@@ -250,11 +263,12 @@ pub(super) fn render_pdf_sheets_panel(
                                 .on_click(on_zoom_out),
                         )
                         .child(
-                            div()
-                                .px_2()
-                                .text_xs()
-                                .text_color(cx.theme().foreground)
-                                .child(format!("{}%", state.zoom_pct)),
+                            Button::new("pdf-zoom-reset")
+                                .ghost()
+                                .xsmall()
+                                .label(format!("{}%", state.zoom_pct))
+                                .tooltip("Reset zoom to 100%")
+                                .on_click(on_zoom_reset),
                         )
                         .child(
                             Button::new("pdf-zoom-in")
@@ -263,6 +277,15 @@ pub(super) fn render_pdf_sheets_panel(
                                 .disabled(state.zoom_pct >= 200)
                                 .icon(LucideIcon::ZoomIn)
                                 .on_click(on_zoom_in),
+                        )
+                        .child(
+                            Button::new("pdf-edit-source")
+                                .outline()
+                                .xsmall()
+                                .icon(LucideIcon::Code)
+                                .label("Edit Source")
+                                .tooltip("Jump back to source editor")
+                                .on_click(on_edit_source),
                         ),
                 ),
         )

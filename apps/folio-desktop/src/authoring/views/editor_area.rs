@@ -332,8 +332,24 @@ impl FolioShell {
                     cx.notify();
                 }),
                 cx.listener(|this, _, _, cx| {
+                    this.pdf_studio.zoom_pct = 100;
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
                     this.pdf_studio.zoom_pct = (this.pdf_studio.zoom_pct + 25).min(200);
                     cx.notify();
+                }),
+                cx.listener(|this, ev, win, cx| {
+                    let first_rel = this
+                        .pdf_studio
+                        .entries
+                        .iter()
+                        .find(|e| e.included && !e.is_toc)
+                        .map(|e| e.relative_path.clone());
+                    this.close_pdf_studio(ev, win, cx);
+                    if let Some(rel) = first_rel {
+                        this.open_document_path(&rel, win, cx);
+                    }
                 }),
                 cx.listener(|this, checked: &bool, _, cx| {
                     this.pdf_studio.config.page_break_between_files = *checked;

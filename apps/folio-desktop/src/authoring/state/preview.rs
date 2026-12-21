@@ -359,7 +359,7 @@ impl FolioShell {
         }
     }
 
-    fn build_preview_engine(&self, pkg: &EngineRegistryPackage) -> Arc<dyn DocumentEngine> {
+    pub(crate) fn build_preview_engine(&self, pkg: &EngineRegistryPackage) -> Arc<dyn DocumentEngine> {
         let bin_slot = self.engine_binary_slot(&pkg.id);
         let ws_root = Arc::clone(&self.active_workspace_root);
         if pkg.id == "typst" {
