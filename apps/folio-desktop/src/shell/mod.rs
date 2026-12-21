@@ -713,6 +713,7 @@ impl Render for FolioShell {
             let this_for_eng = cx.entity();
             let this_for_eng_ver = cx.entity();
             let this_for_browse = cx.entity();
+            let this_for_sys = cx.entity();
             let actions = NewProjectActions {
                 select_template: move |id: String, _: &mut Window, cx: &mut App| {
                     this_for_tpl.update(cx, |shell, cx| {
@@ -793,6 +794,18 @@ impl Render for FolioShell {
                                 shell.new_project_engine_dropdown = None;
                                 shell.browse_custom_engine_binary(engine_id, cx);
                             });
+                        },
+                    ),
+                    install_system: Box::new(
+                        move |engine_id: String, win: &mut Window, cx: &mut App| {
+                            if let Some(sys) = folio_extensions::infrastructure::engine_registry::system_install_command(&engine_id) {
+                                this_for_sys.update(cx, |shell, cx| {
+                                    folio_extensions::infrastructure::engine_registry::invalidate_system_engine_cache();
+                                    shell.new_project_open = false;
+                                    shell.new_project_engine_dropdown = None;
+                                    shell.run_command_in_bottom_terminal(&sys.install_command, win, cx);
+                                });
+                            }
                         },
                     ),
                 },

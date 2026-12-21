@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use folio_extensions::infrastructure::engine_registry::{
-    EngineInstallProgress, EngineInstallStage,
+    EngineInstallProgress, EngineInstallStage, system_install_command,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
@@ -57,7 +57,7 @@ fn format_modal_progress_label(prog: Option<EngineInstallProgress>) -> String {
     }
 }
 
-#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) fn render_required_engines_section(
     required_engines: &[RequiredEngineStatus<'_>],
     on_toggle_dropdown: &Rc<EngineActionCb>,
@@ -65,6 +65,7 @@ pub(super) fn render_required_engines_section(
     on_install_engine: &Rc<EngineActionCb>,
     on_install_version: &Rc<EngineVersionCb>,
     on_browse_engine: &Rc<EngineActionCb>,
+    on_install_system: &Rc<EngineActionCb>,
     cx: &App,
 ) -> Option<impl IntoElement> {
     if required_engines.is_empty() {
@@ -170,6 +171,24 @@ pub(super) fn render_required_engines_section(
                                     install_cb(eng_id_install.clone(), win, app);
                                 }),
                             )
+                            .children((!eng.installing)
+                                .then(|| system_install_command(eng.engine_id))
+                                .flatten()
+                                .map(|sys| {
+                                    let eng_id_sys = eng.engine_id.to_owned();
+                                    let sys_cb = Rc::clone(on_install_system);
+                                    Button::new(ElementId::Name(
+                                        format!("new-project-sys-{}", eng.engine_id).into(),
+                                    ))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(LucideIcon::Terminal)
+                                    .label(sys.manager)
+                                    .tooltip(sys.install_command)
+                                    .on_click(move |_, win, app| {
+                                        sys_cb(eng_id_sys.clone(), win, app);
+                                    })
+                                }))
                     }));
 
                 let dropdown_menu = eng.dropdown_open.then(|| {

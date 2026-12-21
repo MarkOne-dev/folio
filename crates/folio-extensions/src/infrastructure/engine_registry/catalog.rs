@@ -590,26 +590,41 @@ fn fetch_repo_releases_and_platforms(
         return (Vec::new(), DEFAULT_PLATFORMS);
     };
 
-    let stable: Vec<GhRelease> = gh_releases
-        .into_iter()
+    let mut releases: Vec<EngineReleaseAsset> = gh_releases
+        .iter()
         .filter(|r| !r.draft && !r.prerelease)
-        .collect();
-    let platforms = stable
-        .first()
-        .map_or(DEFAULT_PLATFORMS, |r| infer_platforms_from_assets(&r.assets));
-
-    let releases = stable
-        .into_iter()
         .filter_map(|r| {
             let asset = select_host_asset(engine_id, &r.assets)?;
             Some(EngineReleaseAsset {
-                version: r.tag_name,
+                version: r.tag_name.clone(),
                 download_url: asset.browser_download_url.clone(),
                 asset_name: asset.name.clone(),
             })
         })
         .take(5)
         .collect();
+
+    if releases.is_empty() {
+        releases = gh_releases
+            .iter()
+            .filter(|r| !r.draft)
+            .filter_map(|r| {
+                let asset = select_host_asset(engine_id, &r.assets)?;
+                Some(EngineReleaseAsset {
+                    version: r.tag_name.clone(),
+                    download_url: asset.browser_download_url.clone(),
+                    asset_name: asset.name.clone(),
+                })
+            })
+            .take(5)
+            .collect();
+    }
+
+    let platforms = gh_releases
+        .iter()
+        .find(|r| !r.draft && select_host_asset(engine_id, &r.assets).is_some())
+        .or_else(|| gh_releases.iter().find(|r| !r.draft && !r.assets.is_empty()))
+        .map_or(DEFAULT_PLATFORMS, |r| infer_platforms_from_assets(&r.assets));
     (releases, platforms)
 }
 
