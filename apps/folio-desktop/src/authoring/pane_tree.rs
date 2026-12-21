@@ -243,7 +243,24 @@ impl PaneTree {
     /// Removes all [`PaneTab::Preview`] tabs (used when switching back to `FollowFocus`).
     pub fn remove_preview_tabs(&mut self) {
         if let Some(root) = &mut self.root {
-            strip_preview_tabs(root);
+            strip_tabs_where(root, &PaneTab::is_preview);
+        }
+        self.prune_empty();
+    }
+
+    /// Removes any tabs referencing `rel_path` (or files inside `rel_path` when `is_dir` is true).
+    pub fn close_tabs_for_path(&mut self, rel_path: &std::path::Path, is_dir: bool) {
+        let rel_str = rel_path.to_string_lossy();
+        let prefix = format!("{rel_str}/");
+        if let Some(root) = &mut self.root {
+            strip_tabs_where(root, &|tab| {
+                let id_str = tab.document_id().as_str();
+                if is_dir {
+                    id_str == rel_str.as_ref() || id_str.starts_with(&prefix)
+                } else {
+                    id_str == rel_str.as_ref()
+                }
+            });
         }
         self.prune_empty();
     }
@@ -472,17 +489,17 @@ fn find_leaf_mut_ref(node: &mut PaneNode, target: PaneId) -> Option<&mut PaneNod
     }
 }
 
-fn strip_preview_tabs(node: &mut PaneNode) {
+fn strip_tabs_where(node: &mut PaneNode, predicate: &dyn Fn(&PaneTab) -> bool) {
     match node {
         PaneNode::Leaf { tabs, active, .. } => {
-            tabs.retain(|tab| !tab.is_preview());
-            if active.as_ref().is_some_and(PaneTab::is_preview) {
+            tabs.retain(|tab| !predicate(tab));
+            if active.as_ref().is_some_and(predicate) {
                 *active = tabs.last().cloned();
             }
         }
         PaneNode::Split { children, .. } => {
             for child in children {
-                strip_preview_tabs(child);
+                strip_tabs_where(child, predicate);
             }
         }
     }

@@ -74,6 +74,14 @@ pub(crate) enum SidebarMode {
     SourceControl,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum ExplorerPromptKind {
+    NewFile { parent_dir: PathBuf },
+    NewFolder { parent_dir: PathBuf },
+    Rename { target: PathBuf, is_dir: bool },
+    DeleteConfirm { target: PathBuf, is_dir: bool },
+}
+
 #[expect(clippy::struct_excessive_bools)]
 pub struct FolioShell {
     pub(crate) sidebar_open: bool,
@@ -262,6 +270,11 @@ pub struct FolioShell {
     pub(crate) pending_editor_reloads: BTreeSet<DocumentId>,
     pub(crate) file_tree: FileTree,
     pub(crate) expanded_dirs: BTreeSet<PathBuf>,
+    pub(crate) explorer_context_menu:
+        Option<(PathBuf, bool, gpui_kit::gpui::Point<gpui_kit::gpui::Pixels>)>,
+    pub(crate) explorer_prompt: Option<ExplorerPromptKind>,
+    pub(crate) explorer_input: Entity<InputState>,
+    pub(crate) _explorer_input_sub: Subscription,
     pub(crate) git_branch: Option<String>,
     pub(crate) git_refreshing: bool,
     pub(crate) git_status: Option<RepoStatus>,
@@ -605,6 +618,13 @@ impl Render for FolioShell {
         let workspace_trust_modal = self
             .workspace_trust_modal_open
             .then(|| self.render_workspace_trust_modal(cx).into_any_element());
+        let explorer_context_menu = self
+            .explorer_context_menu
+            .as_ref()
+            .map(|(path, is_dir, pos)| {
+                Self::render_explorer_context_menu(path.clone(), *is_dir, *pos, cx)
+                    .into_any_element()
+            });
         let center = workspace;
 
         let new_project_modal = self.new_project_open.then(|| {
@@ -922,6 +942,7 @@ impl Render for FolioShell {
             .child(div().flex_1().min_h_0().overflow_hidden().child(main_area))
             .children((!self.onboarding_open).then_some(status_bar))
             .children(app_menu)
+            .children(explorer_context_menu)
             .children(palette)
             .children(branch_switcher)
             .children(new_project_modal)

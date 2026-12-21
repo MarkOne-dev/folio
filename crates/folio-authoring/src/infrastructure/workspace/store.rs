@@ -304,6 +304,100 @@ impl Workspace {
         reloaded
     }
 
+    fn validate_relative_target(&self, rel_path: &Path) -> Result<PathBuf, WorkspaceError> {
+        if rel_path.is_absolute()
+            || rel_path.as_os_str().is_empty()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+        {
+            return Err(WorkspaceError::PathOutsideWorkspace(rel_path.to_path_buf()));
+        }
+        Ok(self.root.join(rel_path))
+    }
+
+    /// Creates a new empty file inside the workspace and refreshes the index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] if the path escapes the workspace, already exists, or fails I/O.
+    pub fn create_file(&mut self, rel_path: &Path) -> Result<DocumentId, WorkspaceError> {
+        let abs = self.validate_relative_target(rel_path)?;
+        if abs.exists() {
+            return Err(WorkspaceError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} already exists", rel_path.display()),
+            )));
+        }
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&abs, "")?;
+        self.refresh_index()?;
+        Ok(DocumentId::from_path(rel_path))
+    }
+
+    /// Creates a new directory inside the workspace and refreshes the index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] if the path escapes the workspace or fails I/O.
+    pub fn create_dir(&mut self, rel_dir: &Path) -> Result<(), WorkspaceError> {
+        let abs = self.validate_relative_target(rel_dir)?;
+        fs::create_dir_all(abs)?;
+        self.refresh_index()?;
+        Ok(())
+    }
+
+    /// Renames or moves a file or directory inside the workspace and updates open buffers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] if either path escapes the workspace, target exists, or I/O fails.
+    pub fn rename_path(&mut self, from_rel: &Path, to_rel: &Path) -> Result<(), WorkspaceError> {
+        let from_abs = self.validate_relative_target(from_rel)?;
+        let to_abs = self.validate_relative_target(to_rel)?;
+        if !from_abs.exists() {
+            return Err(WorkspaceError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} does not exist", from_rel.display()),
+            )));
+        }
+        if to_abs.exists() {
+            return Err(WorkspaceError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} already exists", to_rel.display()),
+            )));
+        }
+        if let Some(parent) = to_abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&from_abs, &to_abs)?;
+        self.buffers.remove(&DocumentId::from_path(from_rel));
+        self.refresh_index()?;
+        Ok(())
+    }
+
+    /// Deletes a file or directory inside the workspace and closes any open buffers inside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError`] if the path escapes the workspace or fails I/O.
+    pub fn delete_path(&mut self, rel_path: &Path) -> Result<(), WorkspaceError> {
+        let abs = self.validate_relative_target(rel_path)?;
+        if abs.is_dir() {
+            fs::remove_dir_all(&abs)?;
+            let prefix = rel_path.to_path_buf();
+            self.buffers
+                .retain(|_, buf| !buf.path().starts_with(&prefix));
+        } else if abs.exists() {
+            fs::remove_file(&abs)?;
+            self.buffers.remove(&DocumentId::from_path(rel_path));
+        }
+        self.refresh_index()?;
+        Ok(())
+    }
+
     fn resolve_existing_path(&self, path: &Path) -> Result<(DocumentId, PathBuf), WorkspaceError> {
         let candidate = if path.is_absolute() {
             path.to_path_buf()

@@ -108,6 +108,13 @@ impl FolioShell {
                     _ => {}
                 }
             });
+        let explorer_input = cx.new(|cx| InputState::new(window, cx));
+        let explorer_input_sub =
+            cx.subscribe_in(&explorer_input, window, |this, _, event: &InputEvent, win, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.confirm_explorer_prompt(win, cx);
+                }
+            });
         let new_project_name_input = cx.new(|cx| InputState::new(window, cx));
         let font_filter_input = cx.new(|cx| InputState::new(window, cx));
         let agent_prompt_input = cx.new(|cx| {
@@ -130,6 +137,15 @@ impl FolioShell {
                 if this.font_picker_target.is_some() {
                     this.font_picker_target = None;
                     cx.notify();
+                    return;
+                }
+                if this.explorer_context_menu.is_some() {
+                    this.explorer_context_menu = None;
+                    cx.notify();
+                    return;
+                }
+                if this.explorer_prompt.is_some() {
+                    this.cancel_explorer_prompt(cx);
                     return;
                 }
                 if this.search_input.read(cx).focus_handle(cx).is_focused(window) {
@@ -730,6 +746,10 @@ impl FolioShell {
             pending_editor_reloads: BTreeSet::new(),
             file_tree: FileTree::default(),
             expanded_dirs: BTreeSet::new(),
+            explorer_context_menu: None,
+            explorer_prompt: None,
+            explorer_input,
+            _explorer_input_sub: explorer_input_sub,
             git_branch: None,
             git_refreshing: false,
             git_status: None,

@@ -324,6 +324,73 @@ impl FolioShell {
             )
     }
 
+    fn render_explorer_header(&self, title: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(title),
+            )
+            .children(self.workspace.is_some().then(|| {
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        Button::new("explorer-new-file")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::FilePlus)
+                            .tooltip("New File")
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                this.open_explorer_prompt(
+                                    crate::shell::ExplorerPromptKind::NewFile {
+                                        parent_dir: std::path::PathBuf::new(),
+                                    },
+                                    "",
+                                    "filename.md",
+                                    win,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("explorer-new-folder")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::FolderPlus)
+                            .tooltip("New Folder")
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                this.open_explorer_prompt(
+                                    crate::shell::ExplorerPromptKind::NewFolder {
+                                        parent_dir: std::path::PathBuf::new(),
+                                    },
+                                    "",
+                                    "folder-name",
+                                    win,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("explorer-collapse-all")
+                            .ghost()
+                            .xsmall()
+                            .icon(LucideIcon::ChevronsDownUp)
+                            .tooltip("Collapse All Folders")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.collapse_all_explorer_dirs(cx);
+                            })),
+                    )
+            }))
+    }
+
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.sidebar_mode == SidebarMode::Search {
             return self.render_search_panel(cx).into_any_element();
@@ -370,14 +437,8 @@ impl FolioShell {
             .py_3()
             .gap_2()
             .overflow_hidden()
-            .child(
-                div()
-                    .px_2()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(title),
-            )
+            .child(self.render_explorer_header(title, cx))
+            .children(self.explorer_prompt.as_ref().map(|p| self.render_explorer_prompt_bar(p, cx)))
             .child(div().flex_1().min_h_0().overflow_hidden().child(content))
             .into_any_element()
     }
