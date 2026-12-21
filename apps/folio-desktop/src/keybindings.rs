@@ -18,6 +18,7 @@ actions!(
         TogglePreview,
         UndoActiveEditor,
         RedoActiveEditor,
+        CopyPdfSelection,
     ]
 );
 
@@ -58,5 +59,7 @@ pub fn register_default_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-y", RedoActiveEditor, None),
         KeyBinding::new("ctrl-shift-z", RedoActiveEditor, None),
         KeyBinding::new("cmd-shift-z", RedoActiveEditor, None),
+        KeyBinding::new("ctrl-c", CopyPdfSelection, None),
+        KeyBinding::new("cmd-c", CopyPdfSelection, None),
     ]);
 }

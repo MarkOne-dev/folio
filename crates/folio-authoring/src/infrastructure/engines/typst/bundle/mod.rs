@@ -7,7 +7,10 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::super::pdf_rasterizer::{TempPdfFile, inspect_pdf_page_count, rasterize_pdf_page_png};
+use super::super::pdf_rasterizer::{
+    PdfOutlineItem, PdfPageTextLayer, TempPdfFile, extract_pdf_outline,
+    extract_pdf_page_text_layer, inspect_pdf_page_count, rasterize_pdf_page_png,
+};
 use folio_kernel::{
     CompiledDocument, CoreError, Diagnostic, DiagnosticCode, DiagnosticSource, DocumentEngine,
     DocumentFormat, DocumentId, DocumentSnapshot, ExportFormat, Severity, SourceSpan,
@@ -410,6 +413,22 @@ impl CompiledPdfDocument {
     pub fn render_page_png(&self, page_index: usize, dpi: u16) -> Option<Vec<u8>> {
         let pdf = self.pdf_file.as_ref()?;
         rasterize_pdf_page_png(pdf.path(), page_index, dpi).ok()
+    }
+
+    /// Extracts selectable word bounding boxes for a single page (`0`-indexed).
+    #[must_use]
+    pub fn extract_page_text_layer(&self, page_index: usize) -> Option<PdfPageTextLayer> {
+        let pdf = self.pdf_file.as_ref()?;
+        extract_pdf_page_text_layer(pdf.path(), page_index).ok()
+    }
+
+    /// Extracts the PDF's hierarchical bookmark/outline tree, if present.
+    #[must_use]
+    pub fn extract_outline(&self) -> Vec<PdfOutlineItem> {
+        let Some(pdf) = self.pdf_file.as_ref() else {
+            return Vec::new();
+        };
+        extract_pdf_outline(pdf.path())
     }
 }
 

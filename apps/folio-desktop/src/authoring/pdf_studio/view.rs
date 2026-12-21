@@ -716,6 +716,12 @@ pub fn render_pdf_studio<V: 'static>(
         on_edit_source,
         on_request_visible_pages,
         on_create_main_typ,
+        layout_callbacks.toggle_outline,
+        layout_callbacks.jump_to_page,
+        layout_callbacks.copy_selection,
+        layout_callbacks.begin_selection,
+        layout_callbacks.update_selection,
+        layout_callbacks.end_selection,
         cx,
     );
     let color_popover = state.color_picker_target.map(|target| {

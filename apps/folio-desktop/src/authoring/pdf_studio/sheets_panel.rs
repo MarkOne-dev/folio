@@ -1,20 +1,26 @@
 //! Virtualized PDF sheet preview panel and top zoom/status toolbar.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_authoring::typst::PageOrientation;
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ImageSource, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, img, px, uniform_list,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, ImageSource, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, img, px, uniform_list,
 };
 
-use super::model::{PdfStudioLabels, PdfStudioState};
+use super::model::{
+    PdfActionCb, PdfBeginSelectionCb, PdfClickCb, PdfStudioLabels, PdfStudioState, PdfUnitCb,
+};
 
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn render_pdf_sheets_panel(
@@ -27,6 +33,12 @@ pub(super) fn render_pdf_sheets_panel(
     on_edit_source: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_request_visible_pages: impl Fn(std::ops::Range<usize>, &mut App) + 'static,
     on_create_main_typ: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_toggle_outline: PdfClickCb,
+    on_jump_to_page: PdfActionCb<usize>,
+    on_copy_selection: PdfClickCb,
+    on_begin_selection: PdfBeginSelectionCb,
+    on_update_selection: PdfActionCb<Point<Pixels>>,
+    on_end_selection: PdfUnitCb,
     cx: &App,
 ) -> AnyElement {
     let portrait_aspect = state.config.paper.portrait_aspect();
@@ -128,6 +140,10 @@ pub(super) fn render_pdf_sheets_panel(
         }
     } else {
         let page_cache = state.page_cache.clone();
+        let text_layers = state.text_layers.clone();
+        let text_selection = state.text_selection;
+        let page_bounds = Rc::clone(&state.page_bounds);
+        let begin_sel = Rc::new(on_begin_selection);
         let zoom_pct = state.zoom_pct;
         let request_pages = Arc::new(on_request_visible_pages);
         uniform_list(
@@ -144,6 +160,43 @@ pub(super) fn render_pdf_sheets_panel(
                                 .find(|((p, _), _)| *p == idx)
                                 .map(|(_, img)| img)
                         });
+                        let has_text = text_layers.contains_key(&idx);
+                        let selection_boxes: Vec<(f32, f32, f32, f32)> = text_selection
+                            .filter(|sel| sel.page_index == idx)
+                            .and_then(|sel| {
+                                let layer = text_layers.get(&idx)?;
+                                if layer.words.is_empty()
+                                    || layer.width_pt <= 0.0
+                                    || layer.height_pt <= 0.0
+                                {
+                                    return None;
+                                }
+                                let lo = sel
+                                    .anchor_word
+                                    .min(sel.focus_word)
+                                    .min(layer.words.len() - 1);
+                                let hi = sel
+                                    .anchor_word
+                                    .max(sel.focus_word)
+                                    .min(layer.words.len() - 1);
+                                let sx = sheet_width / layer.width_pt;
+                                let sy = sheet_height / layer.height_pt;
+                                Some(
+                                    layer.words[lo..=hi]
+                                        .iter()
+                                        .map(|w| {
+                                            (
+                                                w.x_min * sx,
+                                                w.y_min * sy,
+                                                ((w.x_max - w.x_min) * sx).max(2.0),
+                                                ((w.y_max - w.y_min) * sy).max(4.0),
+                                            )
+                                        })
+                                        .collect(),
+                                )
+                            })
+                            .unwrap_or_default();
+
                         let sheet_inner = if let Some(image) = cached_img {
                             img(ImageSource::Image(Arc::clone(image)))
                                 .size_full()
@@ -152,6 +205,52 @@ pub(super) fn render_pdf_sheets_panel(
                             render_pdf_sheet_skeleton_inner(cx)
                         };
 
+                        let bounds_ref = Rc::clone(&page_bounds);
+                        let begin_cb = Rc::clone(&begin_sel);
+                        let mut sheet = div()
+                            .id(ElementId::Name(format!("pdf-sheet-{idx}").into()))
+                            .relative()
+                            .w(px(sheet_width))
+                            .h(px(sheet_height))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .shadow_lg()
+                            .overflow_hidden()
+                            .when(has_text, gpui_kit::Styled::cursor_text)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                move |ev: &MouseDownEvent, win, app| {
+                                    begin_cb(idx, ev.position, win, app);
+                                },
+                            )
+                            .child(sheet_inner)
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        bounds_ref.borrow_mut().insert(idx, bounds);
+                                    },
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0()
+                                .size_full(),
+                            );
+
+                        for (x, y, w, h) in selection_boxes {
+                            sheet = sheet.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x))
+                                    .top(px(y))
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .rounded(px(2.0))
+                                    .bg(cx.theme().primary.opacity(0.28)),
+                            );
+                        }
+
                         div()
                             .w_full()
                             .pb_5()
@@ -159,18 +258,7 @@ pub(super) fn render_pdf_sheets_panel(
                             .v_flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .w(px(sheet_width))
-                                    .h(px(sheet_height))
-                                    .rounded(px(4.0))
-                                    .border_1()
-                                    .border_color(cx.theme().border)
-                                    .bg(cx.theme().background)
-                                    .shadow_lg()
-                                    .overflow_hidden()
-                                    .child(sheet_inner),
-                            )
+                            .child(sheet)
                             .child(
                                 div()
                                     .px_2()
@@ -189,6 +277,141 @@ pub(super) fn render_pdf_sheets_panel(
         .track_scroll(&state.sheet_scroll)
         .into_any_element()
     };
+
+    let toggle_outline_toolbar = Rc::new(on_toggle_outline);
+    let toggle_outline_close = Rc::clone(&toggle_outline_toolbar);
+    let jump_cb = Rc::new(on_jump_to_page);
+    let update_sel_cb = Rc::new(on_update_selection);
+    let end_sel_cb = Rc::new(on_end_selection);
+
+    let outline_sidebar = state.outline_open.then(|| {
+        let active_page_1 = state.active_page_0.saturating_add(1);
+        let active_outline_idx = state
+            .outline_items
+            .iter()
+            .rposition(|item| item.page_1 <= active_page_1);
+        let mut outline_list = div().v_flex().gap_0p5().w_full();
+        if state.outline_items.is_empty() {
+            outline_list = outline_list.child(
+                div()
+                    .px_2()
+                    .py_3()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No headings in PDF"),
+            );
+        } else {
+            for (item_idx, item) in state.outline_items.iter().enumerate() {
+                let indent = f32::from(
+                    u8::try_from((item.level.saturating_sub(1)).min(4) * 12).unwrap_or(48),
+                );
+                let is_active = active_outline_idx == Some(item_idx);
+                let target_page_0 = item.page_1.saturating_sub(1);
+                let jump = Rc::clone(&jump_cb);
+                outline_list = outline_list.child(
+                    div()
+                        .id(ElementId::Name(format!("pdf-outline-{item_idx}").into()))
+                        .w_full()
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .pl(px(8.0 + indent))
+                        .pr_2()
+                        .py_1()
+                        .rounded(cx.theme().radius)
+                        .cursor_pointer()
+                        .bg(if is_active {
+                            cx.theme().primary.opacity(0.12)
+                        } else {
+                            cx.theme().background
+                        })
+                        .hover(|this| this.bg(cx.theme().list_hover))
+                        .on_click(move |_, win, app| {
+                            jump(target_page_0, win, app);
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .font_weight(if item.level <= 1 || is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if is_active {
+                                    cx.theme().primary
+                                } else {
+                                    cx.theme().foreground
+                                })
+                                .truncate()
+                                .child(item.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.0))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{}", item.page_1)),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .w(px(220.0))
+            .h_full()
+            .flex_shrink_0()
+            .v_flex()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(34.0))
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(
+                                Icon::new(LucideIcon::ListTree)
+                                    .xsmall()
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child("Outline"),
+                    )
+                    .child(
+                        Button::new("pdf-close-outline")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("Hide outline")
+                            .on_click(move |ev, win, app| {
+                                toggle_outline_close(ev, win, app);
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .overflow_y_scrollbar()
+                    .child(outline_list),
+            )
+    });
 
     let right_panel = div()
         .flex_1()
@@ -212,6 +435,17 @@ pub(super) fn render_pdf_sheets_panel(
                         .h_flex()
                         .items_center()
                         .gap_2()
+                        .child(
+                            Button::new("pdf-toggle-outline")
+                                .ghost()
+                                .xsmall()
+                                .selected(state.outline_open)
+                                .icon(LucideIcon::ListTree)
+                                .tooltip("Toggle document outline")
+                                .on_click(move |ev, win, app| {
+                                    toggle_outline_toolbar(ev, win, app);
+                                }),
+                        )
                         .child(
                             div()
                                 .px_1p5()
@@ -254,6 +488,15 @@ pub(super) fn render_pdf_sheets_panel(
                         .h_flex()
                         .items_center()
                         .gap_1()
+                        .children(state.text_selection.is_some().then(|| {
+                            Button::new("pdf-copy-selection")
+                                .outline()
+                                .xsmall()
+                                .icon(LucideIcon::Copy)
+                                .label("Copy")
+                                .tooltip("Copy selected text (Ctrl+C)")
+                                .on_click(on_copy_selection)
+                        }))
                         .child(
                             Button::new("pdf-zoom-out")
                                 .ghost()
@@ -289,7 +532,28 @@ pub(super) fn render_pdf_sheets_panel(
                         ),
                 ),
         )
-        .child(div().flex_1().min_h_0().w_full().child(preview_body));
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .h_flex()
+                .children(outline_sidebar)
+                .child(
+                    div()
+                        .id("pdf-sheets-viewport")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .on_mouse_move(move |ev: &MouseMoveEvent, win, app| {
+                            update_sel_cb(ev.position, win, app);
+                        })
+                        .on_mouse_up(MouseButton::Left, move |_, win, app| {
+                            end_sel_cb(win, app);
+                        })
+                        .child(preview_body),
+                ),
+        );
 
     right_panel.into_any_element()
 }

@@ -11,7 +11,9 @@ use folio_kernel::{
 };
 use folio_settings::i18n::LocalizedMessage;
 use folio_settings::i18n::locales::keys;
-use gpui_kit::gpui::{ClickEvent, Context, Image, ImageFormat, Window};
+use gpui_kit::gpui::{
+    ClipboardItem, ClickEvent, Context, Image, ImageFormat, Pixels, Point, ScrollStrategy, Window,
+};
 use std::sync::Arc;
 
 use super::super::build_typst_resolver;
@@ -118,7 +120,7 @@ impl FolioShell {
                 .timer(std::time::Duration::from_millis(200))
                 .await;
 
-            let (result, elapsed_ms) = cx
+            let (result, outline, elapsed_ms) = cx
                 .background_executor()
                 .spawn(async move {
                     let started = std::time::Instant::now();
@@ -129,9 +131,13 @@ impl FolioShell {
                     } else {
                         unreachable!()
                     };
+                    let outline = res
+                        .as_ref()
+                        .map(folio_authoring::typst::CompiledPdfDocument::extract_outline)
+                        .unwrap_or_default();
                     #[expect(clippy::cast_possible_truncation)]
                     let ms = started.elapsed().as_millis().max(1) as u64;
-                    (res, ms)
+                    (res, outline, ms)
                 })
                 .await;
 
@@ -183,10 +189,12 @@ impl FolioShell {
                                 .collect();
                             shell.pdf_studio.error = Some(msgs.join("\n"));
                             shell.pdf_studio.document = None;
+                            shell.pdf_studio.outline_items.clear();
                             shell.pdf_studio.page_count = 0;
                         } else {
                             shell.pdf_studio.error = None;
                             shell.pdf_studio.page_count = count;
+                            shell.pdf_studio.outline_items = outline;
                             shell.pdf_studio.document = Some(Arc::new(doc));
                             shell.request_pdf_pages(0..count.min(2), cx);
                         }
@@ -194,6 +202,7 @@ impl FolioShell {
                     Err(err) => {
                         shell.pdf_studio.error = Some(err.to_string());
                         shell.pdf_studio.document = None;
+                        shell.pdf_studio.outline_items.clear();
                         shell.pdf_studio.page_count = 0;
                     }
                 }
@@ -217,8 +226,34 @@ impl FolioShell {
         let start = range.start.saturating_sub(1);
         let end = (range.end + 1).min(total);
         self.pdf_studio.last_visible_span = end.saturating_sub(start);
+        if range.start < total {
+            self.pdf_studio.active_page_0 = range.start;
+        }
 
         for idx in start..end {
+            if !self.pdf_studio.text_layers.contains_key(&idx)
+                && !self.pdf_studio.text_in_flight.contains(&idx)
+            {
+                self.pdf_studio.text_in_flight.insert(idx);
+                let doc_for_text = Arc::clone(&doc);
+                cx.spawn(async move |this, cx| {
+                    let layer_opt = cx
+                        .background_executor()
+                        .spawn(async move { doc_for_text.extract_page_text_layer(idx) })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.pdf_studio.generation != generation {
+                            return;
+                        }
+                        shell.pdf_studio.text_in_flight.remove(&idx);
+                        if let Some(layer) = layer_opt {
+                            shell.pdf_studio.text_layers.insert(idx, Arc::new(layer));
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
             if self.pdf_studio.in_flight_pages.len() >= MAX_CONCURRENT_RASTERS {
                 break;
             }
@@ -394,4 +429,141 @@ impl FolioShell {
         .detach();
     }
 
+    /// Toggles the Google Docs-style document outline sidebar in PDF Studio.
+    pub(crate) fn toggle_pdf_outline(&mut self, cx: &mut Context<Self>) {
+        self.pdf_studio.outline_open = !self.pdf_studio.outline_open;
+        cx.notify();
+    }
+
+    /// Scrolls the PDF Studio viewport to `page_index_0`.
+    pub(crate) fn jump_to_pdf_page(&mut self, page_index_0: usize, cx: &mut Context<Self>) {
+        if self.pdf_studio.page_count == 0 {
+            return;
+        }
+        let target = page_index_0.min(self.pdf_studio.page_count.saturating_sub(1));
+        self.pdf_studio.active_page_0 = target;
+        self.pdf_studio
+            .sheet_scroll
+            .scroll_to_item(target, ScrollStrategy::Top);
+        self.request_pdf_pages(target..target.saturating_add(2), cx);
+        cx.notify();
+    }
+
+    /// Copies the currently selected PDF text (if any) to the system clipboard.
+    pub(crate) fn copy_pdf_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.pdf_studio.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Starts a text selection drag on `page_index` at window coordinates `position`.
+    pub(crate) fn begin_pdf_text_selection(
+        &mut self,
+        page_index: usize,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(word_idx) = self.hit_test_pdf_word(page_index, position) else {
+            self.pdf_studio.text_selection = None;
+            self.pdf_studio.dragging_text = false;
+            cx.notify();
+            return;
+        };
+        self.pdf_studio.text_selection = Some(crate::authoring::pdf_studio::PdfTextSelection {
+            page_index,
+            anchor_word: word_idx,
+            focus_word: word_idx,
+        });
+        self.pdf_studio.dragging_text = true;
+        cx.notify();
+    }
+
+    /// Updates the active text selection drag to the word nearest `position`.
+    pub(crate) fn update_pdf_text_selection(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pdf_studio.dragging_text {
+            return;
+        }
+        let Some(mut sel) = self.pdf_studio.text_selection else {
+            return;
+        };
+        if let Some(word_idx) = self.hit_test_pdf_word(sel.page_index, position)
+            && sel.focus_word != word_idx
+        {
+            sel.focus_word = word_idx;
+            self.pdf_studio.text_selection = Some(sel);
+            cx.notify();
+        }
+    }
+
+    /// Ends an active text selection drag.
+    pub(crate) fn end_pdf_text_selection(&mut self, cx: &mut Context<Self>) {
+        if self.pdf_studio.dragging_text {
+            self.pdf_studio.dragging_text = false;
+            cx.notify();
+        }
+    }
+
+    fn hit_test_pdf_word(&self, page_index: usize, position: Point<Pixels>) -> Option<usize> {
+        let bounds = *self.pdf_studio.page_bounds.borrow().get(&page_index)?;
+        let bw: f32 = bounds.size.width.into();
+        let bh: f32 = bounds.size.height.into();
+        if bw <= 1.0 || bh <= 1.0 {
+            return None;
+        }
+        let layer = self.pdf_studio.text_layers.get(&page_index)?;
+        if layer.words.is_empty() {
+            return None;
+        }
+        let local_x: f32 = (position.x - bounds.origin.x).into();
+        let local_y: f32 = (position.y - bounds.origin.y).into();
+        let x_pt = (local_x / bw) * layer.width_pt;
+        let y_pt = (local_y / bh) * layer.height_pt;
+
+        if let Some(exact) = layer.words.iter().position(|w| {
+            x_pt >= w.x_min - 2.0
+                && x_pt <= w.x_max + 2.0
+                && y_pt >= w.y_min - 2.0
+                && y_pt <= w.y_max + 2.0
+        }) {
+            return Some(exact);
+        }
+
+        layer
+            .words
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let da = word_distance_sq(a, x_pt, y_pt);
+                let db = word_distance_sq(b, x_pt, y_pt);
+                da.total_cmp(&db)
+            })
+            .map(|(i, _)| i)
+    }
+}
+
+fn word_distance_sq(
+    word: &folio_authoring::typst::PdfTextWord,
+    x_pt: f32,
+    y_pt: f32,
+) -> f32 {
+    let dx = if x_pt < word.x_min {
+        word.x_min - x_pt
+    } else if x_pt > word.x_max {
+        x_pt - word.x_max
+    } else {
+        0.0
+    };
+    let dy = if y_pt < word.y_min {
+        word.y_min - y_pt
+    } else if y_pt > word.y_max {
+        y_pt - word.y_max
+    } else {
+        0.0
+    };
+    // Bias vertical distance slightly so dragging horizontally stays on the same line.
+    dx * dx + (dy * 2.5) * (dy * 2.5)
 }
