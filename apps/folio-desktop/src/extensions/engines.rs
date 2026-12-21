@@ -321,6 +321,20 @@ impl FolioShell {
         .detach();
     }
 
+    pub(crate) fn clear_custom_engine_binary(&mut self, engine_id: &str, cx: &mut Context<Self>) {
+        if let Some(cfg) = self.config.engines.get_mut(engine_id) {
+            cfg.custom_binary = None;
+            self.persist_config();
+        }
+        self.sync_active_engine_paths();
+        self.refresh_preview_for_active(cx);
+        if self.pdf_studio.open {
+            self.recompile_pdf_studio(cx);
+        }
+        self.engine_status = Some(format!("Cleared custom {engine_id} binary."));
+        cx.notify();
+    }
+
     /// Renders the Document Engines toolchain manager inside Settings -> Engines & LSP,
     /// matching the LSP & ACP registry card layout.
     #[expect(clippy::too_many_lines)]
@@ -634,8 +648,13 @@ impl FolioShell {
             meta_row = meta_row.child(tag);
         }
 
+        let is_system_installed =
+            resolved.is_some_and(|r| r.source == EngineToolchainSource::SystemPath);
+        let is_custom_path =
+            resolved.is_some_and(|r| r.source == EngineToolchainSource::CustomPath);
         let id_install = pkg.id.clone();
         let id_browse = pkg.id.clone();
+        let id_clear = pkg.id.clone();
 
         let mut card = div()
             .id(ElementId::Name(format!("engine-card-{}", pkg.id).into()))
@@ -708,22 +727,40 @@ impl FolioShell {
                             )
                             .children(system_install_command(&pkg.id).map(|sys| {
                                 let pkg_id_sys = pkg.id.clone();
-                                let sys_cmd = sys.install_command.clone();
-                                let os_label = sys.os_label;
-                                let manager = sys.manager;
-                                let btn = Button::new(ElementId::Name(
+                                let (sys_cmd, hover_title) = if is_system_installed {
+                                    (
+                                        sys.uninstall_command,
+                                        format!("Uninstall via {} ({})", sys.os_label, sys.manager),
+                                    )
+                                } else {
+                                    (
+                                        sys.install_command,
+                                        format!("Install via {} ({})", sys.os_label, sys.manager),
+                                    )
+                                };
+                                let btn_base = Button::new(ElementId::Name(
                                     format!("engine-sys-pkg-{pkg_id_sys}").into(),
-                                ))
-                                .outline()
-                                .xsmall()
-                                .icon(LucideIcon::Terminal)
-                                .label(manager)
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                ));
+                                let btn = if is_system_installed {
+                                    btn_base
+                                        .danger()
+                                        .outline()
+                                        .xsmall()
+                                        .icon(LucideIcon::Trash)
+                                        .label(sys.manager)
+                                } else {
+                                    btn_base
+                                        .outline()
+                                        .xsmall()
+                                        .icon(LucideIcon::Terminal)
+                                        .label(sys.manager)
+                                };
+                                let hover_cmd = sys_cmd.clone();
+                                let btn = btn.on_click(cx.listener(move |this, _, window, cx| {
                                     folio_extensions::infrastructure::engine_registry::invalidate_system_engine_cache();
                                     this.settings_open = false;
                                     this.run_command_in_bottom_terminal(&sys_cmd, window, cx);
                                 }));
-                                let hover_cmd = sys.install_command;
                                 HoverCard::new(ElementId::Name(
                                     format!("engine-sys-hover-{pkg_id_sys}").into(),
                                 ))
@@ -738,7 +775,7 @@ impl FolioShell {
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(cx.theme().foreground)
-                                                .child(format!("Install via {os_label} ({manager})")),
+                                                .child(hover_title.clone()),
                                         )
                                         .child(
                                             div()
@@ -767,7 +804,19 @@ impl FolioShell {
                                         cx,
                                     );
                                 })),
-                            ),
+                            )
+                            .children(is_custom_path.then(|| {
+                                Button::new(ElementId::Name(
+                                    format!("engine-clear-{}", pkg.id).into(),
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .label("Clear")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.clear_custom_engine_binary(&id_clear, cx);
+                                }))
+                            })),
                     ),
             );
 
