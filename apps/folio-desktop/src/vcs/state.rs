@@ -319,7 +319,13 @@ impl FolioShell {
         if key.is_empty() || self.avatar_cache.contains_key(&key) {
             return;
         }
-        self.avatar_cache.insert(key.clone(), AvatarEntry::Loading);
+        let _ = crate::authoring::state::insert_lru_bounded(
+            &mut self.avatar_cache,
+            &mut self.avatar_lru,
+            key.clone(),
+            AvatarEntry::Loading,
+            128,
+        );
         let name_owned = author_name.to_owned();
         let fetch_key = key.clone();
         let task = cx
@@ -329,7 +335,13 @@ impl FolioShell {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
                 let entry = result.map_or(AvatarEntry::Missing, AvatarEntry::Loaded);
-                shell.avatar_cache.insert(key, entry);
+                let _ = crate::authoring::state::insert_lru_bounded(
+                    &mut shell.avatar_cache,
+                    &mut shell.avatar_lru,
+                    key,
+                    entry,
+                    128,
+                );
                 cx.notify();
             });
         })

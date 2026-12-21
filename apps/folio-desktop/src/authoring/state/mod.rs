@@ -25,6 +25,7 @@ mod edit_prediction;
 mod panes;
 mod pdf_studio;
 mod preview;
+pub(crate) use preview::insert_lru_bounded;
 mod workspace;
 
 pub(crate) struct PaneEditor {

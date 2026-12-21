@@ -382,23 +382,66 @@ pub fn load_cached_lsp_registry() -> Vec<LspRegistryPackage> {
     serde_json::from_str::<Vec<LspRegistryPackage>>(&raw).unwrap_or_default()
 }
 
+fn lsp_registry_etag_path() -> Option<PathBuf> {
+    dirs::cache_dir().map(|d| d.join("folio").join("lsp-registry.etag"))
+}
+
+fn shared_lsp_client() -> Result<&'static reqwest::blocking::Client, DomainError> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .user_agent("Folio-LSP-Client/0.1")
+                .build()
+                .map_err(|err| err.to_string())
+        })
+        .as_ref()
+        .map_err(|err| DomainError::Infrastructure(err.clone()))
+}
+
 /// Fetches the latest `mason-registry` (`registry.json.zip`), filters to `LSP` packages, and caches it.
+///
+/// Uses `ETag` (`If-None-Match`) when a local cache exists to avoid re-downloading unchanged archives.
 ///
 /// # Errors
 ///
 /// Returns [`DomainError`] if downloading, unzipping, or parsing fails.
 pub fn fetch_lsp_registry() -> Result<Vec<LspRegistryPackage>, DomainError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .user_agent("Folio-LSP-Client/0.1")
-        .build()
-        .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
+    let client = shared_lsp_client()?;
+    let cached = load_cached_lsp_registry();
+    let cached_etag = (!cached.is_empty())
+        .then(lsp_registry_etag_path)
+        .flatten()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
 
-    let bytes = client
-        .get(MASON_REGISTRY_ZIP_URL)
+    let mut req = client.get(MASON_REGISTRY_ZIP_URL);
+    if let Some(etag) = cached_etag {
+        req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+
+    let response = req
         .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|err| DomainError::Infrastructure(format!("LSP registry fetch failed: {err}")))?
+        .map_err(|err| DomainError::Infrastructure(format!("LSP registry fetch failed: {err}")))?;
+
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED && !cached.is_empty() {
+        return Ok(cached);
+    }
+
+    let response = response
+        .error_for_status()
+        .map_err(|err| DomainError::Infrastructure(format!("LSP registry fetch failed: {err}")))?;
+
+    let next_etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    let bytes = response
         .bytes()
         .map_err(|err| DomainError::Infrastructure(err.to_string()))?;
 
@@ -420,6 +463,12 @@ pub fn fetch_lsp_registry() -> Result<Vec<LspRegistryPackage>, DomainError> {
         if let Ok(serialized) = serde_json::to_string(&lsp_pkgs) {
             let _ = fs::write(cache_path, serialized);
         }
+    }
+    if let (Some(etag), Some(etag_path)) = (next_etag, lsp_registry_etag_path()) {
+        if let Some(parent) = etag_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(etag_path, etag);
     }
 
     Ok(lsp_pkgs)
