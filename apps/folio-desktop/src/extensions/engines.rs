@@ -83,6 +83,8 @@ impl FolioShell {
         if self.engine_refreshing {
             return;
         }
+        folio_extensions::infrastructure::engine_registry::invalidate_system_engine_cache();
+        self.sync_active_engine_paths();
         self.engine_refreshing = true;
         self.engine_status = Some("Checking GitHub Releases for engines…".to_owned());
         cx.notify();
@@ -728,6 +730,7 @@ impl FolioShell {
                                 .icon(LucideIcon::Terminal)
                                 .label(manager)
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    folio_extensions::infrastructure::engine_registry::invalidate_system_engine_cache();
                                     this.settings_open = false;
                                     this.run_command_in_bottom_terminal(&sys_cmd, window, cx);
                                 }));

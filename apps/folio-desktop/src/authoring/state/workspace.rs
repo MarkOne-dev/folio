@@ -48,6 +48,8 @@ impl FolioShell {
         self.app_menu_open = false;
         self.new_project_open = true;
         self.new_project_error = None;
+        folio_extensions::infrastructure::engine_registry::invalidate_system_engine_cache();
+        self.sync_active_engine_paths();
         let placeholder = self.t(&LocalizedMessage::new(keys::PROJECT_NEW_NAME_PLACEHOLDER));
         self.new_project_name_input.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx);

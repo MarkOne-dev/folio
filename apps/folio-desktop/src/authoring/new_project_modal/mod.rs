@@ -61,6 +61,8 @@ pub struct NewProjectEngineCallbacks {
     pub install_version: EngineVersionCb,
     /// Opens a file picker to select a custom binary on disk for `engine_id`.
     pub browse_binary: EngineActionCb,
+    /// Installs `engine_id` via the host OS package manager in the bottom terminal.
+    pub install_system: EngineActionCb,
 }
 
 /// Callback type for selecting a project architecture in New Project.
@@ -162,6 +164,7 @@ where
     let on_install_engine = Rc::new(actions.engine.install_latest);
     let on_install_version = Rc::new(actions.engine.install_version);
     let on_browse_engine = Rc::new(actions.engine.browse_binary);
+    let on_install_system = Rc::new(actions.engine.install_system);
     let on_close_bg = Rc::new(actions.close);
     let on_close_x = Rc::clone(&on_close_bg);
     let on_close_btn = Rc::clone(&on_close_bg);
@@ -415,6 +418,7 @@ where
             &on_install_engine,
             &on_install_version,
             &on_browse_engine,
+            &on_install_system,
             cx,
         ))
         .when(supports_architecture, |el| {

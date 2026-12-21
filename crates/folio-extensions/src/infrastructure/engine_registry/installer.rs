@@ -344,16 +344,29 @@ pub fn list_installed_engine_versions(engine_id: &str) -> Vec<EngineToolchainMan
     out
 }
 
+type SystemProbeCache =
+    std::collections::HashMap<String, (std::time::Instant, Option<(PathBuf, String)>)>;
+
+fn system_probe_cache() -> &'static std::sync::Mutex<SystemProbeCache> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<SystemProbeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Clears cached `PATH` engine probes so newly installed system binaries are detected immediately.
+pub fn invalidate_system_engine_cache() {
+    if let Ok(mut guard) = system_probe_cache().lock() {
+        guard.clear();
+    }
+}
+
 /// Probes `PATH` for a system-installed engine binary and reads `--version`.
 #[must_use]
 pub fn probe_system_engine(binary_name: &str) -> Option<(PathBuf, String)> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    type ProbeCache = HashMap<String, (Instant, Option<(PathBuf, String)>)>;
-    static CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = system_probe_cache();
     if let Ok(guard) = cache.lock()
         && let Some((ts, cached)) = guard.get(binary_name)
         && ts.elapsed() < Duration::from_secs(10)
