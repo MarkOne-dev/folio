@@ -1,6 +1,7 @@
 //! Minimalist, theme-aware desktop App Shell with workspace explorer, editor, and live preview.
 
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -425,7 +426,7 @@ impl FolioShell {
             let active_doc_id = self.active_doc();
             let icon_theme = self.active_icon_theme.clone();
             let show_tree_badges = self.config.git.show_tree_badges;
-            let git_entries: Vec<(PathBuf, FileStatus)> = self
+            let git_badges: HashMap<PathBuf, FileStatus> = self
                 .git_status
                 .as_ref()
                 .map(|repo| {
@@ -518,21 +519,14 @@ impl FolioShell {
 
                 let git_badge = (!is_folder && show_tree_badges)
                     .then(|| {
-                        git_entries
-                            .iter()
-                            .find(|(p, _)| *p == rel_path)
-                            .map(|&(_, st)| {
-                                let color = match st {
-                                    FileStatus::Added | FileStatus::Untracked => cx.theme().success,
-                                    FileStatus::Deleted | FileStatus::Conflicted => {
-                                        cx.theme().danger
-                                    }
-                                    FileStatus::Modified | FileStatus::Renamed => {
-                                        cx.theme().warning
-                                    }
-                                };
-                                (status_letter(st), color)
-                            })
+                        git_badges.get(&rel_path).copied().map(|st| {
+                            let color = match st {
+                                FileStatus::Added | FileStatus::Untracked => cx.theme().success,
+                                FileStatus::Deleted | FileStatus::Conflicted => cx.theme().danger,
+                                FileStatus::Modified | FileStatus::Renamed => cx.theme().warning,
+                            };
+                            (status_letter(st), color)
+                        })
                     })
                     .flatten();
 
