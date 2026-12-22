@@ -24,6 +24,21 @@ pub enum LocalePreference {
     Es,
 }
 
+/// Placement policy for title-bar window control buttons (minimize, maximize, close).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowControlsLayout {
+    /// Follow the host platform and desktop environment defaults.
+    #[default]
+    Auto,
+    /// Force window controls on the top-right of the title bar.
+    Right,
+    /// Force window controls on the top-left of the title bar.
+    Left,
+    /// Hide title-bar window controls on Windows and Linux.
+    Off,
+}
+
 /// General appearance and localization settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,6 +80,9 @@ pub struct GeneralConfig {
     /// Show Zed-style inline Git blame on the active cursor line and status bar.
     #[serde(default = "default_true")]
     pub inline_blame_enabled: bool,
+    /// Title-bar window controls placement policy (`auto`, `right`, `left`, `off`).
+    #[serde(default)]
+    pub window_controls_layout: WindowControlsLayout,
 }
 
 impl GeneralConfig {
@@ -101,6 +119,7 @@ impl Default for GeneralConfig {
             ignored_lsp_suggestions: Vec::new(),
             recent_workspaces: Vec::new(),
             inline_blame_enabled: true,
+            window_controls_layout: WindowControlsLayout::default(),
         }
     }
 }
