@@ -101,6 +101,7 @@ impl FolioShell {
             PaletteCommand::SwitchLocale => self.toggle_locale(&dummy, window, cx),
             PaletteCommand::ManageWorkspaceTrust => self.open_workspace_trust_modal(cx),
             PaletteCommand::ClearTrustedWorkspaces => self.clear_all_trusted_workspaces(cx),
+            PaletteCommand::CheckForUpdates => Self::check_for_updates(true, window, cx),
         }
     }
 
@@ -328,6 +329,14 @@ impl FolioShell {
             PaletteCommand::OpenSettings,
             "app-menu:settings",
             "Ctrl-,",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::CheckForUpdates,
+            "app-menu:check-for-updates",
+            "",
             self,
             cx,
         );

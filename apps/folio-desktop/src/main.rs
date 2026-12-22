@@ -11,6 +11,7 @@ mod intelligence;
 mod keybindings;
 mod shell;
 mod terminal;
+mod updater;
 mod vcs;
 
 use gpui_kit::{AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};

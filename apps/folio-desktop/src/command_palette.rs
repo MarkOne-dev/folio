@@ -22,6 +22,7 @@ pub enum PaletteCommand {
     SwitchLocale,
     ManageWorkspaceTrust,
     ClearTrustedWorkspaces,
+    CheckForUpdates,
 }
 
 impl PaletteCommand {
@@ -43,6 +44,7 @@ impl PaletteCommand {
         Self::SwitchLocale,
         Self::ManageWorkspaceTrust,
         Self::ClearTrustedWorkspaces,
+        Self::CheckForUpdates,
     ];
 
     /// Stable identifier used to build `ElementId`s.
@@ -65,6 +67,7 @@ impl PaletteCommand {
             Self::SwitchLocale => "cmd:switch-locale",
             Self::ManageWorkspaceTrust => "cmd:manage-workspace-trust",
             Self::ClearTrustedWorkspaces => "cmd:clear-trusted-workspaces",
+            Self::CheckForUpdates => "cmd:check-for-updates",
         }
     }
 
@@ -87,7 +90,8 @@ impl PaletteCommand {
             | Self::OpenInNewWindow
             | Self::NewWindow
             | Self::ManageWorkspaceTrust
-            | Self::ClearTrustedWorkspaces => keys::APP_NAME,
+            | Self::ClearTrustedWorkspaces
+            | Self::CheckForUpdates => keys::APP_NAME,
         }
     }
 
@@ -100,6 +104,7 @@ impl PaletteCommand {
             Self::OpenInNewWindow => Some("Open in New Window…"),
             Self::ManageWorkspaceTrust => Some("Workspace: Manage Trust / Restricted Mode"),
             Self::ClearTrustedWorkspaces => Some("Workspace: Clear Trusted Workspaces"),
+            Self::CheckForUpdates => Some("Check for Updates…"),
             _ => None,
         }
     }
