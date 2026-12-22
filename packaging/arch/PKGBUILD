@@ -15,7 +15,8 @@ sha256sums_x86_64=('SKIP')
 sha256sums_aarch64=('SKIP')
 
 package() {
-  install -Dm755 "${srcdir}/folio-app/bin/folio-desktop" "${pkgdir}/usr/bin/folio"
-  install -Dm644 "${srcdir}/folio-app/share/applications/folio.desktop" "${pkgdir}/usr/share/applications/folio.desktop"
-  install -Dm644 "${srcdir}/folio-app/share/icons/hicolor/scalable/apps/folio.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/folio.svg"
+  install -Dm755 "${srcdir}/folio-app/bin/folio-desktop" "${pkgdir}/usr/bin/folio-desktop"
+  ln -s folio-desktop "${pkgdir}/usr/bin/folio"
+  install -Dm644 "${srcdir}/folio-app/share/applications/folio.desktop" "${pkgdir}/usr/share/applications/folio-desktop.desktop"
+  install -Dm644 "${srcdir}/folio-app/share/icons/hicolor/scalable/apps/folio-desktop.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/folio-desktop.svg"
 }
