@@ -18,6 +18,7 @@ icons = [
     "../../packaging/icons/32x32.png",
     "../../packaging/icons/128x128.png",
     "../../packaging/icons/256x256.png",
+    "../../packaging/icons/512x512.png",
     "../../packaging/icons/icon.ico",
 ]
 
@@ -56,6 +57,9 @@ rodio = { version = "0.20", default-features = false, features = ["wav"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [lints]
 workspace = true
