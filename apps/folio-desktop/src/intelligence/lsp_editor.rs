@@ -11,8 +11,8 @@ use folio_kernel::Severity;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
     CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, EditorState,
-    GutterDecoration, GutterDecorationCollection, HoverProvider, OverviewRulerDecoration,
-    OverviewRulerDecorationCollection, OverviewRulerLane, Rope, RopeExt as _,
+    HoverProvider, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
+    Rope, RopeExt as _,
 };
 use gpui_kit::{App, Entity, Result, Task, Window};
 use lsp_types::{
@@ -162,23 +162,19 @@ impl DocumentRangeSemanticTokensProvider for FolioLspEditorProvider {
 }
 
 /// Pushes unified diagnostics (Engine, Analyzer, and External LSP) into `EditorState`'s
-/// inline `DiagnosticSet`, overview ruler, and gutter decorations.
+/// inline `DiagnosticSet` and Zed-style overview ruler tick decorations.
 pub fn sync_unified_diagnostics_to_editor(
     editor: &Entity<EditorState>,
     doc_id: &str,
     items: &[UnifiedDiagnostic],
     cx: &mut App,
-) -> Option<(
-    OverviewRulerDecorationCollection,
-    GutterDecorationCollection,
-)> {
+) -> Option<OverviewRulerDecorationCollection> {
     editor.update(cx, |state, cx| {
         let danger = cx.theme().danger;
         let warning = cx.theme().warning;
         let info = cx.theme().info;
 
         let mut overview_marks = Vec::new();
-        let mut gutter_marks = Vec::new();
         let text = state.text().clone();
 
         if let Some(diag_set) = state.diagnostics_mut() {
@@ -199,22 +195,16 @@ pub fn sync_unified_diagnostics_to_editor(
                     item.end_col.saturating_sub(1),
                 );
                 let start_off = text.position_to_offset(&start);
-                let end_off = text.position_to_offset(&end).max(start_off);
                 let color = match item.severity {
                     Severity::Error => danger,
                     Severity::Warning => warning,
                     Severity::Info | Severity::Hint => info,
                 };
                 overview_marks.push(
-                    OverviewRulerDecoration::new(start_off..end_off)
+                    OverviewRulerDecoration::new(start_off..start_off)
                         .with_lane(OverviewRulerLane::Right)
                         .with_color(color),
                 );
-                if matches!(item.severity, Severity::Error | Severity::Warning) {
-                    gutter_marks.push(
-                        GutterDecoration::new(start_off..end_off).with_color(color),
-                    );
-                }
                 diag_set.push(Diagnostic {
                     range: Range::new(start, end),
                     severity: Some(severity),
@@ -226,7 +216,6 @@ pub fn sync_unified_diagnostics_to_editor(
         }
 
         let overview = state.create_overview_ruler_decorations_collection(overview_marks, cx);
-        let gutter = state.create_gutter_decorations_collection(gutter_marks, cx);
-        Some((overview, gutter))
+        Some(overview)
     })
 }

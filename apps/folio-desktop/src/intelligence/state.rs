@@ -326,13 +326,7 @@ impl FolioShell {
             .collect();
         for (pane_id, decos) in updates {
             if let Some(pe) = self.pane_editors.get_mut(&pane_id) {
-                if let Some((overview, gutter)) = decos {
-                    pe.overview_decos = Some(overview);
-                    pe.gutter_decos = Some(gutter);
-                } else {
-                    pe.overview_decos = None;
-                    pe.gutter_decos = None;
-                }
+                pe.overview_decos = decos;
             }
         }
     }
