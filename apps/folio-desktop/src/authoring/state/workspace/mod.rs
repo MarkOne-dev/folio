@@ -189,6 +189,22 @@ impl FolioShell {
         .detach();
     }
 
+    pub(crate) fn open_recent_workspace(
+        &mut self,
+        path: &Path,
+        in_new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_switcher_open = false;
+        if in_new_window {
+            crate::open_folio_window(Some(path.to_path_buf()), cx);
+        } else {
+            self.load_workspace(path, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn load_workspace(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(workspace) = Workspace::open(root) else {
             return;
@@ -263,6 +279,8 @@ impl FolioShell {
             .thread_store
             .register_workspace(workspace.root());
         self.agent_panel.thread_store.save_default();
+        self.config.general.record_recent_workspace(workspace.root());
+        let _ = self.config.save_global();
         self.agent_panel.attached_files.clear();
         self.workspace = Some(workspace);
         self.sync_active_engine_paths();

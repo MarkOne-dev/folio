@@ -7,6 +7,7 @@ use folio_settings::i18n::locales::keys;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteCommand {
     OpenFolder,
+    OpenRecentProjects,
     OpenInNewWindow,
     NewWindow,
     SaveDocument,
@@ -27,6 +28,7 @@ impl PaletteCommand {
     /// All available commands in display order.
     pub const ALL: &'static [Self] = &[
         Self::OpenFolder,
+        Self::OpenRecentProjects,
         Self::OpenInNewWindow,
         Self::NewWindow,
         Self::SaveDocument,
@@ -48,6 +50,7 @@ impl PaletteCommand {
     pub const fn id(self) -> &'static str {
         match self {
             Self::OpenFolder => "cmd:open-folder",
+            Self::OpenRecentProjects => "cmd:open-recent-projects",
             Self::OpenInNewWindow => "cmd:open-in-new-window",
             Self::NewWindow => "cmd:new-window",
             Self::SaveDocument => "cmd:save-document",
@@ -80,7 +83,8 @@ impl PaletteCommand {
             Self::OpenSettings => keys::SETTINGS_TITLE,
             Self::ToggleTheme => keys::SHELL_ACTION_TOGGLE_THEME,
             Self::SwitchLocale => keys::SHELL_ACTION_SWITCH_LOCALE,
-            Self::OpenInNewWindow
+            Self::OpenRecentProjects
+            | Self::OpenInNewWindow
             | Self::NewWindow
             | Self::ManageWorkspaceTrust
             | Self::ClearTrustedWorkspaces => keys::APP_NAME,
@@ -91,6 +95,7 @@ impl PaletteCommand {
     #[must_use]
     pub const fn static_label(self) -> Option<&'static str> {
         match self {
+            Self::OpenRecentProjects => Some("Open Recent Projects…"),
             Self::NewWindow => Some("New Window"),
             Self::OpenInNewWindow => Some("Open in New Window…"),
             Self::ManageWorkspaceTrust => Some("Workspace: Manage Trust / Restricted Mode"),

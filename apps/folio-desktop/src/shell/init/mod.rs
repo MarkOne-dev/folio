@@ -235,6 +235,7 @@ impl FolioShell {
             _font_filter_sub: ui.font_filter_sub,
             palette_open: false,
             app_menu_open: false,
+            project_switcher_open: false,
             settings_open: false,
             onboarding_open: !config.general.onboarding_completed,
             onboarding_splash: !config.general.onboarding_completed,

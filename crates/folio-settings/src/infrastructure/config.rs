@@ -84,6 +84,21 @@ pub struct GeneralConfig {
     /// Language/LSP keys dismissed with "Don't ask again" for missing-LSP prompts.
     #[serde(default)]
     pub ignored_lsp_suggestions: Vec<String>,
+    /// Ordered list of recently opened workspace directories (most recent first).
+    #[serde(default)]
+    pub recent_workspaces: Vec<PathBuf>,
+}
+
+impl GeneralConfig {
+    /// Maximum number of recent workspaces persisted in settings.
+    pub const MAX_RECENT_WORKSPACES: usize = 12;
+
+    /// Records `path` as the most recently opened workspace, deduplicating and capping the list.
+    pub fn record_recent_workspace(&mut self, path: &Path) {
+        self.recent_workspaces.retain(|existing| existing != path);
+        self.recent_workspaces.insert(0, path.to_path_buf());
+        self.recent_workspaces.truncate(Self::MAX_RECENT_WORKSPACES);
+    }
 }
 
 const fn default_true() -> bool {
@@ -106,6 +121,7 @@ impl Default for GeneralConfig {
             trust_all_workspaces: false,
             suggest_missing_lsp: true,
             ignored_lsp_suggestions: Vec::new(),
+            recent_workspaces: Vec::new(),
         }
     }
 }
@@ -679,5 +695,32 @@ impl PdfProjectConfig {
         let encoded = toml::to_string_pretty(self)?;
         fs::write(path, encoded)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_recent_workspace_deduplicates_moves_to_front_and_caps() {
+        let mut general = GeneralConfig::default();
+        for idx in 0..15 {
+            general.record_recent_workspace(Path::new(&format!("/tmp/ws-{idx}")));
+        }
+        assert_eq!(general.recent_workspaces.len(), GeneralConfig::MAX_RECENT_WORKSPACES);
+        assert_eq!(general.recent_workspaces[0], PathBuf::from("/tmp/ws-14"));
+
+        general.record_recent_workspace(Path::new("/tmp/ws-10"));
+        assert_eq!(general.recent_workspaces.len(), GeneralConfig::MAX_RECENT_WORKSPACES);
+        assert_eq!(general.recent_workspaces[0], PathBuf::from("/tmp/ws-10"));
+        assert_eq!(
+            general
+                .recent_workspaces
+                .iter()
+                .filter(|p| *p == Path::new("/tmp/ws-10"))
+                .count(),
+            1
+        );
     }
 }
