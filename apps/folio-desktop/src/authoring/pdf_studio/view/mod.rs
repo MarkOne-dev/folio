@@ -262,55 +262,6 @@ pub fn render_pdf_studio<V: 'static>(
                             ),
                         )
                 }))
-                .children(state.status_note.as_ref().map(|note| {
-                    let exported_path = state.last_exported_path.clone();
-                    div()
-                        .w_full()
-                        .v_flex()
-                        .gap_1p5()
-                        .p_2()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().success.opacity(0.08))
-                        .border_1()
-                        .border_color(cx.theme().success.opacity(0.35))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().success)
-                                .child(SharedString::from(note.clone())),
-                        )
-                        .children(exported_path.map(|path| {
-                            let open_url = format!("file://{}", path.display());
-                            let folder_url = path.parent().map_or_else(
-                                || open_url.clone(),
-                                |p| format!("file://{}", p.display()),
-                            );
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    Button::new("pdf-open-exported")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(LucideIcon::ExternalLink)
-                                        .label("Open PDF")
-                                        .on_click(move |_, _, app| {
-                                            app.open_url(&open_url);
-                                        }),
-                                )
-                                .child(
-                                    Button::new("pdf-reveal-exported")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(LucideIcon::FolderOpen)
-                                        .label("Folder")
-                                        .on_click(move |_, _, app| {
-                                            app.open_url(&folder_url);
-                                        }),
-                                )
-                        }))
-                }))
                 .children(
                     state
                         .exporting
