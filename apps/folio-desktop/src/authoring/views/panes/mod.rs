@@ -376,12 +376,11 @@ impl FolioShell {
                                         editor_ref.range_to_bounds(&(end_off..end_off))?;
                                     let input_bounds = editor_ref.input_bounds();
                                     let line_h = editor_ref.line_height().unwrap_or(px(20.0));
-                                    let end_x =
-                                        end_bounds.origin.x - input_bounds.origin.x + px(30.0);
-                                    let end_y = end_bounds.origin.y - input_bounds.origin.y;
-                                    let avail_w = input_bounds.size.width - end_x - px(16.0);
-                                    if end_y < px(0.0)
-                                        || end_y + line_h > input_bounds.size.height
+                                    let anchor_x = end_bounds.origin.x + px(30.0);
+                                    let anchor_y = end_bounds.origin.y;
+                                    let avail_w = input_bounds.right() - anchor_x - px(16.0);
+                                    if anchor_y < input_bounds.top()
+                                        || anchor_y + line_h > input_bounds.bottom()
                                         || avail_w < px(110.0)
                                     {
                                         return None;
@@ -398,9 +397,6 @@ impl FolioShell {
                                             |f| SharedString::from(f.to_owned()),
                                         );
                                     let blame_el = div()
-                                        .absolute()
-                                        .top(end_y)
-                                        .left(end_x)
                                         .max_w(avail_w)
                                         .h(line_h)
                                         .h_flex()
@@ -423,7 +419,12 @@ impl FolioShell {
                                                     blame.author, blame.relative_time
                                                 ))),
                                         );
-                                    Some(blame_el)
+                                    Some(
+                                        gpui_kit::anchored()
+                                            .position(gpui_kit::point(anchor_x, anchor_y))
+                                            .anchor(gpui_kit::Anchor::TopLeft)
+                                            .child(blame_el),
+                                    )
                                 })
                                 .flatten();
                             div()
