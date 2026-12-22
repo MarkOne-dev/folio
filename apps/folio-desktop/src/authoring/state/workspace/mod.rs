@@ -134,8 +134,36 @@ impl FolioShell {
         }
     }
 
+    pub(crate) fn prompt_open_folder(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_folder_and_open(false, window, cx);
+    }
+
+    pub(crate) fn prompt_open_folder_new_window(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_folder_and_open(true, window, cx);
+    }
+
     #[expect(clippy::unused_self)]
-    pub(crate) fn prompt_open_folder(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_window(&mut self, _: &ClickEvent, cx: &mut Context<Self>) {
+        crate::open_folio_window(None, cx);
+    }
+
+    #[expect(clippy::unused_self)]
+    fn prompt_folder_and_open(
+        &mut self,
+        in_new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -151,7 +179,11 @@ impl FolioShell {
                 return;
             };
             let _ = this.update_in(cx, |shell, window, cx| {
-                shell.load_workspace(&root, window, cx);
+                if in_new_window {
+                    crate::open_folio_window(Some(root), cx);
+                } else {
+                    shell.load_workspace(&root, window, cx);
+                }
             });
         })
         .detach();

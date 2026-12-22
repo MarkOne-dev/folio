@@ -79,6 +79,10 @@ impl FolioShell {
         let dummy = ClickEvent::default();
         match command {
             PaletteCommand::OpenFolder => self.prompt_open_folder(&dummy, window, cx),
+            PaletteCommand::OpenInNewWindow => {
+                self.prompt_open_folder_new_window(&dummy, window, cx);
+            }
+            PaletteCommand::NewWindow => self.open_new_window(&dummy, cx),
             PaletteCommand::SaveDocument => self.save_active_document(&dummy, window, cx),
             PaletteCommand::ToggleSidebar => self.toggle_sidebar(&dummy, window, cx),
             PaletteCommand::TogglePreview => self.toggle_preview(&dummy, window, cx),
@@ -203,7 +207,9 @@ impl FolioShell {
                             shortcut: &'static str,
                             this: &Self,
                             cx: &mut Context<Self>| {
-            let label = this.t(&LocalizedMessage::new(cmd.label_key()));
+            let label = cmd
+                .static_label()
+                .map_or_else(|| this.t(&LocalizedMessage::new(cmd.label_key())), gpui_kit::SharedString::from);
             menu.child(
                 div()
                     .id(ElementId::Name(elem_id.into()))
@@ -257,6 +263,22 @@ impl FolioShell {
             PaletteCommand::OpenFolder,
             "app-menu:open-folder",
             "Ctrl-O",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::OpenInNewWindow,
+            "app-menu:open-in-new-window",
+            "",
+            self,
+            cx,
+        );
+        menu = add_cmd_item(
+            menu,
+            PaletteCommand::NewWindow,
+            "app-menu:new-window",
+            "",
             self,
             cx,
         );

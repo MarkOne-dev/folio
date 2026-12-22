@@ -7,6 +7,8 @@ use folio_settings::i18n::locales::keys;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteCommand {
     OpenFolder,
+    OpenInNewWindow,
+    NewWindow,
     SaveDocument,
     ToggleSidebar,
     TogglePreview,
@@ -25,6 +27,8 @@ impl PaletteCommand {
     /// All available commands in display order.
     pub const ALL: &'static [Self] = &[
         Self::OpenFolder,
+        Self::OpenInNewWindow,
+        Self::NewWindow,
         Self::SaveDocument,
         Self::ToggleSidebar,
         Self::TogglePreview,
@@ -44,6 +48,8 @@ impl PaletteCommand {
     pub const fn id(self) -> &'static str {
         match self {
             Self::OpenFolder => "cmd:open-folder",
+            Self::OpenInNewWindow => "cmd:open-in-new-window",
+            Self::NewWindow => "cmd:new-window",
             Self::SaveDocument => "cmd:save-document",
             Self::ToggleSidebar => "cmd:toggle-sidebar",
             Self::TogglePreview => "cmd:toggle-preview",
@@ -74,7 +80,10 @@ impl PaletteCommand {
             Self::OpenSettings => keys::SETTINGS_TITLE,
             Self::ToggleTheme => keys::SHELL_ACTION_TOGGLE_THEME,
             Self::SwitchLocale => keys::SHELL_ACTION_SWITCH_LOCALE,
-            Self::ManageWorkspaceTrust | Self::ClearTrustedWorkspaces => keys::APP_NAME,
+            Self::OpenInNewWindow
+            | Self::NewWindow
+            | Self::ManageWorkspaceTrust
+            | Self::ClearTrustedWorkspaces => keys::APP_NAME,
         }
     }
 
@@ -82,6 +91,8 @@ impl PaletteCommand {
     #[must_use]
     pub const fn static_label(self) -> Option<&'static str> {
         match self {
+            Self::NewWindow => Some("New Window"),
+            Self::OpenInNewWindow => Some("Open in New Window…"),
             Self::ManageWorkspaceTrust => Some("Workspace: Manage Trust / Restricted Mode"),
             Self::ClearTrustedWorkspaces => Some("Workspace: Clear Trusted Workspaces"),
             _ => None,
