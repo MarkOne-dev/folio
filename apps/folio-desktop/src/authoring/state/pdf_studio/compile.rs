@@ -342,7 +342,7 @@ impl FolioShell {
         cx.notify();
     }
 
-    pub(crate) fn export_pdf_studio(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn export_pdf_studio(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.pdf_studio.exporting {
             return;
         }
@@ -381,7 +381,7 @@ impl FolioShell {
         let config = self.pdf_studio.config.clone();
         let receiver = cx.prompt_for_new_path(&default_dir, Some(&default_name));
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(dest))) = receiver.await else {
                 return;
             };
@@ -418,17 +418,23 @@ impl FolioShell {
                 .await;
             drop(progress_ticker);
 
-            let _ = this.update(cx, |shell, cx| {
+            let _ = this.update_in(cx, |shell, window, cx| {
                 shell.pdf_studio.exporting = false;
                 shell.pdf_studio.export_progress_pct = None;
                 shell.pdf_studio.export_stage = None;
                 match result {
                     Ok(()) => {
                         shell.pdf_studio.error = None;
+                        shell.pdf_studio.status_note = None;
                         shell.pdf_studio.last_exported_path = Some(dest_for_msg.clone());
                         let msg = shell.t(&LocalizedMessage::new(keys::PDF_EXPORT_SUCCESS)
                             .with_arg("path", dest_for_msg.to_string_lossy().into_owned()));
-                        shell.pdf_studio.status_note = Some(msg.to_string());
+                        Self::push_pdf_export_notification(
+                            &dest_for_msg,
+                            msg.to_string(),
+                            window,
+                            cx,
+                        );
                     }
                     Err(err) => {
                         shell.pdf_studio.error = Some(err);
@@ -438,6 +444,64 @@ impl FolioShell {
             });
         })
         .detach();
+    }
+
+    fn push_pdf_export_notification(
+        dest: &std::path::Path,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::assets::IconName as LucideIcon;
+        use gpui_kit::component::Sizable as _;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::notification::{Notification, NotificationType};
+        use gpui_kit::gpui::{Anchor, IntoElement as _};
+
+        struct PdfExportNotification;
+
+        let open_url = format!("file://{}", dest.display());
+        let folder_url = dest.parent().map_or_else(
+            || open_url.clone(),
+            |p| format!("file://{}", p.display()),
+        );
+
+        let notification = Notification::new()
+            .id::<PdfExportNotification>()
+            .with_type(NotificationType::Success)
+            .placement(Anchor::BottomRight)
+            .autohide(false)
+            .title("PDF Exported")
+            .message(message)
+            .content(move |_, _, cx| {
+                let url = folder_url.clone();
+                let notif_entity = cx.entity();
+                Button::new("pdf-export-notif-folder")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::FolderOpen)
+                    .label("Folder")
+                    .on_click(move |_, win, app| {
+                        app.open_url(&url);
+                        notif_entity.update(app, |notif, cx| notif.dismiss(win, cx));
+                    })
+                    .into_any_element()
+            })
+            .action(move |_, _, cx| {
+                let url = open_url.clone();
+                let notif_entity = cx.entity();
+                Button::new("pdf-export-notif-open")
+                    .primary()
+                    .icon(LucideIcon::ExternalLink)
+                    .label("Open PDF")
+                    .on_click(move |_, win, app| {
+                        app.open_url(&url);
+                        notif_entity.update(app, |notif, cx| notif.dismiss(win, cx));
+                    })
+            });
+
+        window.push_notification(notification, cx);
     }
 
     fn spawn_pdf_export_ticker(
