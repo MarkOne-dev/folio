@@ -124,6 +124,10 @@ pub struct PdfStudioState {
     pub compiling: bool,
     /// Background PDF export in progress.
     pub exporting: bool,
+    /// Current PDF export percentage (`0.0..=100.0`) while exporting.
+    pub export_progress_pct: Option<f32>,
+    /// Current human-readable PDF export stage while exporting.
+    pub export_stage: Option<String>,
     /// Last successfully exported PDF path (used for quick open / reveal actions).
     pub last_exported_path: Option<PathBuf>,
     /// Compiled paged document kept for on-demand page rasterization.

@@ -11,6 +11,7 @@ use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
@@ -310,6 +311,37 @@ pub fn render_pdf_studio<V: 'static>(
                                 )
                         }))
                 }))
+                .children(
+                    state
+                        .exporting
+                        .then_some(state.export_progress_pct)
+                        .flatten()
+                        .map(|pct| {
+                            let export_phase = state
+                                .export_stage
+                                .as_deref()
+                                .unwrap_or("Exporting PDF…");
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(SharedString::from(export_phase.to_owned()))
+                                        .child(SharedString::from(format!("{pct:.0}%"))),
+                                )
+                                .child(
+                                    Progress::new("pdf-export-progress")
+                                        .xsmall()
+                                        .value(pct)
+                                        .color(cx.theme().primary),
+                                )
+                        }),
+                )
                 .child(
                     Button::new("pdf-studio-export")
                         .primary()
@@ -318,7 +350,8 @@ pub fn render_pdf_studio<V: 'static>(
                         .loading(state.exporting)
                         .disabled(!any_included || state.compiling || state.exporting)
                         .label(if state.exporting {
-                            SharedString::from("Exporting…")
+                            let pct = state.export_progress_pct.unwrap_or(0.0);
+                            SharedString::from(format!("Exporting {pct:.0}%…"))
                         } else {
                             labels.export_label.clone()
                         })

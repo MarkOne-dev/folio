@@ -385,15 +385,21 @@ impl FolioShell {
             let Ok(Ok(Some(dest))) = receiver.await else {
                 return;
             };
+            let progress_pct = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(15));
+            let progress_bg = std::sync::Arc::clone(&progress_pct);
             let _ = this.update(cx, |shell, cx| {
                 shell.pdf_studio.exporting = true;
+                shell.pdf_studio.export_progress_pct = Some(15.0);
+                shell.pdf_studio.export_stage = Some("Preparing document…".to_owned());
                 shell.pdf_studio.error = None;
                 cx.notify();
             });
+            let progress_ticker = Self::spawn_pdf_export_ticker(this.clone(), &progress_pct, cx);
             let dest_for_msg = dest.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    progress_bg.store(35, std::sync::atomic::Ordering::Relaxed);
                     let bytes = if uses_typst_bundle {
                         export_bundle_items_pdf(engine.as_ref(), &items, &config, &resolver)
                             .map_err(|err| err.to_string())?
@@ -404,13 +410,18 @@ impl FolioShell {
                     } else {
                         unreachable!()
                     };
+                    progress_bg.store(92, std::sync::atomic::Ordering::Relaxed);
                     std::fs::write(&dest, bytes).map_err(|err| err.to_string())?;
+                    progress_bg.store(100, std::sync::atomic::Ordering::Relaxed);
                     Ok::<(), String>(())
                 })
                 .await;
+            drop(progress_ticker);
 
             let _ = this.update(cx, |shell, cx| {
                 shell.pdf_studio.exporting = false;
+                shell.pdf_studio.export_progress_pct = None;
+                shell.pdf_studio.export_stage = None;
                 match result {
                     Ok(()) => {
                         shell.pdf_studio.error = None;
@@ -427,6 +438,47 @@ impl FolioShell {
             });
         })
         .detach();
+    }
+
+    fn spawn_pdf_export_ticker(
+        shell_entity: gpui_kit::WeakEntity<Self>,
+        progress_pct: &std::sync::Arc<std::sync::atomic::AtomicU8>,
+        cx: &gpui_kit::AsyncApp,
+    ) -> gpui_kit::Task<()> {
+        let ticker_pct = std::sync::Arc::clone(progress_pct);
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(120))
+                    .await;
+                let current = ticker_pct.load(std::sync::atomic::Ordering::Relaxed);
+                if (35..85).contains(&current) {
+                    let next = current.saturating_add(4).min(85);
+                    ticker_pct.store(next, std::sync::atomic::Ordering::Relaxed);
+                }
+                let latest = ticker_pct.load(std::sync::atomic::Ordering::Relaxed);
+                let stage = if latest >= 90 {
+                    "Writing PDF file…"
+                } else if latest >= 35 {
+                    "Compiling PDF…"
+                } else {
+                    "Preparing document…"
+                };
+                if shell_entity
+                    .update(cx, |shell, cx| {
+                        if !shell.pdf_studio.exporting {
+                            return;
+                        }
+                        shell.pdf_studio.export_progress_pct = Some(f32::from(latest));
+                        shell.pdf_studio.export_stage = Some(stage.to_owned());
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
     }
 
     /// Toggles the Google Docs-style document outline sidebar in PDF Studio.
