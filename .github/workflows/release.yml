@@ -1,0 +1,158 @@
+name: Release Installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-package:
+    name: Package ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            formats: deb,rpm,appimage
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            formats: deb,rpm,appimage
+          - name: macos-aarch64
+            os: macos-14
+            target: aarch64-apple-darwin
+            formats: dmg
+          - name: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            formats: dmg
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            formats: nsis,msi
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libvulkan-dev \
+            libssl-dev \
+            libasound2-dev \
+            libfontconfig1-dev \
+            patchelf \
+            rpm
+
+      - name: Install cargo-packager
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
+
+      - name: Build release binary
+        run: cargo build --release -p folio-desktop --target ${{ matrix.target }}
+
+      - name: Create Linux portable tarball (Zed-style)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="${{ matrix.target == 'aarch64-unknown-linux-gnu' && 'aarch64' || 'x86_64' }}"
+          stage="dist/folio-app"
+          mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps" "dist/out"
+          cp "target/${{ matrix.target }}/release/folio-desktop" "$stage/bin/folio-desktop"
+          cp "packaging/linux/folio.desktop" "$stage/share/applications/folio.desktop"
+          cp "packaging/icons/folio.svg" "$stage/share/icons/hicolor/scalable/apps/folio.svg"
+          tar -C dist -czf "dist/out/folio-linux-${arch}.tar.gz" folio-app
+
+      - name: Build platform installers with cargo-packager
+        working-directory: apps/folio-desktop
+        run: cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }}
+
+      - name: Collect installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/out
+          find target/${{ matrix.target }}/release -maxdepth 4 -type f \
+            \( -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.exe" -o -name "*.msi" \) \
+            -exec cp -v {} dist/out/ \; || true
+          ls -la dist/out/
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.name }}
+          path: dist/out/*
+
+  publish-release:
+    needs: build-and-package
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare Arch PKGBUILD and SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          raw_tag="${{ github.event.inputs.tag || github.ref_name }}"
+          pkgver="${raw_tag#v}"
+          cd release-assets
+          sha_x64="$(sha256sum folio-linux-x86_64.tar.gz | awk '{print $1}')"
+          sha_arm="$(sha256sum folio-linux-aarch64.tar.gz | awk '{print $1}')"
+          cp ../packaging/arch/PKGBUILD ./PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${pkgver}/" ./PKGBUILD
+          sed -i "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${sha_x64}')/" ./PKGBUILD
+          sed -i "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${sha_arm}')/" ./PKGBUILD
+          cp ../script/install.sh ./install.sh
+          sha256sum * > SHA256SUMS.txt
+          ls -la
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
