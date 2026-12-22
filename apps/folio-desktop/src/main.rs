@@ -24,17 +24,31 @@ fn main() {
             keybindings::register_default_keybindings(cx);
             extensions::syntax_theme::register_extra_languages();
 
-            let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.0), px(600.0))),
-                titlebar: Some(gpui_kit::component::TitleBar::title_bar_options()),
-                ..WindowOptions::default()
-            };
-
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| FolioShell::new(window, cx))
-            })
-            .detach_and_log_err(cx);
+            open_folio_window(None, cx);
         });
+}
+
+/// Opens a new Folio window, optionally loading an initial workspace folder.
+pub(crate) fn open_folio_window(
+    initial_workspace: Option<std::path::PathBuf>,
+    cx: &mut gpui_kit::App,
+) {
+    let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(960.0), px(600.0))),
+        titlebar: Some(gpui_kit::component::TitleBar::title_bar_options()),
+        ..WindowOptions::default()
+    };
+
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            let mut shell = FolioShell::new(window, cx);
+            if let Some(root) = initial_workspace {
+                shell.load_workspace(&root, window, cx);
+            }
+            shell
+        })
+    })
+    .detach_and_log_err(cx);
 }
