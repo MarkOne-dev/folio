@@ -235,7 +235,6 @@ impl FolioShell {
                     editor,
                     _sub: sub,
                     overview_decos: None,
-                    gutter_decos: None,
                 }
             });
 
