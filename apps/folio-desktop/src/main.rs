@@ -38,6 +38,7 @@ pub(crate) fn open_folio_window(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(960.0), px(600.0))),
+        app_id: Some("folio-desktop".to_owned()),
         ..gpui_kit::component::TitleBar::window_options()
     };
 
