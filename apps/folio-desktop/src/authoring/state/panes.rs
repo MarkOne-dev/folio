@@ -225,15 +225,27 @@ impl FolioShell {
                     window,
                     move |this, entity, event: &InputEvent, window, cx| {
                         if matches!(event, InputEvent::Change) && !this.syncing_editor {
+                            if let Some(doc_id) = this
+                                .pane_editors
+                                .get(&pane_id)
+                                .and_then(|pe| pe.doc_id.as_ref())
+                                .map(|id| id.as_str().to_owned())
+                            {
+                                this.invalidate_blame_for_doc(&doc_id);
+                            }
                             let text = entity.read(cx).value().to_string();
                             this.on_editor_changed(pane_id, &text, window, cx);
                         }
                     },
                 );
+                let blame_sub = cx.observe(&editor, move |this, _entity, cx| {
+                    this.schedule_blame_refresh(pane_id, cx);
+                });
                 PaneEditor {
                     doc_id: None,
                     editor,
                     _sub: sub,
+                    _blame_sub: blame_sub,
                     overview_decos: None,
                 }
             });

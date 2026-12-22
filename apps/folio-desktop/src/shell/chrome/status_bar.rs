@@ -36,6 +36,30 @@ impl FolioShell {
             self.t(&LocalizedMessage::new(keys::SHELL_STATUS_READY))
         };
         let format_label: Option<SharedString> = self.active_format_label().map(Into::into);
+        let blame_badge = || {
+            if !self.config.general.inline_blame_enabled {
+                return None;
+            }
+            let active_doc = self.active_doc()?;
+            let blame = self
+                .active_blame
+                .as_ref()
+                .filter(|b| b.doc_id == active_doc.as_str())?;
+            let label = format!("{}, {}", blame.author, blame.relative_time);
+            let tooltip = if blame.uncommitted {
+                "Uncommitted changes on this line".to_owned()
+            } else {
+                format!("{} ({})", blame.summary, blame.short_sha)
+            };
+            Some(
+                Button::new("status-bar-git-blame")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::GitCommitHorizontal)
+                    .label(SharedString::from(label))
+                    .tooltip(tooltip),
+            )
+        };
         let diag_count = self.unified_diagnostics().len();
         let git_count = self.git_change_count();
         let explorer_active = self.sidebar_open && self.sidebar_mode == SidebarMode::Explorer;
@@ -207,7 +231,8 @@ impl FolioShell {
                     .gap_3()
                     .child(tools_dock)
                     .child(state_label)
-                    .children(format_label),
+                    .children(format_label)
+                    .children(blame_badge()),
                 div()
                     .h_flex()
                     .items_center()
@@ -221,7 +246,8 @@ impl FolioShell {
                     .gap_3()
                     .children(agent_dock_btns)
                     .child(state_label)
-                    .children(format_label),
+                    .children(format_label)
+                    .children(blame_badge()),
                 tools_dock,
             ),
         };

@@ -280,6 +280,21 @@ pub struct CommitDetail {
     pub patch: String,
 }
 
+/// Blame attribution for a single `1`-based source line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    /// `1`-based line number in the current file.
+    pub line: u32,
+    /// Full 40-character commit SHA (all zeroes when uncommitted).
+    pub commit_hash: String,
+    /// Commit author display name.
+    pub author: String,
+    /// Author timestamp in Unix seconds.
+    pub author_time_unix: i64,
+    /// First line of the commit message.
+    pub summary: String,
+}
+
 /// Contract for version control backends (Git CLI today, optional `gix` later).
 pub trait VcsProvider: Send + Sync {
     /// Returns the current branch and changed files for `repo_root`.
@@ -426,6 +441,18 @@ pub trait VcsProvider: Send + Sync {
         let _ = repo_root;
         Err(VcsError::CommandFailed {
             message: "uncommit_last not supported".to_owned(),
+        })
+    }
+
+    /// Returns line-by-line blame attribution for `relative_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VcsError`] if running `git blame` fails.
+    fn blame_file(&self, repo_root: &Path, relative_path: &Path) -> Result<Vec<BlameLine>, VcsError> {
+        let _ = (repo_root, relative_path);
+        Err(VcsError::CommandFailed {
+            message: "blame_file not supported".to_owned(),
         })
     }
 
