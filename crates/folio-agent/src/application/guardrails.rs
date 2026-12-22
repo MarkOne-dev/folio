@@ -103,15 +103,15 @@ pub fn build_structure_repair_prompt_for_locale(
     let report = inspect_workspace_structure(workspace_root);
     let mut prompt = match locale {
         PromptLocale::En => String::from(
-            "Folio detected workspace structure issues that violate `.folio/config.toml` / `AGENTS.md`.\n\
-             Migrate and repair this project to match Folio's directory architecture:\n\
+            "Use the `folio-project-migration` skill (`.agents/skills/folio-project-migration/SKILL.md`) and follow `.folio/config.toml` / `AGENTS.md`.\n\
+             Folio detected workspace structure issues. Migrate and repair this project to match Folio's directory architecture:\n\
              1. Keep `.folio/config.toml` as the single source of truth for entrypoints.\n\
              2. Keep global styling in the single centralized design file (never in chapters).\n\
              3. Keep `markdown/` and engine directories (`typst/`, `latex/`, `quarto/`) separated.\n",
         ),
         PromptLocale::Es => String::from(
-            "Folio detectó problemas en la estructura del proyecto que no cumplen `.folio/config.toml` / `AGENTS.md`.\n\
-             Migra y repara este proyecto para que siga la arquitectura de directorios de Folio:\n\
+            "Usa la skill `folio-project-migration` (`.agents/skills/folio-project-migration/SKILL.md`) y sigue `.folio/config.toml` / `AGENTS.md`.\n\
+             Folio detectó problemas en la estructura del proyecto. Migra y repara este proyecto para que siga la arquitectura de directorios de Folio:\n\
              1. Mantén `.folio/config.toml` como fuente única de verdad para los archivos de entrada.\n\
              2. Mantén los estilos globales en un único archivo de diseño centralizado (nunca en capítulos).\n\
              3. Mantén separados `markdown/` y los directorios del motor (`typst/`, `latex/`, `quarto/`).\n",
@@ -350,8 +350,10 @@ mod tests {
         assert!(adapt.contains(".agents/skills/typst/SKILL.md"));
         let adapt_es = build_adapt_skill_prompt_for_locale(&temp, "typst", PromptLocale::Es);
         let spanish_repair = build_structure_repair_prompt_for_locale(&temp, PromptLocale::Es);
+        assert!(spanish_repair.contains("folio-project-migration"));
         assert!(spanish_repair.contains("arquitectura de directorios de Folio"));
         let english_repair = build_structure_repair_prompt_for_locale(&temp, PromptLocale::En);
+        assert!(english_repair.contains("folio-project-migration"));
         assert!(english_repair.contains("Folio's directory architecture"));
         assert!(adapt_es.contains("folio-skill-adapter"));
         assert!(adapt_es.contains("frontmatter YAML"));
