@@ -99,7 +99,25 @@ jobs:
 
       - name: Build platform installers with cargo-packager
         working-directory: apps/folio-desktop
-        run: cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          max_attempts=1
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            max_attempts=3
+          fi
+          attempt=1
+          while true; do
+            if cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }}; then
+              break
+            fi
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              exit 1
+            fi
+            echo "cargo-packager failed (attempt $attempt/$max_attempts); retrying in 5s..."
+            attempt=$((attempt + 1))
+            sleep 5
+          done
 
       - name: Collect installers
         shell: bash
@@ -107,7 +125,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/out
           find target/${{ matrix.target }}/release -maxdepth 4 -type f \
-            \( -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.exe" -o -name "*.msi" \) \
+            \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*-setup.exe" -o -name "*.msi" \) \
             -exec cp -v {} dist/out/ \; || true
           ls -la dist/out/
 
@@ -130,20 +148,11 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Prepare Arch PKGBUILD and SHA256SUMS
+      - name: Generate SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
-          raw_tag="${{ github.event.inputs.tag || github.ref_name }}"
-          pkgver="${raw_tag#v}"
           cd release-assets
-          sha_x64="$(sha256sum folio-linux-x86_64.tar.gz | awk '{print $1}')"
-          sha_arm="$(sha256sum folio-linux-aarch64.tar.gz | awk '{print $1}')"
-          cp ../packaging/arch/PKGBUILD ./PKGBUILD
-          sed -i "s/^pkgver=.*/pkgver=${pkgver}/" ./PKGBUILD
-          sed -i "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${sha_x64}')/" ./PKGBUILD
-          sed -i "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${sha_arm}')/" ./PKGBUILD
-          cp ../script/install.sh ./install.sh
           sha256sum * > SHA256SUMS.txt
           ls -la
 

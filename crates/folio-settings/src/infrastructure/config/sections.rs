@@ -83,6 +83,9 @@ pub struct GeneralConfig {
     /// Title-bar window controls placement policy (`auto`, `right`, `left`, `off`).
     #[serde(default)]
     pub window_controls_layout: WindowControlsLayout,
+    /// Check GitHub Releases automatically in the background for newer Folio versions.
+    #[serde(default = "default_true")]
+    pub auto_update_enabled: bool,
 }
 
 impl GeneralConfig {
@@ -120,6 +123,7 @@ impl Default for GeneralConfig {
             recent_workspaces: Vec::new(),
             inline_blame_enabled: true,
             window_controls_layout: WindowControlsLayout::default(),
+            auto_update_enabled: true,
         }
     }
 }

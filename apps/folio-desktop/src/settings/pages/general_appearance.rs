@@ -169,6 +169,24 @@ impl FolioShell {
                                 "startup",
                                 "restore",
                             ]),
+                            SettingItem::new(
+                                "Check for updates automatically",
+                                bind_switch(
+                                    &shell,
+                                    |this| this.config.general.auto_update_enabled,
+                                    |this, checked, _| {
+                                        this.config.general.auto_update_enabled = checked;
+                                    },
+                                )
+                                .default_value(true),
+                            )
+                            .description("Automatically check GitHub Releases for newer Folio versions.")
+                            .keywords([
+                                "update",
+                                "updates",
+                                "release",
+                                "version",
+                            ]),
                         ]),
                 );
 
