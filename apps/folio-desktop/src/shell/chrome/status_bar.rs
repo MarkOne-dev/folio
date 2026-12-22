@@ -55,7 +55,7 @@ impl FolioShell {
                 Button::new("status-bar-git-blame")
                     .ghost()
                     .xsmall()
-                    .icon(LucideIcon::GitCommitHorizontal)
+                    .icon(LucideIcon::GitBranch)
                     .label(SharedString::from(label))
                     .tooltip(tooltip),
             )
