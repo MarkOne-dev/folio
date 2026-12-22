@@ -13,7 +13,7 @@ product_name = "Folio"
 identifier = "dev.markone.folio"
 authors = ["MarkOne-dev"]
 category = "DeveloperTool"
-short_description = "Desktop IDE for Typst, LaTeX, and Markdown"
+description = "Desktop IDE for Typst, LaTeX, and Markdown"
 icons = [
     "../../packaging/icons/32x32.png",
     "../../packaging/icons/128x128.png",
