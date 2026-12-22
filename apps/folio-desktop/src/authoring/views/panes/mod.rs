@@ -362,40 +362,54 @@ impl FolioShell {
                                 .flatten();
                             let inline_blame = (is_focused && self.config.general.inline_blame_enabled)
                                 .then(|| {
+                                    use gpui_kit::component::input::RopeExt as _;
+
                                     let editor_ref = pe.editor.read(cx);
-                                    let cursor_line_1 = editor_ref.cursor_position().line.saturating_add(1);
+                                    let cursor_pos = editor_ref.cursor_position();
+                                    let cursor_line_1 = cursor_pos.line.saturating_add(1);
                                     let blame = self.active_blame.as_ref().filter(|b| {
                                         b.doc_id == doc_id.as_str() && b.line_1 == cursor_line_1
                                     })?;
+                                    let end_off =
+                                        editor_ref.text().line_end_offset(cursor_pos.line as usize);
+                                    let end_bounds =
+                                        editor_ref.range_to_bounds(&(end_off..end_off))?;
+                                    let input_bounds = editor_ref.input_bounds();
                                     let line_h = editor_ref.line_height().unwrap_or(px(20.0));
-                                    let scroll_y = editor_ref.scroll_offset().y;
-                                    #[expect(clippy::cast_precision_loss)]
-                                    let row_y = scroll_y + line_h * (blame.line_1.saturating_sub(1) as f32);
-                                    if row_y < px(0.0) {
+                                    let end_x =
+                                        end_bounds.origin.x - input_bounds.origin.x + px(18.0);
+                                    let end_y = end_bounds.origin.y - input_bounds.origin.y;
+                                    let avail_w = input_bounds.size.width - end_x - px(16.0);
+                                    if end_y < px(0.0)
+                                        || end_y + line_h > input_bounds.size.height
+                                        || avail_w < px(110.0)
+                                    {
                                         return None;
                                     }
                                     Some(
                                         div()
                                             .absolute()
-                                            .top(row_y)
-                                            .right_6()
+                                            .top(end_y)
+                                            .left(end_x)
+                                            .max_w(avail_w)
                                             .h(line_h)
                                             .h_flex()
                                             .items_center()
                                             .gap_1p5()
-                                            .px_2()
-                                            .rounded(cx.theme().radius)
-                                            .bg(cx.theme().background.opacity(0.85))
                                             .text_xs()
-                                            .text_color(cx.theme().muted_foreground.opacity(0.72))
+                                            .text_color(cx.theme().muted_foreground.opacity(0.65))
                                             .child(
                                                 Icon::new(LucideIcon::GitCommitHorizontal)
                                                     .size_3(),
                                             )
-                                            .child(SharedString::from(format!(
-                                                "{}, {}",
-                                                blame.author, blame.relative_time
-                                            ))),
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .child(SharedString::from(format!(
+                                                        "{}, {}",
+                                                        blame.author, blame.relative_time
+                                                    ))),
+                                            ),
                                     )
                                 })
                                 .flatten();

@@ -8,7 +8,22 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const BLAME_DEBOUNCE_MS: u64 = 350;
+const MAX_BLAME_CACHE_FILES: usize = 32;
 const UNCOMMITTED_HASH: &str = "0000000000000000000000000000000000000000";
+
+/// O(1) fast-path lookup (with O(log n) binary-search fallback) in sorted `git blame` output.
+fn lookup_blame_line(lines: &[BlameLine], line_1: u32) -> Option<&BlameLine> {
+    let idx = usize::try_from(line_1.saturating_sub(1)).ok()?;
+    if let Some(entry) = lines.get(idx)
+        && entry.line == line_1
+    {
+        return Some(entry);
+    }
+    lines
+        .binary_search_by_key(&line_1, |entry| entry.line)
+        .ok()
+        .and_then(|found| lines.get(found))
+}
 
 /// Resolved blame metadata for the currently focused editor line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,9 +149,7 @@ impl FolioShell {
 
         if let Some(lines) = self.blame_cache.get(&doc_id) {
             let now = current_unix_secs();
-            let next = lines
-                .iter()
-                .find(|entry| entry.line == line_1)
+            let next = lookup_blame_line(lines, line_1)
                 .map(|entry| ActiveBlameInfo::from_blame_line(doc_id, entry, now));
             if self.active_blame != next {
                 self.active_blame = next;
@@ -163,10 +176,14 @@ impl FolioShell {
             };
             let _ = this.update(cx, |shell, cx| {
                 let now = current_unix_secs();
-                let next = lines
-                    .iter()
-                    .find(|entry| entry.line == line_1)
+                let next = lookup_blame_line(&lines, line_1)
                     .map(|entry| ActiveBlameInfo::from_blame_line(doc_id.clone(), entry, now));
+                if shell.blame_cache.len() >= MAX_BLAME_CACHE_FILES
+                    && !shell.blame_cache.contains_key(&doc_id)
+                    && let Some(evict_key) = shell.blame_cache.keys().next().cloned()
+                {
+                    shell.blame_cache.remove(&evict_key);
+                }
                 shell.blame_cache.insert(doc_id, lines);
                 if shell.blame_target.as_ref().is_some_and(|(_, l)| *l == line_1)
                     && shell.active_blame != next
