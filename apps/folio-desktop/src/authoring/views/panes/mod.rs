@@ -388,15 +388,25 @@ impl FolioShell {
                                     }
                                     let blame_font_px =
                                         f32::from(self.config.editor.font_size_px).max(11.0);
-                                    let mut blame_el = div()
+                                    let blame_font = self
+                                        .config
+                                        .editor
+                                        .font_family
+                                        .as_deref()
+                                        .map_or_else(
+                                            || cx.theme().mono_font_family.clone(),
+                                            |f| SharedString::from(f.to_owned()),
+                                        );
+                                    let blame_el = div()
                                         .absolute()
-                                        .top(end_y + px(2.0))
+                                        .top(end_y + px(4.0))
                                         .left(end_x)
                                         .max_w(avail_w)
                                         .h(line_h)
                                         .h_flex()
                                         .items_center()
                                         .gap_1p5()
+                                        .font_family(blame_font)
                                         .text_size(px(blame_font_px))
                                         .text_color(cx.theme().muted_foreground.opacity(0.85))
                                         .child(
@@ -410,9 +420,6 @@ impl FolioShell {
                                                     blame.author, blame.relative_time
                                                 ))),
                                         );
-                                    if let Some(ref family) = self.config.editor.font_family {
-                                        blame_el = blame_el.font_family(family.clone());
-                                    }
                                     Some(blame_el)
                                 })
                                 .flatten();
