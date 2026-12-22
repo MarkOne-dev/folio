@@ -387,23 +387,20 @@ impl FolioShell {
                                         return None;
                                     }
                                     let blame_font_px =
-                                        (f32::from(self.config.editor.font_size_px) - 1.0)
-                                            .max(11.0);
+                                        f32::from(self.config.editor.font_size_px).max(11.0);
                                     let mut blame_el = div()
                                         .absolute()
-                                        .top(end_y)
+                                        .top(end_y + px(2.0))
                                         .left(end_x)
                                         .max_w(avail_w)
                                         .h(line_h)
-                                        .line_height(line_h)
                                         .h_flex()
                                         .items_center()
                                         .gap_1p5()
                                         .text_size(px(blame_font_px))
-                                        .text_color(cx.theme().muted_foreground.opacity(0.88))
+                                        .text_color(cx.theme().muted_foreground.opacity(0.85))
                                         .child(
-                                            Icon::new(LucideIcon::GitCommitHorizontal)
-                                                .size(px(14.0)),
+                                            Icon::new(LucideIcon::GitBranch).size(px(13.0)),
                                         )
                                         .child(
                                             div()
