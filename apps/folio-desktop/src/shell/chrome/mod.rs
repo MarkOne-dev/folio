@@ -211,49 +211,7 @@ impl FolioShell {
                                 .as_ref()
                                 .map(|_| self.render_title_bar_trust_badge(cx)),
                         )
-                        .children(self.git_branch.as_deref().map(|branch| {
-                            let branch_name = branch.to_owned();
-                            let pending_changes = self.git_change_count();
-                            let switch_label =
-                                self.t(&LocalizedMessage::new(keys::GIT_BRANCH_SWITCH));
-                            HoverCard::new("titlebar-branch-hover")
-                                .anchor(Anchor::BottomLeft)
-                                .open_delay(Duration::from_millis(350))
-                                .close_delay(Duration::from_millis(150))
-                                .trigger(
-                                    Button::new("titlebar-branch-switcher")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(LucideIcon::GitBranch)
-                                        .label(SharedString::from(branch_name.clone()))
-                                        .on_click(cx.listener(Self::open_branch_switcher)),
-                                )
-                                .content(move |_, _, cx| {
-                                    div()
-                                        .v_flex()
-                                        .gap_1()
-                                        .min_w(px(180.0))
-                                        .child(
-                                            div()
-                                                .h_flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(cx.theme().popover_foreground)
-                                                .child(Icon::new(LucideIcon::GitBranch).xsmall())
-                                                .child(branch_name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!(
-                                                    "{pending_changes} pending change(s) · {switch_label}"
-                                                )),
-                                        )
-                                })
-                        })),
+                        .children(self.render_title_bar_branch_switcher(cx)),
                 )
                 .child(
                     div()
@@ -266,6 +224,51 @@ impl FolioShell {
                             this.child(render_custom_window_controls(window, false, cx))
                         }),
                 ),
+        )
+    }
+
+    fn render_title_bar_branch_switcher(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let branch_name = self.git_branch.as_deref()?.to_owned();
+        let pending_changes = self.git_change_count();
+        let switch_label = self.t(&LocalizedMessage::new(keys::GIT_BRANCH_SWITCH));
+        Some(
+            HoverCard::new("titlebar-branch-hover")
+                .anchor(Anchor::BottomLeft)
+                .open_delay(Duration::from_millis(350))
+                .close_delay(Duration::from_millis(150))
+                .trigger(
+                    Button::new("titlebar-branch-switcher")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::GitBranch)
+                        .label(SharedString::from(branch_name.clone()))
+                        .on_click(cx.listener(Self::open_branch_switcher)),
+                )
+                .content(move |_, _, cx| {
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .min_w(px(180.0))
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().popover_foreground)
+                                .child(Icon::new(LucideIcon::GitBranch).xsmall())
+                                .child(branch_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{pending_changes} pending change(s) · {switch_label}"
+                                )),
+                        )
+                }),
         )
     }
 }
@@ -337,12 +340,12 @@ fn render_window_control_button(kind: WindowControlKind, cx: &App) -> impl IntoE
         ),
     };
 
-    let hover_bg = if is_close {
+    let hover_background = if is_close {
         cx.theme().danger
     } else {
         cx.theme().secondary_hover
     };
-    let hover_fg = if is_close {
+    let hover_text = if is_close {
         cx.theme().danger_foreground
     } else {
         cx.theme().secondary_foreground
@@ -362,8 +365,8 @@ fn render_window_control_button(kind: WindowControlKind, cx: &App) -> impl IntoE
         .justify_center()
         .items_center()
         .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-        .active(move |style| style.bg(active_bg).text_color(hover_fg))
+        .hover(move |style| style.bg(hover_background).text_color(hover_text))
+        .active(move |style| style.bg(active_bg).text_color(hover_text))
         .child(Icon::new(icon).small());
 
     if cfg!(target_os = "windows") {
