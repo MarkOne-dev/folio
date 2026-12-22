@@ -105,6 +105,22 @@ impl FolioShell {
                             .default_value(true),
                         ),
                         SettingItem::new(
+                            "Inline Git Blame",
+                            bind_switch(
+                                &shell,
+                                |this| this.config.general.inline_blame_enabled,
+                                |this, checked, _| {
+                                    this.config.general.inline_blame_enabled = checked;
+                                    if !checked {
+                                        this.active_blame = None;
+                                        this.blame_target = None;
+                                    }
+                                },
+                            )
+                            .default_value(true),
+                        )
+                        .description("Show author and relative commit age on the active cursor line and status bar"),
+                        SettingItem::new(
                             self.t(&LocalizedMessage::new(keys::SETTINGS_GIT_DEFAULT_DIFF_MODE)),
                             bind_dropdown_ctx(
                                 &shell,
