@@ -246,6 +246,7 @@ pub struct FolioShell {
     pub(crate) _font_filter_sub: Subscription,
     pub(crate) palette_open: bool,
     pub(crate) app_menu_open: bool,
+    pub(crate) project_switcher_open: bool,
     pub(crate) settings_open: bool,
     pub(crate) onboarding_open: bool,
     pub(crate) onboarding_splash: bool,

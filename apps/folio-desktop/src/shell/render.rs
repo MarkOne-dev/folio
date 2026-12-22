@@ -185,6 +185,9 @@ impl Render for FolioShell {
         let app_menu = self
             .app_menu_open
             .then(|| self.render_app_menu(cx).into_any_element());
+        let project_switcher = self
+            .project_switcher_open
+            .then(|| self.render_project_switcher(cx).into_any_element());
         let palette = self
             .palette_open
             .then(|| self.render_command_palette(cx).into_any_element());
@@ -488,6 +491,9 @@ impl Render for FolioShell {
             .on_action(cx.listener(|this, _: &crate::keybindings::OpenCommandPalette, win, cx| {
                 this.open_palette(&gpui_kit::gpui::ClickEvent::default(), win, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::keybindings::OpenRecentProjects, win, cx| {
+                this.toggle_project_switcher(&gpui_kit::gpui::ClickEvent::default(), win, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::keybindings::ToggleProjectSearch, win, cx| {
                 this.show_search(&gpui_kit::gpui::ClickEvent::default(), win, cx);
             }))
@@ -541,6 +547,7 @@ impl Render for FolioShell {
             .child(div().flex_1().min_h_0().overflow_hidden().child(main_area))
             .children((!self.onboarding_open).then_some(status_bar))
             .children(app_menu)
+            .children(project_switcher)
             .children(explorer_context_menu)
             .children(palette)
             .children(branch_switcher)

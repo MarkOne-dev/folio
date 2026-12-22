@@ -170,12 +170,15 @@ impl FolioShell {
                                 .label(app_name)
                                 .on_click(cx.listener(Self::toggle_app_menu)),
                         )
-                        .children(workspace_name.map(|name| {
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(name)
-                        }))
+                        .child(
+                            Button::new("titlebar-project-switcher")
+                                .ghost()
+                                .xsmall()
+                                .selected(self.project_switcher_open)
+                                .label(workspace_name.unwrap_or_else(|| SharedString::from("Open Project…")))
+                                .tooltip("Open Recent Projects (Ctrl-Alt-O)")
+                                .on_click(cx.listener(Self::toggle_project_switcher)),
+                        )
                         .children(
                             self.workspace
                                 .as_ref()

@@ -7,6 +7,7 @@ actions!(
     [
         SaveActiveDocument,
         OpenCommandPalette,
+        OpenRecentProjects,
         ToggleProjectSearch,
         FindInFile,
         CloseActiveTab,
@@ -31,6 +32,8 @@ pub fn register_default_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
         KeyBinding::new("ctrl-p", OpenCommandPalette, None),
         KeyBinding::new("cmd-p", OpenCommandPalette, None),
+        KeyBinding::new("ctrl-alt-o", OpenRecentProjects, None),
+        KeyBinding::new("cmd-alt-o", OpenRecentProjects, None),
         KeyBinding::new("ctrl-shift-f", ToggleProjectSearch, None),
         KeyBinding::new("cmd-shift-f", ToggleProjectSearch, None),
         KeyBinding::new("ctrl-f", FindInFile, None),
