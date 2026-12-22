@@ -108,8 +108,10 @@ mod tests;
 
 pub use markdown::{
     MarkdownSegment, TypstBlockRender, extract_remote_image_urls, is_centered_html,
-    parse_markdown_segments, resolve_markdown_image_path, strip_pandoc_image_attrs,
+    parse_markdown_segments, resolve_markdown_image_path,
 };
+#[cfg(test)]
+pub use markdown::strip_pandoc_image_attrs;
 pub use render::render_preview_pane;
 
 /// Shared click callback type used by preview header controls.
