@@ -55,7 +55,9 @@ use crate::authoring::pane_tree::{DropPlacement, PaneId, PaneTab, PaneTree};
 use crate::authoring::pdf_studio::PdfStudioState;
 use crate::authoring::preview::{PreviewContent, TypstBlockRender};
 use crate::avatars::AvatarEntry;
-use crate::intelligence::diagnostics_panel::{DiagnosticRow, render_diagnostics_panel};
+use crate::intelligence::diagnostics_panel::{
+    DiagnosticRow, DiagnosticsFilter, render_diagnostics_panel,
+};
 use crate::vcs::{ActiveDiff, CommitDiffStatus, GitChartKind, GitSidebarTab};
 
 #[path = "../settings/mod.rs"]
@@ -88,6 +90,9 @@ pub struct FolioShell {
     pub(crate) sidebar_mode: SidebarMode,
     pub(crate) preview_open: bool,
     pub(crate) diagnostics_open: bool,
+    pub(crate) diagnostics_filter: DiagnosticsFilter,
+    pub(crate) diagnostics_active_file_only: bool,
+    pub(crate) diagnostics_collapsed_files: std::collections::HashSet<String>,
     pub(crate) new_project_open: bool,
     pub(crate) template_registry: TemplateRegistry,
     pub(crate) new_project_name_input: Entity<InputState>,

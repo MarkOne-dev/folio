@@ -59,23 +59,66 @@ impl Render for FolioShell {
         };
 
         let diagnostics_panel = (self.diagnostics_open && !self.terminal_open).then(|| {
+            use crate::intelligence::diagnostics_panel::{
+                DiagnosticFilterCb, DiagnosticJumpCb, DiagnosticScopeCb, DiagnosticSendCb,
+                DiagnosticToggleFileCb, DiagnosticsPanelProps,
+            };
+
             let rows: Vec<DiagnosticRow> = self
                 .unified_diagnostics()
                 .iter()
                 .map(DiagnosticRow::from_unified)
                 .collect();
-            let shell_entity = cx.entity();
-            let on_send: crate::intelligence::diagnostics_panel::DiagnosticSendCb =
-                std::rc::Rc::new(move |text, win, app| {
-                    shell_entity.update(app, |this, cx| {
-                        this.send_diagnostics_to_active_agent(&text, win, cx);
-                    });
+            let active_doc_id = self
+                .pane_tree
+                .focused()
+                .and_then(|id| self.pane_tree.active_tab_of(id))
+                .map(|tab| tab.document_id().as_str().to_owned());
+
+            let shell_send = cx.entity();
+            let on_send: DiagnosticSendCb = std::rc::Rc::new(move |text, win, app| {
+                shell_send.update(app, |this, cx| {
+                    this.send_diagnostics_to_active_agent(&text, win, cx);
                 });
+            });
+            let shell_jump = cx.entity();
+            let on_jump: DiagnosticJumpCb = std::rc::Rc::new(move |doc_id, line, col, win, app| {
+                shell_jump.update(app, |this, cx| {
+                    this.jump_to_diagnostic(doc_id, line, col, win, cx);
+                });
+            });
+            let shell_filter = cx.entity();
+            let on_filter: DiagnosticFilterCb = std::rc::Rc::new(move |filter, _, app| {
+                shell_filter.update(app, |this, cx| {
+                    this.set_diagnostics_filter(filter, cx);
+                });
+            });
+            let shell_scope = cx.entity();
+            let on_toggle_active_file: DiagnosticScopeCb = std::rc::Rc::new(move |_, app| {
+                shell_scope.update(app, FolioShell::toggle_diagnostics_active_file_only);
+            });
+            let shell_file = cx.entity();
+            let on_toggle_file: DiagnosticToggleFileCb = std::rc::Rc::new(move |doc_id, _, app| {
+                shell_file.update(app, |this, cx| {
+                    this.toggle_diagnostics_file_collapsed(doc_id, cx);
+                });
+            });
+
             render_diagnostics_panel(
-                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
-                self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
-                rows,
-                on_send,
+                DiagnosticsPanelProps {
+                    title: self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_TITLE)),
+                    empty_label: self.t(&LocalizedMessage::new(keys::DIAGNOSTICS_EMPTY)),
+                    rows,
+                    filter: self.diagnostics_filter,
+                    active_file_only: self.diagnostics_active_file_only,
+                    active_doc_id,
+                    collapsed_files: self.diagnostics_collapsed_files.clone(),
+                    on_filter,
+                    on_toggle_active_file,
+                    on_toggle_file,
+                    on_jump,
+                    on_send_to_agent: on_send,
+                },
                 cx.listener(Self::toggle_diagnostics),
                 cx,
             )

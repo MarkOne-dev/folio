@@ -30,6 +30,56 @@ impl FolioShell {
         cx.notify();
     }
 
+    pub(crate) fn set_diagnostics_filter(
+        &mut self,
+        filter: crate::intelligence::diagnostics_panel::DiagnosticsFilter,
+        cx: &mut Context<Self>,
+    ) {
+        self.diagnostics_filter = filter;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_diagnostics_active_file_only(&mut self, cx: &mut Context<Self>) {
+        self.diagnostics_active_file_only = !self.diagnostics_active_file_only;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_diagnostics_file_collapsed(
+        &mut self,
+        doc_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.diagnostics_collapsed_files.remove(doc_id) {
+            self.diagnostics_collapsed_files.insert(doc_id.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn jump_to_diagnostic(
+        &mut self,
+        doc_id: &str,
+        line: u32,
+        col: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_document_path(Path::new(doc_id), window, cx);
+        if let Some(pane_id) = self.pane_tree.focused()
+            && let Some(pe) = self.pane_editors.get(&pane_id)
+        {
+            pe.editor.update(cx, |state, cx| {
+                state.set_cursor_position(
+                    gpui_kit::component::input::Position::new(
+                        line.saturating_sub(1),
+                        col.saturating_sub(1),
+                    ),
+                    window,
+                    cx,
+                );
+            });
+        }
+    }
+
     pub(crate) fn ensure_lsp_animation_ticker(&mut self, cx: &mut Context<Self>) {
         if self.lsp_anim_task.is_some() {
             return;
