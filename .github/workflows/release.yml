@@ -26,11 +26,11 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            formats: deb,appimage
+            formats: deb
           - name: linux-aarch64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            formats: deb,appimage
+            formats: deb
           - name: macos-aarch64
             os: macos-15
             target: aarch64-apple-darwin
@@ -94,7 +94,7 @@ jobs:
           mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps" "dist/out"
           cp "target/${{ matrix.target }}/release/folio-desktop" "$stage/bin/folio-desktop"
           cp "packaging/linux/folio.desktop" "$stage/share/applications/folio.desktop"
-          cp "packaging/icons/folio.svg" "$stage/share/icons/hicolor/scalable/apps/folio.svg"
+          cp "packaging/icons/folio.svg" "$stage/share/icons/hicolor/scalable/apps/folio-desktop.svg"
           tar -C dist -czf "dist/out/folio-linux-${arch}.tar.gz" folio-app
 
       - name: Build platform installers with cargo-packager
