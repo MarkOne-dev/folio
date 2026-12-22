@@ -273,7 +273,7 @@ impl FolioShell {
         cx.notify();
     }
 
-    fn dispatch_prompt_to_active_agent(
+    pub(crate) fn dispatch_prompt_to_active_agent(
         &mut self,
         prompt: String,
         active_skill: Option<String>,

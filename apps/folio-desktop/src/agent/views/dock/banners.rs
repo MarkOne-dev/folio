@@ -3,16 +3,20 @@
 use crate::agent::AgentSettingsTab;
 use crate::shell::FolioShell;
 use crate::shell::settings::views::SettingsCategory;
+use folio_agent::application::guardrails::{
+    PromptLocale, build_structure_repair_prompt_for_locale,
+};
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_settings::i18n::LocalizedMessage;
 use folio_settings::i18n::locales::keys;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::gpui::{
-    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -489,6 +493,17 @@ impl FolioShell {
                         )
                     })
                     .child(
+                        Button::new("migration-banner-copy-prompt")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(LucideIcon::Copy).xsmall())
+                            .label("Copy Prompt")
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                let shell_entity = cx.entity();
+                                open_migration_prompt_dialog(shell_entity, window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("migration-banner-fix-agent")
                             .outline()
                             .xsmall()
@@ -519,4 +534,164 @@ impl FolioShell {
                     ),
             )
     }
+}
+
+fn migration_locale_btn(
+    id: &'static str,
+    label: &'static str,
+    target: PromptLocale,
+    active: PromptLocale,
+    shell_entity: Entity<FolioShell>,
+) -> impl IntoElement {
+    let btn = Button::new(id).xsmall().label(label);
+    let btn = if active == target {
+        btn.primary()
+    } else {
+        btn.outline()
+    };
+    btn.on_click(move |_, window, cx| {
+        shell_entity.update(cx, |shell, cx| {
+            shell.adapt_prompt_locale = target;
+            cx.notify();
+        });
+        window.refresh();
+    })
+}
+
+#[expect(clippy::too_many_lines)]
+fn open_migration_prompt_dialog(
+    shell_for_dialog: Entity<FolioShell>,
+    window: &mut gpui_kit::gpui::Window,
+    cx: &mut gpui_kit::App,
+) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let shell = shell_for_dialog.clone();
+        let this = shell.read(cx);
+        let locale = this.adapt_prompt_locale;
+        let ws_root = this
+            .workspace
+            .as_ref()
+            .map_or_else(std::path::PathBuf::new, |w| w.root().to_path_buf());
+        let prompt_text = build_structure_repair_prompt_for_locale(&ws_root, locale);
+        let prompt_copy = prompt_text.clone();
+        let prompt_send = prompt_text.clone();
+        let shell_send = shell.clone();
+        let english_btn = migration_locale_btn(
+            "migration-dialog-en",
+            "EN",
+            PromptLocale::En,
+            locale,
+            shell.clone(),
+        );
+        let spanish_btn = migration_locale_btn(
+            "migration-dialog-es",
+            "ES",
+            PromptLocale::Es,
+            locale,
+            shell,
+        );
+        let title = match locale {
+            PromptLocale::En => "Migrate Project to Folio Architecture",
+            PromptLocale::Es => "Migrar proyecto a la arquitectura de Folio",
+        };
+        let hint = match locale {
+            PromptLocale::En => {
+                "Copy this prompt into any external agent, or send it directly:"
+            }
+            PromptLocale::Es => {
+                "Copia este prompt para pegarlo en cualquier agente, o envíalo directo:"
+            }
+        };
+        let copy_label = match locale {
+            PromptLocale::En => "Copy",
+            PromptLocale::Es => "Copiar",
+        };
+        let send_label = match locale {
+            PromptLocale::En => "Send to Agent",
+            PromptLocale::Es => "Enviar al Agente",
+        };
+
+        dialog
+            .w(px(560.0))
+            .title(title)
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(hint),
+                            )
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(english_btn)
+                                    .child(spanish_btn),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_h(px(280.0))
+                            .overflow_y_scrollbar()
+                            .p_3()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(prompt_text),
+                    ),
+            )
+            .footer(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("migration-dialog-copy")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(LucideIcon::Copy).xsmall())
+                            .label(copy_label)
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    prompt_copy.clone(),
+                                ));
+                                window.close_dialog(cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("migration-dialog-send")
+                            .primary()
+                            .small()
+                            .icon(Icon::new(LucideIcon::Wrench).xsmall())
+                            .label(send_label)
+                            .on_click(move |_, window, cx| {
+                                let prompt = prompt_send.clone();
+                                shell_send.update(cx, |shell, cx| {
+                                    shell.dispatch_prompt_to_active_agent(
+                                        prompt,
+                                        Some("folio-project-migration".to_owned()),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
+    });
 }
