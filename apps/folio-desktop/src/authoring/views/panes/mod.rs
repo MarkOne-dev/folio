@@ -377,7 +377,7 @@ impl FolioShell {
                                     let input_bounds = editor_ref.input_bounds();
                                     let line_h = editor_ref.line_height().unwrap_or(px(20.0));
                                     let end_x =
-                                        end_bounds.origin.x - input_bounds.origin.x + px(18.0);
+                                        end_bounds.origin.x - input_bounds.origin.x + px(30.0);
                                     let end_y = end_bounds.origin.y - input_bounds.origin.y;
                                     let avail_w = input_bounds.size.width - end_x - px(16.0);
                                     if end_y < px(0.0)
@@ -386,31 +386,37 @@ impl FolioShell {
                                     {
                                         return None;
                                     }
-                                    Some(
-                                        div()
-                                            .absolute()
-                                            .top(end_y)
-                                            .left(end_x)
-                                            .max_w(avail_w)
-                                            .h(line_h)
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground.opacity(0.65))
-                                            .child(
-                                                Icon::new(LucideIcon::GitCommitHorizontal)
-                                                    .size_3(),
-                                            )
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .child(SharedString::from(format!(
-                                                        "{}, {}",
-                                                        blame.author, blame.relative_time
-                                                    ))),
-                                            ),
-                                    )
+                                    let blame_font_px =
+                                        (f32::from(self.config.editor.font_size_px) - 1.0)
+                                            .max(11.0);
+                                    let mut blame_el = div()
+                                        .absolute()
+                                        .top(end_y)
+                                        .left(end_x)
+                                        .max_w(avail_w)
+                                        .h(line_h)
+                                        .line_height(line_h)
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_size(px(blame_font_px))
+                                        .text_color(cx.theme().muted_foreground.opacity(0.88))
+                                        .child(
+                                            Icon::new(LucideIcon::GitCommitHorizontal)
+                                                .size(px(14.0)),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .child(SharedString::from(format!(
+                                                    "{}, {}",
+                                                    blame.author, blame.relative_time
+                                                ))),
+                                        );
+                                    if let Some(ref family) = self.config.editor.font_family {
+                                        blame_el = blame_el.font_family(family.clone());
+                                    }
+                                    Some(blame_el)
                                 })
                                 .flatten();
                             div()
