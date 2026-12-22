@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Folio
+GenericName=Document IDE
+Comment=High-performance desktop IDE for Typst, LaTeX, Markdown, and technical writing
+Exec=folio %F
+Icon=folio
+Terminal=false
+Categories=Development;Office;TextEditor;Publishing;
+Keywords=typst;latex;markdown;editor;writing;pdf;
+StartupNotify=true
+StartupWMClass=folio-desktop
+MimeType=text/plain;text/markdown;text/x-tex;

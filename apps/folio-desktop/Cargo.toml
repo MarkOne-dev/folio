@@ -5,6 +5,27 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+description = "High-performance desktop IDE for Typst, LaTeX, Markdown, and technical writing"
+repository = "https://github.com/MarkOne-dev/folio"
+
+[package.metadata.packager]
+product_name = "Folio"
+identifier = "dev.markone.folio"
+authors = ["MarkOne-dev"]
+category = "DeveloperTool"
+short_description = "Desktop IDE for Typst, LaTeX, and Markdown"
+icons = [
+    "../../packaging/icons/32x32.png",
+    "../../packaging/icons/128x128.png",
+    "../../packaging/icons/256x256.png",
+    "../../packaging/icons/icon.ico",
+]
+
+[package.metadata.packager.linux]
+desktop_template = "../../packaging/linux/folio.desktop"
+
+[package.metadata.packager.nsis]
+installer_icon = "../../packaging/icons/icon.ico"
 
 [features]
 default = []
