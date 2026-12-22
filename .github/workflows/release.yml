@@ -26,11 +26,11 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            formats: deb,rpm,appimage
+            formats: deb,appimage
           - name: linux-aarch64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            formats: deb,rpm,appimage
+            formats: deb,appimage
           - name: macos-aarch64
             os: macos-15
             target: aarch64-apple-darwin
@@ -42,7 +42,7 @@ jobs:
           - name: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            formats: nsis,msi
+            formats: nsis,wix
 
     runs-on: ${{ matrix.os }}
 
@@ -74,8 +74,7 @@ jobs:
             libssl-dev \
             libasound2-dev \
             libfontconfig1-dev \
-            patchelf \
-            rpm
+            patchelf
 
       - name: Install cargo-packager
         uses: taiki-e/install-action@v2

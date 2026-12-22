@@ -21,7 +21,7 @@ icons = [
     "../../packaging/icons/icon.ico",
 ]
 
-[package.metadata.packager.linux]
+[package.metadata.packager.deb]
 desktop_template = "../../packaging/linux/folio.desktop"
 
 [package.metadata.packager.nsis]
