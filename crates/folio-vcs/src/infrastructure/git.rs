@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{
-    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, ContributorStat, FileDiff, FileStatus,
-    FileStatusEntry, PeriodChurnPoint, RepoInsights, RepoStatus, VcsError, VcsProvider,
+    BlameLine, BranchInfo, CommitDetail, CommitFileStat, CommitSummary, ContributorStat, FileDiff,
+    FileStatus, FileStatusEntry, PeriodChurnPoint, RepoInsights, RepoStatus, VcsError, VcsProvider,
 };
 
 /// [`VcsProvider`] implementation backed by the system `git` executable.
@@ -263,6 +263,12 @@ impl VcsProvider for GitCliProvider {
             ],
         )?;
         Ok(parse_repo_insights(&stdout, REC_MARKER, FIELD_SEP))
+    }
+
+    fn blame_file(&self, repo_root: &Path, relative_path: &Path) -> Result<Vec<BlameLine>, VcsError> {
+        let rel = relative_path.to_string_lossy();
+        let stdout = Self::run_git(repo_root, &["blame", "--line-porcelain", "--", rel.as_ref()])?;
+        Ok(parse_porcelain_blame(&stdout))
     }
 }
 
@@ -533,4 +539,88 @@ fn parse_numstat(output: &str) -> Vec<CommitFileStat> {
             })
         })
         .collect()
+}
+
+fn parse_porcelain_blame(output: &str) -> Vec<BlameLine> {
+    let mut lines = Vec::new();
+    let mut commit_hash = String::new();
+    let mut line_no: u32 = 0;
+    let mut author = String::new();
+    let mut author_time_unix: i64 = 0;
+    let mut summary = String::new();
+
+    for raw in output.lines() {
+        if raw.starts_with('\t') {
+            if line_no > 0 && !commit_hash.is_empty() {
+                lines.push(BlameLine {
+                    line: line_no,
+                    commit_hash: commit_hash.clone(),
+                    author: author.clone(),
+                    author_time_unix,
+                    summary: summary.clone(),
+                });
+            }
+            commit_hash.clear();
+            line_no = 0;
+            author.clear();
+            author_time_unix = 0;
+            summary.clear();
+            continue;
+        }
+
+        if commit_hash.is_empty() {
+            let mut parts = raw.split_whitespace();
+            if let (Some(sha), Some(_orig), Some(final_line)) =
+                (parts.next(), parts.next(), parts.next())
+                && sha.len() == 40
+                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Ok(parsed_line) = final_line.parse::<u32>()
+            {
+                sha.clone_into(&mut commit_hash);
+                line_no = parsed_line;
+                continue;
+            }
+        }
+
+        if let Some(val) = raw.strip_prefix("author ") {
+            val.clone_into(&mut author);
+        } else if let Some(val) = raw.strip_prefix("author-time ") {
+            author_time_unix = val.trim().parse().unwrap_or(0);
+        } else if let Some(val) = raw.strip_prefix("summary ") {
+            val.clone_into(&mut summary);
+        }
+    }
+
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_porcelain_blame_extracts_committed_and_uncommitted_lines() {
+        let sample = "\
+0123456789abcdef0123456789abcdef01234567 1 1 1
+author MarkOne-dev
+author-time 1700000000
+summary feat: add cache ttl
+filename src/avatars.rs
+\tconst DISK_CACHE_TTL: u64 = 7;
+0000000000000000000000000000000000000000 2 2 1
+author Not Committed Yet
+author-time 1700003600
+summary Version of src/avatars.rs from worktree
+filename src/avatars.rs
+\tconst NEW_LINE: u64 = 1;
+";
+        let parsed = parse_porcelain_blame(sample);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].line, 1);
+        assert_eq!(parsed[0].author, "MarkOne-dev");
+        assert_eq!(parsed[0].author_time_unix, 1_700_000_000);
+        assert_eq!(parsed[0].summary, "feat: add cache ttl");
+        assert_eq!(parsed[1].line, 2);
+        assert_eq!(parsed[1].commit_hash, "0000000000000000000000000000000000000000");
+    }
 }

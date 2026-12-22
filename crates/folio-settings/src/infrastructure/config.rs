@@ -87,6 +87,9 @@ pub struct GeneralConfig {
     /// Ordered list of recently opened workspace directories (most recent first).
     #[serde(default)]
     pub recent_workspaces: Vec<PathBuf>,
+    /// Show Zed-style inline Git blame on the active cursor line and status bar.
+    #[serde(default = "default_true")]
+    pub inline_blame_enabled: bool,
 }
 
 impl GeneralConfig {
@@ -122,6 +125,7 @@ impl Default for GeneralConfig {
             suggest_missing_lsp: true,
             ignored_lsp_suggestions: Vec::new(),
             recent_workspaces: Vec::new(),
+            inline_blame_enabled: true,
         }
     }
 }

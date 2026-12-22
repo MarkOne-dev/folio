@@ -13,7 +13,7 @@ pub mod presentation;
 
 pub use application::{GraphEdge, GraphRow, layout_graph};
 pub use domain::{
-    BranchInfo, CommitDetail, CommitFileStat, CommitSummary, ContributorStat, FileDiff,
+    BlameLine, BranchInfo, CommitDetail, CommitFileStat, CommitSummary, ContributorStat, FileDiff,
     FileStatus, FileStatusEntry, PeriodChurnPoint, RepoInsights, RepoStatus, VcsError, VcsProvider,
 };
 pub use infrastructure::GitCliProvider;

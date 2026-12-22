@@ -360,6 +360,45 @@ impl FolioShell {
                             let prediction_card = is_focused
                                 .then(|| self.render_edit_prediction_card(doc_id, cx))
                                 .flatten();
+                            let inline_blame = (is_focused && self.config.general.inline_blame_enabled)
+                                .then(|| {
+                                    let editor_ref = pe.editor.read(cx);
+                                    let cursor_line_1 = editor_ref.cursor_position().line.saturating_add(1);
+                                    let blame = self.active_blame.as_ref().filter(|b| {
+                                        b.doc_id == doc_id.as_str() && b.line_1 == cursor_line_1
+                                    })?;
+                                    let line_h = editor_ref.line_height().unwrap_or(px(20.0));
+                                    let scroll_y = editor_ref.scroll_offset().y;
+                                    #[expect(clippy::cast_precision_loss)]
+                                    let row_y = scroll_y + line_h * (blame.line_1.saturating_sub(1) as f32);
+                                    if row_y < px(0.0) {
+                                        return None;
+                                    }
+                                    Some(
+                                        div()
+                                            .absolute()
+                                            .top(row_y)
+                                            .right_6()
+                                            .h(line_h)
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .px_2()
+                                            .rounded(cx.theme().radius)
+                                            .bg(cx.theme().background.opacity(0.85))
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground.opacity(0.72))
+                                            .child(
+                                                Icon::new(LucideIcon::GitCommitHorizontal)
+                                                    .size_3(),
+                                            )
+                                            .child(SharedString::from(format!(
+                                                "{}, {}",
+                                                blame.author, blame.relative_time
+                                            ))),
+                                    )
+                                })
+                                .flatten();
                             div()
                                 .relative()
                                 .size_full()
@@ -386,6 +425,7 @@ impl FolioShell {
                                     }
                                 }))
                                 .child(editor_el)
+                                .children(inline_blame)
                                 .children(prediction_card)
                                 .into_any_element()
                         } else {

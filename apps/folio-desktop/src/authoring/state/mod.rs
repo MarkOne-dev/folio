@@ -30,6 +30,7 @@ pub(crate) struct PaneEditor {
     pub(crate) doc_id: Option<DocumentId>,
     pub(crate) editor: Entity<EditorState>,
     pub(crate) _sub: Subscription,
+    pub(crate) _blame_sub: Subscription,
     pub(crate) overview_decos: Option<OverviewRulerDecorationCollection>,
 }
 
