@@ -399,7 +399,7 @@ impl FolioShell {
                                         );
                                     let blame_el = div()
                                         .absolute()
-                                        .top(end_y + px(4.0))
+                                        .top(end_y)
                                         .left(end_x)
                                         .max_w(avail_w)
                                         .h(line_h)
@@ -408,12 +408,15 @@ impl FolioShell {
                                         .gap_1p5()
                                         .font_family(blame_font)
                                         .text_size(px(blame_font_px))
+                                        .line_height(line_h)
                                         .text_color(cx.theme().muted_foreground.opacity(0.85))
                                         .child(
                                             Icon::new(LucideIcon::GitBranch).size(px(13.0)),
                                         )
                                         .child(
                                             div()
+                                                .h(line_h)
+                                                .line_height(line_h)
                                                 .truncate()
                                                 .child(SharedString::from(format!(
                                                     "{}, {}",
