@@ -46,11 +46,15 @@ mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APPS_DIR" "$ICONS_DIR"
 tar -xzf "$tmp_dir/folio.tar.gz" -C "$tmp_dir"
 cp -R "$tmp_dir/folio-app/." "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/bin/folio-desktop"
+ln -sf "$INSTALL_DIR/bin/folio-desktop" "$BIN_DIR/folio-desktop"
 ln -sf "$INSTALL_DIR/bin/folio-desktop" "$BIN_DIR/folio"
 
-cp "$INSTALL_DIR/share/applications/folio.desktop" "$APPS_DIR/folio.desktop"
-cp "$INSTALL_DIR/share/icons/hicolor/scalable/apps/folio.svg" "$ICONS_DIR/folio.svg"
+cp "$INSTALL_DIR/share/applications/folio.desktop" "$APPS_DIR/folio-desktop.desktop"
+cp "$INSTALL_DIR/share/icons/hicolor/scalable/apps/folio-desktop.svg" "$ICONS_DIR/folio-desktop.svg"
 
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 fi
