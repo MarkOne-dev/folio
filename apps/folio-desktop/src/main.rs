@@ -37,8 +37,7 @@ pub(crate) fn open_folio_window(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(960.0), px(600.0))),
-        titlebar: Some(gpui_kit::component::TitleBar::title_bar_options()),
-        ..WindowOptions::default()
+        ..gpui_kit::component::TitleBar::window_options()
     };
 
     gpui_kit::open_window(options, cx, move |window, cx| {

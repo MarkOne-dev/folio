@@ -6,7 +6,7 @@ use crate::shell::settings::views::{
     AppearanceSubSection, render_stepper_control, render_zed_section_header, render_zed_setting_row,
 };
 use crate::shell::FolioShell;
-use folio_settings::config::ThemePreference;
+use folio_settings::config::{ThemePreference, WindowControlsLayout};
 use folio_settings::i18n::LocalizedMessage;
 use folio_settings::i18n::locales::keys;
 use gpui_kit::base::{Selectable as _, StyledExt as _};
@@ -106,6 +106,43 @@ impl FolioShell {
                                     }
                                 })),
                         ),
+                    cx,
+                ))
+                .child(render_zed_setting_row(
+                    "app-window-controls",
+                    "Window Controls".into(),
+                    "Position of minimize, maximize, and close buttons on Windows and Linux (macOS uses native traffic lights).".into(),
+                    self.config.general.window_controls_layout != WindowControlsLayout::Auto,
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.config.general.window_controls_layout = WindowControlsLayout::Auto;
+                        this.persist_config();
+                        cx.notify();
+                    }))),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .children([
+                            ("Auto", WindowControlsLayout::Auto),
+                            ("Right", WindowControlsLayout::Right),
+                            ("Left", WindowControlsLayout::Left),
+                            ("Off", WindowControlsLayout::Off),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ix, (label, layout))| {
+                            let active = self.config.general.window_controls_layout == layout;
+                            Button::new(("app-window-controls", ix))
+                                .outline()
+                                .xsmall()
+                                .selected(active)
+                                .label(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.config.general.window_controls_layout = layout;
+                                    this.persist_config();
+                                    cx.notify();
+                                }))
+                        })),
                     cx,
                 ))
                 .child(self.render_theme_gallery(cx))

@@ -6,6 +6,7 @@ mod status_bar;
 
 use std::time::Duration;
 
+use folio_settings::config::WindowControlsLayout;
 use folio_settings::i18n::locales::keys;
 use folio_settings::i18n::LocalizedMessage;
 use gpui_kit::assets::IconName as LucideIcon;
@@ -15,9 +16,11 @@ use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, ClickEvent, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, px,
+    Anchor, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, WindowControlArea, div, px,
 };
 
 
@@ -134,7 +137,11 @@ impl FolioShell {
         }
     }
 
-    pub(crate) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_title_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let app_name = self.t(&LocalizedMessage::new(keys::APP_NAME));
         let workspace_name: Option<SharedString> = self
             .workspace
@@ -143,18 +150,38 @@ impl FolioShell {
             .map(|name| name.to_string_lossy().into_owned().into());
         let sidebar_tooltip = self.t(&LocalizedMessage::new(keys::SHELL_ACTION_TOGGLE_SIDEBAR));
 
-        TitleBar::new().child(
+        let layout = self.config.general.window_controls_layout;
+        let use_builtin_controls = cfg!(target_os = "macos") || layout == WindowControlsLayout::Auto;
+        let custom_controls_left =
+            !cfg!(target_os = "macos") && layout == WindowControlsLayout::Left;
+        let custom_controls_right =
+            !cfg!(target_os = "macos") && layout == WindowControlsLayout::Right;
+
+        TitleBar::new().window_controls(use_builtin_controls).child(
             div()
                 .w_full()
+                .h_full()
                 .h_flex()
                 .items_center()
                 .justify_between()
-                .px_2()
+                .when(!custom_controls_left && !custom_controls_right, |this| {
+                    this.px_2()
+                })
+                .when(custom_controls_left && !custom_controls_right, |this| {
+                    this.pr_2()
+                })
+                .when(custom_controls_right && !custom_controls_left, |this| {
+                    this.pl_2()
+                })
                 .child(
                     div()
                         .h_flex()
                         .items_center()
                         .gap_2()
+                        .when(custom_controls_left, |this| {
+                            this.h_full()
+                                .child(render_custom_window_controls(window, true, cx))
+                        })
                         .child(
                             Button::new("shell-toggle-sidebar")
                                 .ghost()
@@ -228,7 +255,134 @@ impl FolioShell {
                                 })
                         })),
                 )
-                .child(self.render_title_bar_actions(cx)),
+                .child(
+                    div()
+                        .h_full()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.render_title_bar_actions(cx))
+                        .when(custom_controls_right, |this| {
+                            this.child(render_custom_window_controls(window, false, cx))
+                        }),
+                ),
         )
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowControlKind {
+    Minimize,
+    MaximizeOrRestore(bool),
+    Close,
+}
+
+fn render_custom_window_controls(
+    window: &Window,
+    close_first: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let is_maximized = window.is_maximized();
+    let order = if close_first {
+        [
+            WindowControlKind::Close,
+            WindowControlKind::Minimize,
+            WindowControlKind::MaximizeOrRestore(is_maximized),
+        ]
+    } else {
+        [
+            WindowControlKind::Minimize,
+            WindowControlKind::MaximizeOrRestore(is_maximized),
+            WindowControlKind::Close,
+        ]
+    };
+
+    div()
+        .h_full()
+        .h_flex()
+        .items_center()
+        .flex_shrink_0()
+        .children(
+            order
+                .into_iter()
+                .map(|kind| render_window_control_button(kind, cx)),
+        )
+}
+
+fn render_window_control_button(kind: WindowControlKind, cx: &App) -> impl IntoElement {
+    let (id, icon, area, is_close) = match kind {
+        WindowControlKind::Minimize => (
+            "folio-window-minimize",
+            IconName::WindowMinimize,
+            WindowControlArea::Min,
+            false,
+        ),
+        WindowControlKind::MaximizeOrRestore(true) => (
+            "folio-window-restore",
+            IconName::WindowRestore,
+            WindowControlArea::Max,
+            false,
+        ),
+        WindowControlKind::MaximizeOrRestore(false) => (
+            "folio-window-maximize",
+            IconName::WindowMaximize,
+            WindowControlArea::Max,
+            false,
+        ),
+        WindowControlKind::Close => (
+            "folio-window-close",
+            IconName::WindowClose,
+            WindowControlArea::Close,
+            true,
+        ),
+    };
+
+    let hover_bg = if is_close {
+        cx.theme().danger
+    } else {
+        cx.theme().secondary_hover
+    };
+    let hover_fg = if is_close {
+        cx.theme().danger_foreground
+    } else {
+        cx.theme().secondary_foreground
+    };
+    let active_bg = if is_close {
+        cx.theme().danger_active
+    } else {
+        cx.theme().secondary_active
+    };
+
+    let mut el = div()
+        .id(id)
+        .flex()
+        .w(px(34.0))
+        .h_full()
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+        .active(move |style| style.bg(active_bg).text_color(hover_fg))
+        .child(Icon::new(icon).small());
+
+    if cfg!(target_os = "windows") {
+        el = el.window_control_area(area);
+    } else {
+        el = el
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                match kind {
+                    WindowControlKind::Minimize => window.minimize_window(),
+                    WindowControlKind::MaximizeOrRestore(_) => window.zoom_window(),
+                    WindowControlKind::Close => window.remove_window(),
+                }
+            });
+    }
+
+    el
 }

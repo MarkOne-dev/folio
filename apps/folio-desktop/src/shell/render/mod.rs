@@ -225,7 +225,7 @@ impl Render for FolioShell {
             center_and_agent
         };
 
-        let title_bar = self.render_title_bar(cx).into_any_element();
+        let title_bar = self.render_title_bar(window, cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
         let app_menu = self
             .app_menu_open
