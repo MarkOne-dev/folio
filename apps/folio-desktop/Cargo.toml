@@ -44,6 +44,7 @@ folio-intelligence.workspace = true
 folio-kernel.workspace = true
 folio-settings.workspace = true
 folio-terminal.workspace = true
+folio-updater.workspace = true
 folio-vcs.workspace = true
 gpui-kit.workspace = true
 hound = "3.5"

@@ -54,6 +54,9 @@ impl FolioShell {
         if shell.onboarding_splash {
             Self::start_onboarding_splash_timer(cx);
         }
+        if shell.config.general.auto_update_enabled {
+            Self::check_for_updates(false, window, cx);
+        }
         spawn_preview_scroll_sync_loop(cx);
 
         shell

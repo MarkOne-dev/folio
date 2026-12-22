@@ -2148,6 +2148,7 @@ dependencies = [
  "folio-kernel",
  "folio-settings",
  "folio-terminal",
+ "folio-updater",
  "folio-vcs",
  "gpui-kit",
  "hound",
@@ -2208,6 +2209,17 @@ version = "0.1.0"
 dependencies = [
  "folio-kernel",
  "serde",
+]
+
+[[package]]
+name = "folio-updater"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

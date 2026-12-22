@@ -17,6 +17,7 @@ folio-extensions = { path = "crates/folio-extensions" }
 folio-intelligence = { path = "crates/folio-intelligence" }
 folio-agent = { path = "crates/folio-agent" }
 folio-settings = { path = "crates/folio-settings" }
+folio-updater = { path = "crates/folio-updater" }
 folio-vcs = { path = "crates/folio-vcs" }
 alacritty_terminal = "0.26"
 dirs = "7"
