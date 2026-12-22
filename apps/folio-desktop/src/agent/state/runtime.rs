@@ -1,0 +1,466 @@
+//! Presentation/application state for the Agent bounded context.
+
+use crate::agent::panel::{AgentChatEntry, AgentThread};
+use crate::authoring::file_tree::FileTree;
+use crate::shell::FolioShell;
+use crate::vcs::ActiveDiff;
+use folio_agent::infrastructure::skills::{discover_skills, scaffold_migration_skill};
+use folio_agent::infrastructure::threads::{
+    PersistedThread, ThreadKind, detect_external_agents, now_epoch_secs, probe_cli_version,
+};
+use folio_agent::infrastructure::tools::{AgentMode, restore_checkpoint};
+use gpui_kit::component::diff::DiffFile;
+use gpui_kit::gpui::{ClickEvent, Context, Window};
+use std::path::{Path, PathBuf};
+
+use super::voice_mentions::build_simple_unified_diff;
+
+impl FolioShell {
+    pub(crate) fn toggle_agent_panel(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent_panel.open = !self.agent_panel.open;
+        if self.agent_panel.open
+            && let Some(ws) = &self.workspace
+        {
+            self.agent_panel.skills = discover_skills(ws.root());
+            self.refresh_external_agents(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_external_agents(&mut self, cx: &mut Context<Self>) {
+        self.agent_panel.external_agents =
+            detect_external_agents(&self.config.agent.external_agents);
+        let probes: Vec<(String, PathBuf)> = self
+            .agent_panel
+            .external_agents
+            .iter()
+            .filter_map(|a| {
+                a.resolved_path
+                    .as_ref()
+                    .map(|p| (a.command.clone(), p.clone()))
+            })
+            .collect();
+        if probes.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    probes
+                        .into_iter()
+                        .filter_map(|(cmd, path)| probe_cli_version(&path).map(|v| (cmd, v)))
+                        .collect::<Vec<(String, String)>>()
+                })
+                .await;
+            if results.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |shell, cx| {
+                for (cmd, ver) in results {
+                    if let Some(agent) = shell
+                        .agent_panel
+                        .external_agents
+                        .iter_mut()
+                        .find(|a| a.command == cmd)
+                    {
+                        agent.version = Some(ver);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn persist_active_agent_thread(&mut self) {
+        let Some(ws) = &self.workspace else {
+            return;
+        };
+        let ws_root = ws.root().to_path_buf();
+        let thread = self.agent_panel.current_thread_mut();
+        if thread.ephemeral {
+            return;
+        }
+        if thread.workspace_root.as_os_str().is_empty() {
+            thread.workspace_root.clone_from(&ws_root);
+        }
+        let messages: Vec<(bool, String)> = thread
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                AgentChatEntry::User { text, .. } => Some((true, text.clone())),
+                AgentChatEntry::Assistant(text) => Some((false, text.clone())),
+                _ => None,
+            })
+            .collect();
+        if messages.is_empty() && thread.acp_session_id.is_none() {
+            let thread_id = thread.id.clone();
+            self.agent_panel.thread_store.remove_thread(&thread_id);
+            return;
+        }
+        let persisted = PersistedThread {
+            id: thread.id.clone(),
+            workspace_root: thread.workspace_root.clone(),
+            title: thread.title.clone(),
+            kind: thread.kind.clone(),
+            updated_epoch_secs: now_epoch_secs(),
+            acp_session_id: thread.acp_session_id.clone(),
+            messages,
+        };
+        self.agent_panel.thread_store.upsert_thread(persisted);
+    }
+
+    pub(crate) fn delete_agent_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.agent_panel.thread_store.remove_thread(id);
+        if let Some(handle) = self.acp_sessions.remove(id) {
+            handle.abort();
+        }
+        self.pty_sessions.remove(id);
+        self.agent_panel.threads.retain(|t| t.id != id);
+        if self.agent_panel.threads.is_empty() {
+            let ws_root = self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root().to_path_buf())
+                .unwrap_or_default();
+            self.agent_panel
+                .threads
+                .push(AgentThread::with_kind(ws_root, "New thread", ThreadKind::FolioAgent));
+            self.agent_panel.active_thread = 0;
+        } else if self.agent_panel.active_thread >= self.agent_panel.threads.len() {
+            self.agent_panel.active_thread = self.agent_panel.threads.len() - 1;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn start_new_agent_thread_kind(
+        &mut self,
+        kind: &ThreadKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws_root = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root().to_path_buf())
+            .unwrap_or_default();
+        let title = match kind {
+            ThreadKind::FolioAgent => "New thread".to_owned(),
+            ThreadKind::Terminal => "Terminal".to_owned(),
+            ThreadKind::ExternalAgent { name, .. } | ThreadKind::AcpAgent { name, .. } => {
+                name.clone()
+            }
+        };
+        let thread = AgentThread::with_kind(ws_root.clone(), title.clone(), kind.clone());
+        let thread_id = thread.id.clone();
+        self.agent_panel.threads.push(thread);
+        self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        self.agent_panel.new_thread_menu_open = false;
+        self.agent_panel.threads_open = false;
+        self.ensure_pty_session_for_thread(
+            &thread_id,
+            &title,
+            kind,
+            ws_root.clone(),
+            Some(window),
+            cx,
+        );
+        if let ThreadKind::AcpAgent { id, name } = kind {
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_migration_menu(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.migration_menu_open = !self.migration_menu_open;
+        cx.notify();
+    }
+
+    pub(crate) fn start_agent_migration_with(
+        &mut self,
+        kind: &ThreadKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws_root = if let Some(ws) = &mut self.workspace {
+            let _ = scaffold_migration_skill(ws.root());
+            let _ = ws.refresh_index();
+            self.agent_panel.skills = discover_skills(ws.root());
+            ws.root().to_path_buf()
+        } else {
+            PathBuf::new()
+        };
+        self.migration_banner_visible = false;
+        self.migration_menu_open = false;
+        self.agent_panel.open = true;
+
+        let title = match kind {
+            ThreadKind::FolioAgent => "Migrate project to Folio".to_owned(),
+            ThreadKind::Terminal => "Migrate (Terminal CLI)".to_owned(),
+            ThreadKind::ExternalAgent { name, .. } | ThreadKind::AcpAgent { name, .. } => {
+                format!("Migrate ({name})")
+            }
+        };
+        let thread = AgentThread::with_kind(ws_root.clone(), title.clone(), kind.clone());
+        let thread_id = thread.id.clone();
+        self.agent_panel.threads.push(thread);
+        self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        self.agent_panel.new_thread_menu_open = false;
+        self.agent_panel.threads_open = false;
+
+        let migration_prompt = "Use the folio-project-migration skill (.agents/skills/folio-project-migration/SKILL.md) to audit this workspace, ask me which engine/structure I want to use, and restructure it without losing content or assets.";
+
+        self.ensure_pty_session_for_thread_with_prompt(
+            &thread_id,
+            &title,
+            kind,
+            ws_root.clone(),
+            Some(migration_prompt),
+            Some(window),
+            cx,
+        );
+        if let ThreadKind::AcpAgent { id, name } = kind {
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
+        }
+
+        if matches!(kind, ThreadKind::FolioAgent | ThreadKind::AcpAgent { .. }) {
+            self.agent_panel.active_skill = Some("folio-project-migration".to_owned());
+            self.agent_prompt_input.update(cx, |state, cx| {
+                state.set_value(migration_prompt, window, cx);
+            });
+        }
+        self.persist_active_agent_thread();
+        cx.notify();
+    }
+
+    pub(crate) fn restore_agent_checkpoint(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = &mut self.workspace else {
+            return;
+        };
+        let Some(cp) = self.agent_panel.current_thread_mut().checkpoint.take() else {
+            return;
+        };
+        if restore_checkpoint(ws.root(), &cp).is_ok() {
+            let _ = ws.refresh_index();
+            self.file_tree = FileTree::from_workspace(ws);
+            self.sync_explorer_tree(cx);
+            self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn try_handle_local_slash_command(
+        &mut self,
+        cmd_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match cmd_name.trim().to_ascii_lowercase().as_str() {
+            "compact" => {
+                self.compact_active_agent_thread(cx);
+                true
+            }
+            "clear" => {
+                self.agent_panel.current_thread_mut().entries.clear();
+                cx.notify();
+                true
+            }
+            "new" => {
+                let kind = self
+                    .agent_panel
+                    .current_thread()
+                    .map(|t| t.kind.clone())
+                    .unwrap_or_default();
+                self.start_new_agent_thread_kind(&kind, window, cx);
+                true
+            }
+            "write" => {
+                self.agent_panel.mode = AgentMode::Write;
+                cx.notify();
+                true
+            }
+            "ask" => {
+                self.agent_panel.mode = AgentMode::Ask;
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn build_agent_extra_context(&self, cx: &Context<Self>) -> Option<String> {
+        let mut sections = Vec::new();
+        if self.agent_panel.attach_diagnostics {
+            let unified = self.unified_diagnostics();
+            if unified.is_empty() {
+                sections.push("### Attached @diagnostics\nNo compiler diagnostics.".to_owned());
+            } else {
+                use std::fmt::Write as _;
+                let mut text = String::from("### Attached @diagnostics\n");
+                for d in unified.iter().take(20) {
+                    let _ = writeln!(
+                        text,
+                        "- {}:{}:{} [{:?} / {}] ({:?}): {}",
+                        d.doc_id,
+                        d.start_line,
+                        d.start_col,
+                        d.source,
+                        d.code,
+                        d.severity,
+                        d.message
+                    );
+                }
+                sections.push(text);
+            }
+        }
+        if self.agent_panel.attach_selection
+            && let Some(editor) = self.focused_editor()
+        {
+            let content = editor.read(cx).value().to_string();
+            let excerpt: String = content.chars().take(2500).collect();
+            let label = self
+                .active_doc()
+                .map_or_else(|| "active editor".to_owned(), |d| d.as_str().to_owned());
+            sections.push(format!(
+                "### Attached @selection ({label})\n```\n{excerpt}\n```"
+            ));
+        }
+        if self.agent_panel.attach_git
+            && let Some(ws) = &self.workspace
+            && let Ok(out) = std::process::Command::new("git")
+                .arg("diff")
+                .current_dir(ws.root())
+                .output()
+        {
+            let diff_text = String::from_utf8_lossy(&out.stdout);
+            let excerpt: String = diff_text.chars().take(3500).collect();
+            if !excerpt.trim().is_empty() {
+                sections.push(format!("### Attached @git diff\n```diff\n{excerpt}\n```"));
+            }
+        }
+        if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
+        }
+    }
+
+    pub(crate) fn open_agent_tool_diff(
+        &mut self,
+        rel: &Path,
+        before: &str,
+        after: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let patch = build_simple_unified_diff(rel, before, after);
+        let files = DiffFile::parse(&patch).unwrap_or_default();
+        self.diff_state.update(cx, |state, cx| {
+            state.set_files(files, cx);
+        });
+        self.selected_commit = None;
+        self.settings_open = false;
+        self.active_diff = Some(ActiveDiff {
+            path: rel.to_path_buf(),
+            staged: false,
+            label: format!("Agent edit: {}", rel.display()).into(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn compact_active_agent_thread(&mut self, cx: &mut Context<Self>) {
+        use std::fmt::Write as _;
+        let thread = self.agent_panel.current_thread_mut();
+        if thread.ephemeral {
+            return;
+        }
+        if thread.entries.len() <= 2 {
+            return;
+        }
+        let mut summary = String::from("Compacted thread summary:\n");
+        for entry in &thread.entries {
+            match entry {
+                AgentChatEntry::User { text, .. } => {
+                    let short: String = text.chars().take(120).collect();
+                    let _ = writeln!(summary, "- User: {short}");
+                }
+                AgentChatEntry::Assistant(text) => {
+                    let short: String = text.chars().take(160).collect();
+                    let _ = writeln!(summary, "- Assistant: {short}");
+                }
+                AgentChatEntry::ToolCall {
+                    name, summary: s, ..
+                } => {
+                    let _ = writeln!(summary, "- Tool {name}: {s}");
+                }
+                AgentChatEntry::Thought { .. } | AgentChatEntry::Error(_) => {}
+            }
+        }
+        thread.entries = vec![AgentChatEntry::Assistant(summary)];
+        thread.input_tokens = 0;
+        thread.output_tokens = 0;
+        cx.notify();
+    }
+
+    pub(crate) fn select_persisted_agent_thread(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pos) = self.agent_panel.threads.iter().position(|t| t.id == id) {
+            self.agent_panel.active_thread = pos;
+        } else if let Some(saved) = self
+            .agent_panel
+            .thread_store
+            .threads
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+        {
+            let mut thread = AgentThread::with_kind(saved.workspace_root, saved.title, saved.kind);
+            thread.id = saved.id;
+            thread.acp_session_id = saved.acp_session_id;
+            for (is_user, text) in saved.messages {
+                if is_user {
+                    thread.entries.push(AgentChatEntry::User {
+                        text,
+                        files: Vec::new(),
+                    });
+                } else {
+                    thread.entries.push(AgentChatEntry::Assistant(text));
+                }
+            }
+            self.agent_panel.threads.push(thread);
+            self.agent_panel.active_thread = self.agent_panel.threads.len().saturating_sub(1);
+        }
+        if let Some(active) = self.agent_panel.current_thread().cloned() {
+            self.ensure_pty_session_for_thread(
+                &active.id,
+                &active.title,
+                &active.kind,
+                active.workspace_root.clone(),
+                Some(window),
+                cx,
+            );
+            if let ThreadKind::AcpAgent { id, name } = active.kind {
+                self.ensure_acp_session_for_thread(
+                    &active.id,
+                    &id,
+                    &name,
+                    active.workspace_root,
+                    cx,
+                );
+            }
+        }
+        self.agent_panel.threads_open = false;
+        cx.notify();
+    }
+
+}

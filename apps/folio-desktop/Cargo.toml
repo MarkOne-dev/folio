@@ -1,0 +1,60 @@
+[package]
+name = "folio-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "High-performance desktop IDE for Typst, LaTeX, Markdown, and technical writing"
+repository = "https://github.com/MarkOne-dev/folio"
+
+[package.metadata.packager]
+product_name = "Folio"
+identifier = "dev.markone.folio"
+authors = ["MarkOne-dev"]
+category = "DeveloperTool"
+short_description = "Desktop IDE for Typst, LaTeX, and Markdown"
+icons = [
+    "../../packaging/icons/32x32.png",
+    "../../packaging/icons/128x128.png",
+    "../../packaging/icons/256x256.png",
+    "../../packaging/icons/icon.ico",
+]
+
+[package.metadata.packager.linux]
+desktop_template = "../../packaging/linux/folio.desktop"
+
+[package.metadata.packager.nsis]
+installer_icon = "../../packaging/icons/icon.ico"
+
+[features]
+default = []
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+alacritty_terminal.workspace = true
+arborium-typst = "2"
+cpal = "0.15"
+crabmaid = "0.3"
+dirs.workspace = true
+folio-agent.workspace = true
+folio-authoring.workspace = true
+folio-extensions.workspace = true
+folio-intelligence.workspace = true
+folio-kernel.workspace = true
+folio-settings.workspace = true
+folio-terminal.workspace = true
+folio-vcs.workspace = true
+gpui-kit.workspace = true
+hound = "3.5"
+latex-rust = { version = "3", features = ["png"] }
+lsp-types = "0.97"
+portable-pty.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio.workspace = true
+
+[lints]
+workspace = true

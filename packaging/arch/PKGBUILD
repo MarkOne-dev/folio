@@ -1,0 +1,21 @@
+# Maintainer: MarkOne-dev <https://github.com/MarkOne-dev/folio>
+pkgname=folio-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="High-performance desktop IDE for Typst, LaTeX, Markdown, and technical writing"
+arch=('x86_64' 'aarch64')
+url="https://github.com/MarkOne-dev/folio"
+license=('MIT' 'Apache-2.0')
+depends=('wayland' 'libxkbcommon' 'vulkan-icd-loader' 'openssl' 'alsa-lib' 'fontconfig')
+provides=('folio')
+conflicts=('folio')
+source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::https://github.com/MarkOne-dev/folio/releases/download/v${pkgver}/folio-linux-x86_64.tar.gz")
+source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::https://github.com/MarkOne-dev/folio/releases/download/v${pkgver}/folio-linux-aarch64.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/folio-app/bin/folio-desktop" "${pkgdir}/usr/bin/folio"
+  install -Dm644 "${srcdir}/folio-app/share/applications/folio.desktop" "${pkgdir}/usr/share/applications/folio.desktop"
+  install -Dm644 "${srcdir}/folio-app/share/icons/hicolor/scalable/apps/folio.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/folio.svg"
+}

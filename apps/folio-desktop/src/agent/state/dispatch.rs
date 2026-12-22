@@ -1,0 +1,499 @@
+//! Prompt dispatch, ACP session spawning, and agent event polling.
+
+use crate::agent::panel::AgentChatEntry;
+use crate::authoring::file_tree::FileTree;
+use crate::shell::FolioShell;
+use folio_agent::application::migration::inspect_workspace_structure;
+use folio_agent::application::runtime::{AgentEvent, AgentTurnRequest, run_agent_turn};
+use folio_agent::infrastructure::acp::{AcpSessionHandle, AcpSessionOptions};
+use folio_agent::infrastructure::threads::{ThreadKind, now_epoch_secs};
+use folio_extensions::infrastructure::acp_registry::resolve_installed_acp_command;
+use gpui_kit::gpui::{Context, Window};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+impl FolioShell {
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn send_agent_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_panel.running {
+            return;
+        }
+        let prompt = self.agent_prompt_input.read(cx).value().trim().to_owned();
+        if prompt.is_empty() && self.agent_panel.attached_files.is_empty() {
+            return;
+        }
+        if let Some(player) = self.voice_player.take() {
+            player.stop();
+        }
+        self.agent_panel.playing_audio_path = None;
+        let ws_root = self.workspace.as_ref().map_or_else(
+            || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            |ws| ws.root().to_path_buf(),
+        );
+
+        self.agent_prompt_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.agent_panel.mention_query = None;
+        self.agent_panel.slash_query = None;
+
+        if let Some(cmd_name) = prompt.strip_prefix('/')
+            && !cmd_name.contains(char::is_whitespace)
+            && self.try_handle_local_slash_command(cmd_name, window, cx)
+        {
+            return;
+        }
+
+        let attached_files = std::mem::take(&mut self.agent_panel.attached_files);
+        let active_skill = self.agent_panel.active_skill.as_ref().and_then(|name| {
+            self.agent_panel
+                .skills
+                .iter()
+                .find(|s| &s.name == name)
+                .cloned()
+        });
+
+        let prior_messages: Vec<(bool, String)> = self
+            .agent_panel
+            .current_thread()
+            .map(|t| {
+                t.entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        AgentChatEntry::User { text, .. } => Some((true, text.clone())),
+                        AgentChatEntry::Assistant(text) => Some((false, text.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        {
+            let thread = self.agent_panel.current_thread_mut();
+            if thread.entries.is_empty() {
+                let short: String = prompt.chars().take(34).collect();
+                thread.title = short;
+            }
+            thread.entries.push(AgentChatEntry::User {
+                text: prompt.clone(),
+                files: attached_files.clone(),
+            });
+        }
+
+        let thread_kind = self
+            .agent_panel
+            .current_thread()
+            .map(|t| t.kind.clone())
+            .unwrap_or_default();
+
+        if let ThreadKind::AcpAgent { id, name } = &thread_kind {
+            let thread_id = self
+                .agent_panel
+                .current_thread()
+                .map(|t| t.id.clone())
+                .unwrap_or_default();
+            self.ensure_acp_session_for_thread(&thread_id, id, name, ws_root, cx);
+            if let Some(session) = self.acp_sessions.get(&thread_id) {
+                self.agent_panel.running = true;
+                self.agent_panel.pulse_tick = 0;
+                self.agent_panel.turn_started_epoch = Some(now_epoch_secs());
+                self.agent_cancel = Some(Arc::clone(&session.cancelled));
+                session.send_prompt_with_attachments(prompt, attached_files);
+            }
+            cx.notify();
+            return;
+        }
+
+        if !matches!(thread_kind, ThreadKind::FolioAgent) {
+            return;
+        }
+
+        let extra_context = self.build_agent_extra_context(cx);
+        self.agent_panel.attach_diagnostics = false;
+        self.agent_panel.attach_selection = false;
+        self.agent_panel.attach_git = false;
+        self.agent_panel.model_picker_open = false;
+
+        let req = AgentTurnRequest {
+            workspace_root: ws_root,
+            provider: self.resolve_agent_provider_config(),
+            mode: self.agent_panel.mode,
+            prior_messages,
+            prompt,
+            attached_files,
+            extra_context,
+            active_skill,
+            available_skills: self.agent_panel.skills.clone(),
+        };
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.agent_event_rx = Some(event_rx);
+        self.agent_perm_tx = Some(perm_tx);
+        self.agent_cancel = Some(Arc::clone(&cancel));
+        self.agent_panel.running = true;
+        self.agent_panel.pulse_tick = 0;
+        self.agent_panel.turn_started_epoch = Some(now_epoch_secs());
+
+        std::thread::spawn(move || {
+            run_agent_turn(&req, &event_tx, &perm_rx, &cancel);
+        });
+
+        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn poll_agent_events(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(rx) = &self.agent_event_rx else {
+            return false;
+        };
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        if events.is_empty() {
+            if self.agent_panel.running {
+                self.agent_panel.pulse_tick = self.agent_panel.pulse_tick.wrapping_add(1);
+                cx.notify();
+            }
+            return self.agent_panel.running || !self.acp_sessions.is_empty();
+        }
+
+        let mut finished = false;
+        for ev in events {
+            match ev {
+                AgentEvent::AcpReady {
+                    session_id,
+                    models,
+                    current_model_id,
+                    modes,
+                    current_mode_id,
+                    config_options,
+                    tier,
+                    capabilities,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = None;
+                    thread.acp_trust_prompt = None;
+                    thread.acp_session_id = Some(session_id);
+                    thread.acp_models = models;
+                    thread.acp_current_model = current_model_id;
+                    thread.acp_modes = modes;
+                    thread.acp_current_mode = current_mode_id;
+                    thread.acp_config_options = config_options;
+                    thread.acp_tier = tier;
+                    thread.acp_capabilities = capabilities;
+                    self.agent_panel.running = false;
+                    self.persist_active_agent_thread();
+                }
+                AgentEvent::AcpForked { session_id } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_session_id = Some(session_id.clone());
+                    thread.entries.push(AgentChatEntry::Assistant(format!(
+                        "Forked into new ACP session `{session_id}`."
+                    )));
+                    self.persist_active_agent_thread();
+                }
+                AgentEvent::AcpPlanUpdated(entries) => {
+                    self.agent_panel.current_thread_mut().acp_plan = entries;
+                }
+                AgentEvent::AcpModeUpdated(mode_id) => {
+                    self.agent_panel.current_thread_mut().acp_current_mode = Some(mode_id);
+                }
+                AgentEvent::AcpConfigOptionsUpdated(opts) => {
+                    self.agent_panel.current_thread_mut().acp_config_options = opts;
+                }
+                AgentEvent::AcpUserDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::User { text: existing, .. }) = entries.last_mut() {
+                        existing.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::User {
+                            text: delta,
+                            files: Vec::new(),
+                        });
+                    }
+                }
+                AgentEvent::AcpSessionTitleUpdated(title) => {
+                    self.agent_panel.current_thread_mut().title = title;
+                }
+                AgentEvent::AcpSessionsListed(sessions) => {
+                    self.agent_panel.acp_remote_sessions = sessions;
+                }
+                AgentEvent::AcpAuthRequired {
+                    agent_name,
+                    methods,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = Some((agent_name, methods));
+                    thread.acp_trust_prompt = None;
+                    self.agent_panel.running = false;
+                }
+                AgentEvent::AcpWorkspaceTrustRequired {
+                    agent_name,
+                    workspace_path,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.acp_auth_prompt = None;
+                    thread.acp_trust_prompt = Some((agent_name, workspace_path));
+                    self.agent_panel.running = false;
+                }
+                AgentEvent::AssistantDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::Assistant(existing)) = entries.last_mut() {
+                        existing.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::Assistant(delta));
+                    }
+                }
+                AgentEvent::ThoughtDelta(delta) => {
+                    let entries = &mut self.agent_panel.current_thread_mut().entries;
+                    if let Some(AgentChatEntry::Thought { text, .. }) = entries.last_mut() {
+                        text.push_str(&delta);
+                    } else {
+                        entries.push(AgentChatEntry::Thought {
+                            text: delta,
+                            collapsed: true,
+                        });
+                    }
+                }
+                AgentEvent::AcpCommandsUpdated(cmds) => {
+                    self.agent_panel.current_thread_mut().acp_commands = cmds;
+                }
+                AgentEvent::TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.input_tokens = thread.input_tokens.saturating_add(input_tokens);
+                    thread.output_tokens = thread.output_tokens.saturating_add(output_tokens);
+                }
+                AgentEvent::ToolStarted { id, name, summary } => {
+                    self.agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .push(AgentChatEntry::ToolCall {
+                            id,
+                            name,
+                            summary,
+                            ok: None,
+                            output: String::new(),
+                            expanded: false,
+                            diff: None,
+                        });
+                }
+                AgentEvent::ToolFinished {
+                    id,
+                    ok,
+                    output,
+                    file_diff,
+                    ..
+                } => {
+                    self.agent_panel.pending_permission = None;
+                    for entry in self
+                        .agent_panel
+                        .current_thread_mut()
+                        .entries
+                        .iter_mut()
+                        .rev()
+                    {
+                        if let AgentChatEntry::ToolCall {
+                            id: cid,
+                            ok: cok,
+                            output: cout,
+                            diff: cdiff,
+                            ..
+                        } = entry
+                            && cid == &id
+                        {
+                            *cok = Some(ok);
+                            *cout = output;
+                            *cdiff = file_diff;
+                            break;
+                        }
+                    }
+                }
+                AgentEvent::PermissionRequired { id, command } => {
+                    self.agent_panel.pending_permission = Some((id, command));
+                }
+                AgentEvent::CheckpointUpdated(cp) => {
+                    self.agent_panel.current_thread_mut().checkpoint = Some(cp);
+                }
+                AgentEvent::TurnFinished => {
+                    let worked = self
+                        .agent_panel
+                        .turn_started_epoch
+                        .map(|s| now_epoch_secs().saturating_sub(s));
+                    self.agent_panel.current_thread_mut().last_worked_secs = worked;
+                    self.agent_panel.running = false;
+                    self.agent_panel.turn_started_epoch = None;
+                    self.agent_panel.pending_permission = None;
+                    finished = true;
+                }
+                AgentEvent::Error(err) => {
+                    self.agent_panel.running = false;
+                    self.agent_panel.turn_started_epoch = None;
+                    self.agent_panel.pending_permission = None;
+                    let thread = self.agent_panel.current_thread_mut();
+                    thread.acp_connecting = false;
+                    thread.entries.push(AgentChatEntry::Error(err));
+                    finished = true;
+                }
+            }
+        }
+
+        if finished && let Some(ws) = &mut self.workspace {
+            let _ = ws.refresh_index();
+            self.file_tree = FileTree::from_workspace(ws);
+            let report = inspect_workspace_structure(ws.root());
+            if report.is_folio_compliant {
+                self.migration_banner_visible = false;
+            }
+            self.sync_explorer_tree(cx);
+            self.refresh_git_data(cx);
+            self.persist_active_agent_thread();
+        }
+
+        cx.notify();
+        let acp_active = !self.acp_sessions.is_empty();
+        !finished || acp_active
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn ensure_acp_session_for_thread(
+        &mut self,
+        thread_id: &str,
+        agent_id: &str,
+        agent_name: &str,
+        ws_root: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.acp_sessions.contains_key(thread_id) {
+            return;
+        }
+        if !ws_root.as_os_str().is_empty() {
+            self.external_agent_snapshot = Some(
+                folio_agent::application::guardrails::WorkspaceGuardSnapshot::capture(&ws_root),
+            );
+        }
+        let Some(agent) = self
+            .agent_panel
+            .acp_registry
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+        else {
+            self.agent_panel
+                .current_thread_mut()
+                .entries
+                .push(AgentChatEntry::Error(format!(
+                    "ACP agent '{agent_id}' not found in registry."
+                )));
+            return;
+        };
+        let Some(cmd) = resolve_installed_acp_command(&agent) else {
+            self.agent_panel
+                .current_thread_mut()
+                .entries
+                .push(AgentChatEntry::Error(format!(
+                    "ACP agent '{}' is not installed. Install it in Settings → Agent.",
+                    agent.name
+                )));
+            return;
+        };
+
+        let cwd = if ws_root.as_os_str().is_empty() {
+            std::env::current_dir()
+                .or_else(|_| dirs::home_dir().ok_or(()))
+                .unwrap_or_else(|()| PathBuf::from("."))
+        } else {
+            ws_root
+        };
+
+        let resume_session_id = self
+            .agent_panel
+            .threads
+            .iter_mut()
+            .find(|t| t.id == thread_id)
+            .and_then(|thread| {
+                thread.acp_connecting = true;
+                thread.acp_auth_prompt = None;
+                thread.acp_session_id.clone()
+            });
+
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+        self.agent_event_rx = Some(event_rx);
+        self.agent_perm_tx = Some(perm_tx);
+
+        let mcp_servers: Vec<serde_json::Value> = if self.is_workspace_trusted(&cwd) {
+            self.config
+                .agent
+                .mcp_servers
+                .iter()
+                .filter_map(|srv| {
+                    if let Some(url) = &srv.url {
+                        Some(serde_json::json!({ "type": "http", "name": srv.name, "url": url }))
+                    } else {
+                        srv.command.as_ref().map(|cmd| {
+                            serde_json::json!({
+                                "name": srv.name,
+                                "command": cmd,
+                                "args": srv.args,
+                                "env": []
+                            })
+                        })
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let additional_directories: Vec<PathBuf> = self
+            .config
+            .agent
+            .additional_directories
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let options = AcpSessionOptions {
+            resume_session_id,
+            system_prompt_append: Some(
+                "You are running inside Folio IDE. Respect the Folio workspace layout (src/, assets/, typst/, templates/, folio.toml) and verify Typst builds when editing .typ files."
+                    .to_owned(),
+            ),
+            additional_directories,
+            mcp_servers,
+            auto_review: self.config.agent.auto_review,
+        };
+        let handle =
+            AcpSessionHandle::spawn_with_options(cmd, &cwd, agent_name, options, event_tx, perm_rx);
+        self.agent_cancel = Some(Arc::clone(&handle.cancelled));
+        self.acp_sessions.insert(thread_id.to_owned(), handle);
+
+        self.agent_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let keep_going = this.update(cx, Self::poll_agent_events).unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+}
