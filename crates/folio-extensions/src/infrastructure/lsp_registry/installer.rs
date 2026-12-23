@@ -355,6 +355,7 @@ fn install_cargo_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), DomainEr
     if let Some(v) = ver {
         cmd.arg("--version").arg(v.trim_start_matches('v'));
     }
+    crate::hide_windows_console(&mut cmd);
     let status = cmd.status().map_err(|err| {
         DomainError::Infrastructure(format!("Failed to run cargo install: {err}"))
     })?;
@@ -436,14 +437,12 @@ fn find_executable_in_dir(dir: &Path, bin_name: &str) -> Option<PathBuf> {
 
 fn extract_zip(archive: &Path, dest: &Path) -> Result<(), DomainError> {
     #[cfg(target_os = "windows")]
-    let status = Command::new("powershell")
-        .args(["-NoProfile", "-Command"])
-        .arg(format!(
-            "Expand-Archive -Force -Path '{}' -DestinationPath '{}'",
-            archive.display(),
-            dest.display()
-        ))
-        .status()?;
+    let status = {
+        let mut cmd = Command::new("tar");
+        cmd.arg("-xf").arg(archive).arg("-C").arg(dest);
+        crate::hide_windows_console(&mut cmd);
+        cmd.status()?
+    };
     #[cfg(not(target_os = "windows"))]
     let status = Command::new("unzip")
         .arg("-o")
@@ -460,12 +459,10 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), DomainError> {
 }
 
 fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), DomainError> {
-    let status = Command::new("tar")
-        .arg("-xzf")
-        .arg(archive)
-        .arg("-C")
-        .arg(dest)
-        .status()?;
+    let mut cmd = Command::new("tar");
+    cmd.arg("-xzf").arg(archive).arg("-C").arg(dest);
+    crate::hide_windows_console(&mut cmd);
+    let status = cmd.status()?;
     if !status.success() {
         return Err(DomainError::Infrastructure(
             "Failed to extract .tar.gz LSP archive".to_owned(),

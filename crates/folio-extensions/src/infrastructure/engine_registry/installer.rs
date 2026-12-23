@@ -375,8 +375,10 @@ pub fn probe_system_engine(binary_name: &str) -> Option<(PathBuf, String)> {
     }
 
     let finder = if cfg!(windows) { "where" } else { "which" };
-    let probed = Command::new(finder)
-        .arg(binary_name)
+    let mut cmd = Command::new(finder);
+    cmd.arg(binary_name);
+    crate::hide_windows_console(&mut cmd);
+    let probed = cmd
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -467,8 +469,10 @@ fn read_binary_version(binary: &Path) -> Option<String> {
         return cached.clone();
     }
 
-    let ver = Command::new(binary)
-        .arg("--version")
+    let mut cmd = Command::new(binary);
+    cmd.arg("--version");
+    crate::hide_windows_console(&mut cmd);
+    let ver = cmd
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -499,17 +503,12 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), DomainError> {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
     {
         #[cfg(target_os = "windows")]
-        let status = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                    archive.display(),
-                    dest.display()
-                ),
-            ])
-            .status();
+        let status = {
+            let mut cmd = Command::new("tar");
+            cmd.arg("-xf").arg(archive).arg("-C").arg(dest);
+            crate::hide_windows_console(&mut cmd);
+            cmd.status()
+        };
         #[cfg(not(target_os = "windows"))]
         let status = Command::new("unzip")
             .args(["-o", "-q"])
@@ -529,11 +528,10 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), DomainError> {
         return Ok(());
     }
 
-    let status = Command::new("tar")
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(dest)
+    let mut cmd = Command::new("tar");
+    cmd.arg("-xf").arg(archive).arg("-C").arg(dest);
+    crate::hide_windows_console(&mut cmd);
+    let status = cmd
         .status()
         .map_err(|err| {
             DomainError::Infrastructure(format!("Failed to launch tar extractor: {err}"))
