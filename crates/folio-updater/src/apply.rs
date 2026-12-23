@@ -46,19 +46,33 @@ fn download_verified_asset(
         .bytes()
         .map_err(|e| UpdateError::Http(e.to_string()))?;
 
-    if let Some(sums_url) = checksums_url
-        && let Ok(resp) = client.get(sums_url).send()
-        && let Ok(text) = resp.text()
-    {
-        let checksums = parse_checksums(&text);
-        if let Some(expected) = checksums.get(&asset.name) {
-            let actual = sha256_hex(&bytes);
-            if actual != *expected {
-                return Err(UpdateError::ChecksumMismatch {
-                    asset_name: asset.name.clone(),
-                });
-            }
-        }
+    let sums_url = checksums_url.ok_or_else(|| {
+        UpdateError::Parse(format!(
+            "release is missing SHA256SUMS.txt for {}",
+            asset.name
+        ))
+    })?;
+    let sums_text = client
+        .get(sums_url)
+        .send()
+        .map_err(|e| UpdateError::Http(e.to_string()))?
+        .error_for_status()
+        .map_err(|e| UpdateError::Http(e.to_string()))?
+        .text()
+        .map_err(|e| UpdateError::Http(e.to_string()))?;
+
+    let checksums = parse_checksums(&sums_text);
+    let expected = checksums.get(&asset.name).ok_or_else(|| {
+        UpdateError::Parse(format!(
+            "SHA256SUMS.txt does not contain a checksum for {}",
+            asset.name
+        ))
+    })?;
+    let actual = sha256_hex(&bytes);
+    if actual != *expected {
+        return Err(UpdateError::ChecksumMismatch {
+            asset_name: asset.name.clone(),
+        });
     }
 
     let update_dir = std::env::temp_dir().join("folio-updates");

@@ -159,10 +159,15 @@ jobs:
       - name: Resolve release notes
         id: release_notes
         shell: bash
+        env:
+          TAG_INPUT: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
-          notes_file=".github/release-notes/${tag}.md"
+          if [[ ! "$TAG_INPUT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: $TAG_INPUT" >&2
+            exit 1
+          fi
+          notes_file=".github/release-notes/${TAG_INPUT}.md"
           if [ -f "$notes_file" ]; then
             echo "body_path=$notes_file" >> "$GITHUB_OUTPUT"
           else
