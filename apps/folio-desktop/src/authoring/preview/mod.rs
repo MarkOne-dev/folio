@@ -158,5 +158,13 @@ pub struct PreviewImageContext {
     pub on_request_pdf_pages: Option<PreviewPdfPageRequestCb>,
     /// Callback to send a preview compiler error to the active AI agent.
     pub on_send_error_to_agent: Option<PreviewSendErrorCb>,
+    /// Whether the active document is a Markdown (`.md`) file.
+    pub is_markdown_doc: bool,
+    /// When `true` on a `.md` file, render via Pandoc + Typst as paginated sheets instead of Markdown scroll.
+    pub markdown_engine_preview: bool,
+    /// Switch active `.md` preview to fast Markdown mode.
+    pub on_select_markdown_mode: Option<PreviewClickCb>,
+    /// Switch active `.md` preview to paginated Typst + Pandoc mode.
+    pub on_select_engine_mode: Option<PreviewClickCb>,
 }
 
