@@ -6,7 +6,7 @@ use super::{
 use crate::authoring::markdown_plugins::folio_markdown_extensions;
 use folio_kernel::DocumentId;
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::spinner::Spinner;
@@ -448,6 +448,39 @@ pub fn render_preview_pane(
             }))
     });
 
+    let mode_toggle = image_ctx.is_markdown_doc.then(|| {
+        let on_md = image_ctx.on_select_markdown_mode.clone();
+        let on_eng = image_ctx.on_select_engine_mode.clone();
+        div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("preview-mode-markdown")
+                    .outline()
+                    .xsmall()
+                    .selected(!image_ctx.markdown_engine_preview)
+                    .label("Markdown")
+                    .on_click(move |ev, win, app| {
+                        if let Some(cb) = &on_md {
+                            cb(ev, win, app);
+                        }
+                    }),
+            )
+            .child(
+                Button::new("preview-mode-typst")
+                    .outline()
+                    .xsmall()
+                    .selected(image_ctx.markdown_engine_preview)
+                    .label("Typst")
+                    .on_click(move |ev, win, app| {
+                        if let Some(cb) = &on_eng {
+                            cb(ev, win, app);
+                        }
+                    }),
+            )
+    });
+
     div()
         .size_full()
         .v_flex()
@@ -468,7 +501,14 @@ pub fn render_preview_pane(
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(cx.theme().muted_foreground)
-                .child(title)
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(title)
+                        .children(mode_toggle),
+                )
                 .children(zoom_controls),
         )
         .child(div().flex_1().min_h_0().w_full().child(body))

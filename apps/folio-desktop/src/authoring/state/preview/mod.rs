@@ -13,7 +13,7 @@ use folio_authoring::engines::generic_cli::{
     CliEngineDescriptor, CliInputMode, CliOutputKind, GenericCliEngine,
 };
 use folio_authoring::typst::{
-    TypstCliEngine, discover_style_template, wrap_chapter_with_style,
+    TypstCliEngine, discover_style_template, pandoc_markdown_to_typst, wrap_chapter_with_style,
 };
 use folio_extensions::infrastructure::engine_registry::{
     EngineInputMode, EngineOutputKind, EngineRegistryPackage, find_engine_for_extension,
@@ -95,10 +95,12 @@ impl FolioShell {
                 self.preview = content;
             }
             let doc_dir = snapshot.path().parent().map(Path::to_path_buf);
-            let resolver = build_typst_resolver(workspace, doc_dir);
+            let resolver_arc: Arc<dyn WorkspaceFileResolver> =
+                Arc::new(build_typst_resolver(workspace, doc_dir));
+            let ws_root = workspace.root().to_path_buf();
             let analyzer_cfg = self.config.analyzer.clone();
             let diags = default_analyzer()
-                .analyze(&snapshot, &resolver, &[])
+                .analyze(&snapshot, resolver_arc.as_ref(), &[])
                 .into_iter()
                 .filter(|d| match d.code().as_str() {
                     "folio.broken_link" => analyzer_cfg.broken_link_rule,
@@ -112,6 +114,92 @@ impl FolioShell {
             if is_active {
                 self.diagnostics = diags;
                 self.sync_all_editor_diagnostics(cx);
+            }
+            if self.markdown_engine_preview {
+                let Some(pandoc_tc) = self.resolved_engine("pandoc") else {
+                    let missing = PreviewContent::MissingEngine {
+                        engine_id: "pandoc".to_owned(),
+                        engine_name: "Pandoc".to_owned(),
+                    };
+                    self.doc_previews.insert(doc_id.clone(), missing.clone());
+                    if is_active {
+                        self.preview = missing;
+                    }
+                    return;
+                };
+                let Some(typst_pkg) = find_engine_for_extension(&self.engine_catalog, "typ").cloned() else {
+                    return;
+                };
+                if self.resolved_engine("typst").is_none() {
+                    let missing = PreviewContent::MissingEngine {
+                        engine_id: typst_pkg.id,
+                        engine_name: typst_pkg.name,
+                    };
+                    self.doc_previews.insert(doc_id.clone(), missing.clone());
+                    if is_active {
+                        self.preview = missing;
+                    }
+                    return;
+                }
+
+                let existing_pages = self
+                    .doc_previews
+                    .get(doc_id)
+                    .is_some_and(|p| matches!(p, PreviewContent::Pages(_) | PreviewContent::LazyPdf { .. }));
+                if !existing_pages {
+                    self.doc_previews
+                        .insert(doc_id.clone(), PreviewContent::Compiling);
+                    if is_active {
+                        self.preview = PreviewContent::Compiling;
+                    }
+                }
+                let doc_rel = snapshot
+                    .path()
+                    .strip_prefix(&ws_root)
+                    .unwrap_or_else(|_| snapshot.path());
+                match pandoc_markdown_to_typst(
+                    &pandoc_tc.binary_path,
+                    snapshot.text(),
+                    doc_rel.parent(),
+                    Some(resolver_arc.as_ref()),
+                ) {
+                    Ok(typst_body) => {
+                        let wrapped = if let Some(style_rel) =
+                            discover_style_template(&ws_root, None)
+                            && let Ok(style_src) =
+                                std::fs::read_to_string(ws_root.join(&style_rel))
+                        {
+                            wrap_chapter_with_style(doc_rel, &typst_body, &style_rel, &style_src)
+                        } else {
+                            typst_body
+                        };
+                        let typ_snapshot = DocumentSnapshot::new(
+                            snapshot.id().clone(),
+                            PathBuf::from("__folio_pandoc_preview__.typ"),
+                            DocumentFormat::TYPST,
+                            snapshot.revision(),
+                            wrapped,
+                        );
+                        self.spawn_lazy_pdf_preview_compile(
+                            doc_id,
+                            &typst_pkg,
+                            typ_snapshot,
+                            resolver_arc,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        let error = PreviewContent::Error {
+                            summary: "Pandoc conversion failed".to_owned(),
+                            detail: err.to_string(),
+                        };
+                        self.doc_previews.insert(doc_id.clone(), error.clone());
+                        if is_active {
+                            self.preview = error;
+                        }
+                    }
+                }
+                return;
             }
             if preview_enabled {
                 for url in urls {
@@ -315,6 +403,13 @@ impl FolioShell {
         let ent_reset = cx.entity();
         let ent_pages = cx.entity();
         let ent_send_err = cx.entity();
+        let ent_mode_md = cx.entity();
+        let ent_mode_eng = cx.entity();
+        let is_markdown_doc = self
+            .active_doc()
+            .as_ref()
+            .and_then(|id| self.workspace.as_ref().and_then(|ws| ws.snapshot(id)))
+            .is_some_and(|snap| snap.format() == &DocumentFormat::MARKDOWN);
         PreviewImageContext {
             doc_dir,
             workspace_root,
@@ -352,6 +447,26 @@ impl FolioShell {
             on_send_error_to_agent: Some(Rc::new(move |err_text, window, app| {
                 ent_send_err.update(app, |this, cx| {
                     this.send_diagnostics_to_active_agent(&err_text, window, cx);
+                });
+            })),
+            is_markdown_doc,
+            markdown_engine_preview: self.markdown_engine_preview,
+            on_select_markdown_mode: Some(Rc::new(move |_, _, app| {
+                ent_mode_md.update(app, |this, cx| {
+                    if this.markdown_engine_preview {
+                        this.markdown_engine_preview = false;
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }
+                });
+            })),
+            on_select_engine_mode: Some(Rc::new(move |_, _, app| {
+                ent_mode_eng.update(app, |this, cx| {
+                    if !this.markdown_engine_preview {
+                        this.markdown_engine_preview = true;
+                        this.refresh_preview_for_active(cx);
+                        cx.notify();
+                    }
                 });
             })),
         }

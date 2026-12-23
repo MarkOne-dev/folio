@@ -217,8 +217,39 @@ impl FolioShell {
             return;
         }
         self.skills_sh_installing.insert(key.clone());
+        self.skills_install_progress
+            .insert(key.clone(), (20.0, format!("Fetching {}…", item.name)));
         self.skills_sh_status = Some(format!("Installing {}…", item.name));
         cx.notify();
+
+        let key_tick = key.clone();
+        let name_tick = item.name.clone();
+        cx.spawn(async move |this, cx| {
+            for (pct, label) in [
+                (50.0, format!("Downloading {name_tick}…")),
+                (85.0, format!("Writing .agents/skills/{name_tick}…")),
+            ] {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(450))
+                    .await;
+                let keep_going = this
+                    .update(cx, |shell, cx| {
+                        if !shell.skills_sh_installing.contains(&key_tick) {
+                            return false;
+                        }
+                        shell
+                            .skills_install_progress
+                            .insert(key_tick.clone(), (pct, label));
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         cx.spawn(async move |this, cx| {
             let source = item.source.clone();
@@ -232,6 +263,7 @@ impl FolioShell {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.skills_sh_installing.remove(&key);
+                shell.skills_install_progress.remove(&key);
                 match res {
                     Ok(_) => {
                         if let Some(ws) = &mut shell.workspace {

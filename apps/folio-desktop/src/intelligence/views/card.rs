@@ -6,6 +6,7 @@ use folio_extensions::infrastructure::lsp_registry::{LspCompatibility, LspRegist
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
@@ -331,6 +332,47 @@ impl FolioShell {
             }
         };
 
+        let mut left_col = div()
+            .flex_1()
+            .min_w_0()
+            .v_flex()
+            .gap_1p5()
+            .child(title_row)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(pkg.description.lines().next().unwrap_or("").to_owned()),
+            )
+            .child(meta_row);
+
+        if is_installing {
+            let (pct, stage) = self
+                .lsp_install_progress
+                .get(&pkg.name)
+                .cloned()
+                .unwrap_or_else(|| (15.0, format!("Installing {}…", pkg.name)));
+            left_col = left_col.child(
+                div()
+                    .w_full()
+                    .v_flex()
+                    .gap_1()
+                    .child(
+                        Progress::new(ElementId::Name(format!("lsp-progress-{idx}").into()))
+                            .xsmall()
+                            .value(pct)
+                            .color(cx.theme().primary),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(cx.theme().primary)
+                            .child(format!("{stage} ({pct:.0}%)")),
+                    ),
+            );
+        }
+
         div()
             .id(ElementId::Name(format!("lsp-card-{idx}").into()))
             .w_full()
@@ -347,22 +389,7 @@ impl FolioShell {
                 s.bg(cx.theme().accent.opacity(0.32))
                     .border_color(cx.theme().primary.opacity(0.45))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .v_flex()
-                    .gap_1p5()
-                    .child(title_row)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(pkg.description.lines().next().unwrap_or("").to_owned()),
-                    )
-                    .child(meta_row),
-            )
+            .child(left_col)
             .child(action_el)
     }
 
