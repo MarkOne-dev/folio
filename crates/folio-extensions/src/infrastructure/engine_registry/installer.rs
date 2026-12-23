@@ -65,12 +65,22 @@ pub const fn host_asset_patterns(engine_id: &str) -> &'static [&'static str] {
             "Windows_x86_64",
             "windows-64bit",
         ];
+        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+        return &[
+            "windows-arm64",
+            "win-arm64",
+            "windows_arm64",
+            "Windows_arm64",
+            "windows-x86_64",
+            "windows-amd64",
+        ];
         #[cfg(not(any(
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "aarch64"),
             all(target_os = "macos", target_arch = "aarch64"),
             all(target_os = "macos", target_arch = "x86_64"),
             all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "windows", target_arch = "aarch64"),
         )))]
         return &[];
     }
