@@ -284,6 +284,8 @@ impl FolioShell {
             callout_style: CalloutStyle::parse(&manifest.callout_style),
             show_header: manifest.show_header,
             pandoc_bin: None,
+            typst_bin: None,
+            workspace_root: Some(ws.root().to_path_buf()),
         };
         if let Some(style_rel) = style_template {
             let style_id = DocumentId::from_path(style_rel);
