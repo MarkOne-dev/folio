@@ -404,7 +404,7 @@ impl Workspace {
         } else {
             self.root.join(path)
         };
-        let canonical = fs::canonicalize(&candidate)?;
+        let canonical = folio_kernel::strip_windows_verbatim_prefix(fs::canonicalize(&candidate)?);
         let relative = canonical
             .strip_prefix(&self.root)
             .map_err(|_| WorkspaceError::PathOutsideWorkspace(candidate.clone()))?;

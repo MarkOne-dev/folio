@@ -10,3 +10,14 @@ pub mod application;
 pub mod domain;
 pub mod infrastructure;
 pub mod presentation;
+
+pub(crate) fn hide_windows_console(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
