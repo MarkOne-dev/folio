@@ -140,6 +140,36 @@ pub trait DomainEvent: Send + Sync + 'static {
     fn event_name(&self) -> &'static str;
 }
 
+/// Strips the Windows verbatim path prefix (`\\?\` or `\\?\UNC\`) when present.
+#[must_use]
+pub fn strip_windows_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(raw) = path.to_str() {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return std::path::PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return std::path::PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+/// Converts a filesystem path into a `file://` URI suitable for both Unix and Windows.
+#[must_use]
+pub fn path_to_file_uri(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    let without_verbatim = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map_or_else(|| raw.strip_prefix(r"\\?\").unwrap_or(&raw), |u| u);
+    let normalized = without_verbatim.replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

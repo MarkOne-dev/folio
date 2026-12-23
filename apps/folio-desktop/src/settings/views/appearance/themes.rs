@@ -230,7 +230,7 @@ impl FolioShell {
                     .on_click(cx.listener(|_, _, _, cx| {
                         let dir = user_themes_dir();
                         let _ = std::fs::create_dir_all(&dir);
-                        cx.open_url(&format!("file://{}", dir.display()));
+                        cx.open_url(&folio_kernel::path_to_file_uri(&dir));
                     })),
             );
 

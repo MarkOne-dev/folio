@@ -191,10 +191,16 @@ pub fn uninstall_command_for_manager(manager: &str, engine_id: &str) -> Option<S
 }
 
 fn tool_on_path(bin: &str) -> bool {
-    Command::new("which")
-        .arg(bin)
-        .output()
-        .is_ok_and(|o| o.status.success())
+    let finder = if cfg!(windows) { "where" } else { "which" };
+    let mut cmd = Command::new(finder);
+    cmd.arg(bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.output().is_ok_and(|o| o.status.success())
 }
 
 #[cfg(test)]

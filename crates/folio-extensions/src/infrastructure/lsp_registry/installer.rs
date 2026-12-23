@@ -246,18 +246,10 @@ fn install_github_release(
         let _ = fs::remove_file(&archive);
     } else if is_ext("gz") {
         let gz_path = pkg_dir.join(format!("{bin_name}.gz"));
+        let dest = pkg_dir.join(bin_name);
         fs::write(&gz_path, &bytes)?;
-        let status = Command::new("gzip")
-            .arg("-df")
-            .arg(&gz_path)
-            .status()
-            .map_err(DomainError::from)?;
-        if !status.success() {
-            return Err(DomainError::Infrastructure(
-                "Failed to decompress .gz asset".to_owned(),
-            ));
-        }
-        make_executable(&pkg_dir.join(bin_name));
+        decompress_gz(&gz_path, &dest)?;
+        make_executable(&dest);
     } else {
         let dest = pkg_dir.join(bin_name);
         let mut f = fs::File::create(&dest)?;
@@ -277,16 +269,70 @@ fn install_github_release(
     Ok(())
 }
 
+fn decompress_gz(gz_path: &Path, dest: &Path) -> Result<(), DomainError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let src = gz_path.to_string_lossy().replace('\'', "''");
+        let dst = dest.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$in = [System.IO.File]::OpenRead('{src}'); \
+             $gz = New-Object System.IO.Compression.GzipStream($in, [System.IO.Compression.CompressionMode]::Decompress); \
+             $out = [System.IO.File]::Create('{dst}'); \
+             $gz.CopyTo($out); $out.Close(); $gz.Close(); $in.Close()"
+        );
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(DomainError::from)?;
+        let _ = fs::remove_file(gz_path);
+        if !status.success() {
+            return Err(DomainError::Infrastructure(
+                "Failed to decompress .gz asset".to_owned(),
+            ));
+        }
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let status = Command::new("gzip")
+            .arg("-df")
+            .arg(gz_path)
+            .status()
+            .map_err(DomainError::from)?;
+        if !status.success() {
+            return Err(DomainError::Infrastructure(
+                "Failed to decompress .gz asset".to_owned(),
+            ));
+        }
+        let decompressed = gz_path.with_extension("");
+        if decompressed != dest && decompressed.exists() {
+            let _ = fs::rename(&decompressed, dest);
+        }
+        Ok(())
+    }
+}
+
 fn install_npm_package(purl_rest: &str, pkg_dir: &Path) -> Result<(), DomainError> {
     let spec = purl_rest.split('?').next().unwrap_or(purl_rest);
     let decoded = spec.replace("%40", "@");
-    let status = Command::new("npm")
-        .arg("install")
+    let npm_bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut cmd = Command::new(npm_bin);
+    cmd.arg("install")
         .arg("--no-audit")
         .arg("--no-fund")
         .arg("--prefix")
         .arg(pkg_dir)
-        .arg(&decoded)
+        .arg(&decoded);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = cmd
         .status()
         .map_err(|err| DomainError::Infrastructure(format!("Failed to run npm: {err}")))?;
     if !status.success() {
