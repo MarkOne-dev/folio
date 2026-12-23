@@ -463,18 +463,18 @@ where
             cx,
         ))
         .when(is_typst_pandoc, |el| {
-            let preset_idx = state
+            let selected_pack_idx = state
                 .style_packs
                 .iter()
                 .position(|p| p.id == active_preset.id)
                 .unwrap_or(0);
-            let preset_ids: Vec<String> = state.style_packs.iter().map(|p| p.id.clone()).collect();
+            let pack_ids: Vec<String> = state.style_packs.iter().map(|p| p.id.clone()).collect();
             let cb_preset = Rc::new(actions.select_preset);
             let mut preset_tabs = TabBar::new("new-proj-preset-tabs")
                 .pill()
-                .selected_index(preset_idx)
+                .selected_index(selected_pack_idx)
                 .on_click(move |idx: &usize, win, app| {
-                    if let Some(id) = preset_ids.get(*idx) {
+                    if let Some(id) = pack_ids.get(*idx) {
                         cb_preset(id.clone(), win, app);
                     }
                 });
