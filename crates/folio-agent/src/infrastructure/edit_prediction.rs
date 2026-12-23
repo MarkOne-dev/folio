@@ -10,7 +10,7 @@ const MAX_PREFIX_CHARS: usize = 3200;
 const MAX_SUFFIX_CHARS: usize = 1200;
 
 const EDIT_PREDICTION_SYSTEM_PROMPT: &str = "\
-You are an inline edit prediction engine inside Folio, a Docs-as-Code IDE (Typst, LaTeX, Markdown, Quarto).
+You are an inline edit prediction engine inside Folio, a Docs-as-Code IDE focused on Markdown (.md with {=typst} blocks), Pandoc, and Typst.
 Given <file>, <language>, <prefix> (text before cursor), and <suffix> (text after cursor), predict ONLY the exact text to insert at the cursor.
 Rules:
 1. Output ONLY the raw continuation text. No explanations, no markdown code fences, no quotes.

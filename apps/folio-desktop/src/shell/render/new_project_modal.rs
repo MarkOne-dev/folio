@@ -63,6 +63,10 @@ impl FolioShell {
                 parent_dir: &self.new_project_parent_dir,
                 selected_template_id: &self.new_project_template_id,
                 architecture: self.new_project_architecture,
+                style_packs: &self.available_style_packs,
+                selected_preset_id: &self.new_project_preset_id,
+                language: self.new_project_language,
+                layout: self.new_project_layout,
                 extra_engines: &extra_engines,
                 init_git: self.new_project_init_git,
                 error: self.new_project_error.as_deref(),
@@ -70,6 +74,9 @@ impl FolioShell {
             };
             let this_for_tpl = cx.entity();
             let this_for_arch = cx.entity();
+            let this_for_preset = cx.entity();
+            let this_for_lang = cx.entity();
+            let this_for_layout = cx.entity();
             let this_for_dd = cx.entity();
             let this_for_ver = cx.entity();
             let this_for_eng = cx.entity();
@@ -88,6 +95,27 @@ impl FolioShell {
                 select_architecture: Box::new(move |arch, _: &mut Window, cx: &mut App| {
                     this_for_arch.update(cx, |shell, cx| {
                         shell.new_project_architecture = arch;
+                        shell.new_project_error = None;
+                        cx.notify();
+                    });
+                }),
+                select_preset: Box::new(move |preset_id, _: &mut Window, cx: &mut App| {
+                    this_for_preset.update(cx, |shell, cx| {
+                        shell.new_project_preset_id = preset_id;
+                        shell.new_project_error = None;
+                        cx.notify();
+                    });
+                }),
+                select_language: Box::new(move |lang, _: &mut Window, cx: &mut App| {
+                    this_for_lang.update(cx, |shell, cx| {
+                        shell.new_project_language = lang;
+                        shell.new_project_error = None;
+                        cx.notify();
+                    });
+                }),
+                select_layout: Box::new(move |layout, _: &mut Window, cx: &mut App| {
+                    this_for_layout.update(cx, |shell, cx| {
+                        shell.new_project_layout = layout;
                         shell.new_project_error = None;
                         cx.notify();
                     });
