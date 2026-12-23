@@ -51,6 +51,7 @@ impl FolioShell {
         Self::refresh_acp_registry(cx);
         shell.refresh_external_agents(cx);
         Self::refresh_remote_skills_catalog(cx);
+        shell.bootstrap_required_toolchains(cx);
         if shell.onboarding_splash {
             Self::start_onboarding_splash_timer(cx);
         }
@@ -89,7 +90,7 @@ impl FolioShell {
             template_registry: TemplateRegistry::with_defaults(),
             new_project_name_input: ui.new_project_name_input,
             new_project_parent_dir,
-            new_project_template_id: "typst".to_owned(),
+            new_project_template_id: "hybrid".to_owned(),
             new_project_architecture: ProjectArchitecture::Native,
             new_project_init_git: true,
             new_project_error: None,

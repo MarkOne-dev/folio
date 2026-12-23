@@ -4,7 +4,7 @@
 
   # Folio
 
-  <p><em>A GPU-accelerated desktop IDE for Typst, LaTeX, Markdown, and technical writing — built in Rust with GPUI.</em></p>
+  <p><em>A GPU-accelerated desktop IDE for Markdown + Typst technical writing powered by Pandoc — built in Rust with GPUI.</em></p>
 
   <p>
     <a href="https://github.com/MarkOne-dev/folio/releases/latest">
@@ -42,7 +42,7 @@
 ## Features
 
 - **Native GPU Performance** — Built from the ground up in **Rust** on top of **GPUI** (`gpui-kit`) with zero Electron overhead, instant startup, and crisp 120fps rendering.
-- **Multi-Engine Document Authoring** — First-class workflows for **Typst**, **LaTeX (Tectonic)**, **Markdown**, **Quarto**, **Pandoc**, **mdBook**, **Zola**, and **Hugo**, with *Native*, *Dual (MD + Engine)*, and *Hybrid* project architectures.
+- **Typst + Pandoc Authoring** — Write clean **Markdown** (`.md`) chapters with embedded raw `{=typst}` blocks, converted seamlessly via **Pandoc** and compiled with **Typst** using a centralized `templates/style.typ` design system.
 - **PDF Studio** — Virtualized on-demand page rasterization, interactive text selection, hierarchical document outline, live compilation latency metrics, and background PDF export with real-time progress and desktop notifications.
 - **Zed-Style LSP & Diagnostics** — Native autocomplete, hover previews, go-to-definition, overview ruler ticks, and a virtualized diagnostics panel grouped by file with severity filters and click-to-jump navigation.
 - **Agentic Workspace (ACP)** — Integrated AI agent panel with per-workspace thread persistence, discoverable skills, voice input, and one-click *Send to Agent* from diagnostics.

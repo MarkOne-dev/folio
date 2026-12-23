@@ -40,6 +40,15 @@ fn compose_bundle_items_with_resolver(
     config: &PdfBundleConfig,
     resolver: Option<&dyn WorkspaceFileResolver>,
 ) -> String {
+    compose_bundle_items_checked(items, config, resolver)
+        .unwrap_or_else(|err| format!("// Pandoc conversion error: {err}\n"))
+}
+
+fn compose_bundle_items_checked(
+    items: &[BundleItem],
+    config: &PdfBundleConfig,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> Result<String, CoreError> {
     let mut out = String::new();
     emit_bundle_preamble(&mut out, config);
 
@@ -66,11 +75,21 @@ fn compose_bundle_items_with_resolver(
             BundleItem::File(file) => {
                 let doc_dir = file.relative_path.parent();
                 if file.is_markdown {
-                    out.push_str(&markdown_to_typst_with_resolver(
-                        &file.content,
-                        doc_dir,
-                        resolver,
-                    ));
+                    if let Some(pandoc_bin) = config.pandoc_bin.as_deref() {
+                        let converted = pandoc_markdown_to_typst(
+                            pandoc_bin,
+                            &file.content,
+                            doc_dir,
+                            resolver,
+                        )?;
+                        out.push_str(&converted);
+                    } else {
+                        out.push_str(&markdown_to_typst_with_resolver(
+                            &file.content,
+                            doc_dir,
+                            resolver,
+                        ));
+                    }
                 } else {
                     out.push_str(&rebase_typst_paths(&file.content, doc_dir, resolver));
                 }
@@ -81,7 +100,64 @@ fn compose_bundle_items_with_resolver(
         }
     }
 
-    out
+    Ok(out)
+}
+
+/// Converts a Markdown document (including raw `{=typst}` blocks) to Typst using `pandoc`.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if spawning `pandoc` fails or `pandoc` exits with a non-zero status.
+pub fn pandoc_markdown_to_typst(
+    pandoc_bin: &std::path::Path,
+    markdown: &str,
+    doc_dir: Option<&std::path::Path>,
+    resolver: Option<&dyn WorkspaceFileResolver>,
+) -> Result<String, CoreError> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(pandoc_bin);
+    cmd.args(["-f", "markdown", "-t", "typst", "--wrap=none"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().map_err(|err| CoreError::EngineFailure {
+        engine: "pandoc".to_owned(),
+        reason: format!("Failed to spawn pandoc at '{}': {err}", pandoc_bin.display()),
+    })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(markdown.as_bytes())
+            .map_err(|err| CoreError::EngineFailure {
+                engine: "pandoc".to_owned(),
+                reason: format!("Failed to write Markdown to pandoc stdin: {err}"),
+            })?;
+    }
+
+    let output = child.wait_with_output().map_err(|err| CoreError::EngineFailure {
+        engine: "pandoc".to_owned(),
+        reason: format!("Failed while waiting for pandoc: {err}"),
+    })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(CoreError::EngineFailure {
+            engine: "pandoc".to_owned(),
+            reason: format!("exited with {}: {}", output.status, stderr.trim()),
+        });
+    }
+
+    let typst = String::from_utf8_lossy(&output.stdout);
+    Ok(rebase_typst_paths(&typst, doc_dir, resolver))
 }
 
 fn emit_bundle_preamble(out: &mut String, config: &PdfBundleConfig) {
@@ -272,7 +348,7 @@ pub fn compile_bundle_items(
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<CompiledPdfDocument, CoreError> {
-    let typst_source = compose_bundle_items_with_resolver(items, config, Some(resolver));
+    let typst_source = compose_bundle_items_checked(items, config, Some(resolver))?;
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),
@@ -295,7 +371,7 @@ pub fn compile_bundle_preview(
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<CompiledPdfBundle, CoreError> {
     let items: Vec<BundleItem> = files.iter().cloned().map(BundleItem::File).collect();
-    let typst_source = compose_bundle_items_with_resolver(&items, config, Some(resolver));
+    let typst_source = compose_bundle_items_checked(&items, config, Some(resolver))?;
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),
@@ -338,7 +414,7 @@ pub fn export_bundle_items_pdf(
     config: &PdfBundleConfig,
     resolver: &dyn WorkspaceFileResolver,
 ) -> Result<Vec<u8>, CoreError> {
-    let typst_source = compose_bundle_items_with_resolver(items, config, Some(resolver));
+    let typst_source = compose_bundle_items_checked(items, config, Some(resolver))?;
     let snapshot = DocumentSnapshot::new(
         DocumentId::new("__folio_pdf_bundle__"),
         PathBuf::from("__folio_pdf_bundle__.typ"),

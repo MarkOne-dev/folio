@@ -190,10 +190,7 @@ where
                 .map(|e| e.title.clone())
         })
         .unwrap_or_else(|| state.selected_template_id.to_owned());
-    let supports_architecture = !matches!(
-        state.selected_template_id,
-        "dual" | "hybrid" | "markdown"
-    );
+    let supports_architecture = false;
     let effective_arch = if supports_architecture {
         state.architecture
     } else {
