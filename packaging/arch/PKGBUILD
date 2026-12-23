@@ -1,6 +1,6 @@
 # Maintainer: MarkOne-dev <https://github.com/MarkOne-dev/folio>
 pkgname=folio-bin
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="High-performance desktop IDE for Typst, Pandoc Markdown, and Docs-as-Code workflows"
 arch=('x86_64' 'aarch64')

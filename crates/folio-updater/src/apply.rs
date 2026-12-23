@@ -118,7 +118,10 @@ fn apply_platform_update(package_path: &Path) -> Result<UpdateApplyOutcome, Upda
         .ok_or_else(|| UpdateError::Command("HOME environment variable is unset".into()))?;
     let install_dir = std::env::var_os("FOLIO_INSTALL_DIR")
         .map_or_else(|| home.join(".local/folio.app"), PathBuf::from);
-    let stage_dir = std::env::temp_dir().join("folio-updates/stage");
+    let parent_dir = install_dir.parent().unwrap_or(&home);
+    fs::create_dir_all(parent_dir)?;
+
+    let stage_dir = parent_dir.join(".folio-update-stage");
     if stage_dir.exists() {
         fs::remove_dir_all(&stage_dir)?;
     }
@@ -131,19 +134,83 @@ fn apply_platform_update(package_path: &Path) -> Result<UpdateApplyOutcome, Upda
         .arg(&stage_dir)
         .status()?;
     if !status.success() {
+        let _ = fs::remove_dir_all(&stage_dir);
         return Err(UpdateError::Command(format!("tar exited with {status}")));
     }
 
     let extracted = stage_dir.join("folio-app");
-    if install_dir.exists() {
-        fs::remove_dir_all(&install_dir)?;
+    if !extracted.exists() {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(UpdateError::Command(
+            "extracted archive is missing folio-app directory".into(),
+        ));
     }
-    fs::create_dir_all(install_dir.parent().unwrap_or(&home))?;
-    fs::rename(&extracted, &install_dir)?;
+
+    let replace_res = replace_dir_cross_device_safe(&extracted, &install_dir);
+    let _ = fs::remove_dir_all(&stage_dir);
+    replace_res?;
 
     let bin = install_dir.join("bin/folio-desktop");
     Command::new(&bin).spawn()?;
     Ok(UpdateApplyOutcome::Relaunching)
+}
+
+#[cfg(target_os = "linux")]
+fn replace_dir_cross_device_safe(source: &Path, target: &Path) -> std::io::Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let backup = parent.join(".folio-update-backup");
+    if backup.exists() {
+        fs::remove_dir_all(&backup)?;
+    }
+
+    let had_target = target.exists();
+    if had_target && fs::rename(target, &backup).is_err() {
+        copy_dir_all(target, &backup)?;
+        fs::remove_dir_all(target)?;
+    }
+
+    let install_res = match fs::rename(source, target) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+            copy_dir_all(source, target).and_then(|()| fs::remove_dir_all(source))
+        }
+        Err(err) => Err(err),
+    };
+
+    if install_res.is_err() {
+        if target.exists() {
+            let _ = fs::remove_dir_all(target);
+        }
+        if had_target && backup.exists() {
+            let _ = fs::rename(&backup, target);
+        }
+        return install_res;
+    }
+
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if file_type.is_symlink() {
+            let link_target = fs::read_link(&from)?;
+            std::os::unix::fs::symlink(link_target, &to)?;
+        } else if file_type.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -267,5 +334,28 @@ mod tests {
             sha256_hex(b"folio"),
             "4631f244ad4495271986f2ad47fdb560fb8d94727e723e4939fe4e2448bbb156"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replace_dir_cross_device_safe_replaces_existing_and_cleans_backup() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "folio-updater-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let source = root.join("stage/folio-app");
+        let target = root.join("folio.app");
+        fs::create_dir_all(source.join("bin"))?;
+        fs::write(source.join("bin/folio-desktop"), b"new")?;
+        fs::create_dir_all(target.join("bin"))?;
+        fs::write(target.join("bin/folio-desktop"), b"old")?;
+
+        replace_dir_cross_device_safe(&source, &target)?;
+
+        assert_eq!(fs::read(target.join("bin/folio-desktop"))?, b"new");
+        assert!(!root.join(".folio-update-backup").exists());
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }
