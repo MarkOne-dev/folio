@@ -97,6 +97,10 @@ impl FolioShell {
         self.pdf_studio.config.pandoc_bin = self
             .resolved_engine("pandoc")
             .map(|tc| tc.binary_path);
+        self.pdf_studio.config.typst_bin = self
+            .resolved_engine("typst")
+            .map(|tc| tc.binary_path);
+        self.pdf_studio.config.workspace_root = Some(ws.root().to_path_buf());
         let items = self.collect_pdf_bundle_items();
         let non_typst_snapshot = (!uses_typst_bundle).then(|| self.primary_non_typst_snapshot()).flatten();
         if (uses_typst_bundle && items.is_empty()) || (!uses_typst_bundle && non_typst_snapshot.is_none()) {
@@ -112,6 +116,10 @@ impl FolioShell {
         self.pdf_studio.config.pandoc_bin = self
             .resolved_engine("pandoc")
             .map(|tc| tc.binary_path);
+        self.pdf_studio.config.typst_bin = self
+            .resolved_engine("typst")
+            .map(|tc| tc.binary_path);
+        self.pdf_studio.config.workspace_root = Some(ws.root().to_path_buf());
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
         self.pdf_studio.compiling = true;
@@ -382,6 +390,10 @@ impl FolioShell {
         self.pdf_studio.config.pandoc_bin = self
             .resolved_engine("pandoc")
             .map(|tc| tc.binary_path);
+        self.pdf_studio.config.typst_bin = self
+            .resolved_engine("typst")
+            .map(|tc| tc.binary_path);
+        self.pdf_studio.config.workspace_root = Some(ws.root().to_path_buf());
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
         let receiver = cx.prompt_for_new_path(&default_dir, Some(&default_name));
