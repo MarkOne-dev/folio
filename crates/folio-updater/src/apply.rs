@@ -194,14 +194,28 @@ fn apply_platform_update(dmg_path: &Path) -> Result<UpdateApplyOutcome, UpdateEr
 
 #[cfg(target_os = "windows")]
 fn apply_platform_update(installer_path: &Path) -> Result<UpdateApplyOutcome, UpdateError> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     let exe_path = std::env::current_exe()?;
     let pid = std::process::id();
-    let script_path = std::env::temp_dir().join("folio-updates/apply_update.ps1");
+    let script_dir = std::env::temp_dir().join("folio-updates");
+    fs::create_dir_all(&script_dir)?;
+    let script_path = script_dir.join("apply_update.ps1");
     let installer_str = installer_path.to_string_lossy().replace('\'', "''");
     let exe_str = exe_path.to_string_lossy().replace('\'', "''");
+    let is_msi = installer_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
+    let install_step = if is_msi {
+        format!("Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{installer_str}','/qn' -Wait")
+    } else {
+        format!("Start-Process -FilePath '{installer_str}' -ArgumentList '/S' -Wait")
+    };
     let script = format!(
         "Wait-Process -Id {pid} -ErrorAction SilentlyContinue\n\
-         Start-Process -FilePath '{installer_str}' -ArgumentList '/S' -Wait\n\
+         {install_step}\n\
          if (Test-Path '{exe_str}') {{ Start-Process -FilePath '{exe_str}' }}\n"
     );
     fs::write(&script_path, script)?;
@@ -216,6 +230,7 @@ fn apply_platform_update(installer_path: &Path) -> Result<UpdateApplyOutcome, Up
             "-File",
         ])
         .arg(&script_path)
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     Ok(UpdateApplyOutcome::Relaunching)
 }

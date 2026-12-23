@@ -456,6 +456,18 @@ fn tool_run_command(workspace_root: &Path, args: &Value) -> Result<String, Strin
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "missing `command`".to_owned())?;
+    #[cfg(windows)]
+    let output = {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("cmd")
+            .args(["/C", cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .current_dir(workspace_root)
+            .output()
+            .map_err(|err| format!("failed to spawn command: {err}"))?
+    };
+    #[cfg(not(windows))]
     let output = Command::new("sh")
         .arg("-c")
         .arg(cmd)

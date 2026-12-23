@@ -73,7 +73,7 @@ impl Workspace {
             return Err(WorkspaceError::InvalidRoot(root_path.to_path_buf()));
         }
 
-        let canonical_root = fs::canonicalize(root_path)?;
+        let canonical_root = folio_kernel::strip_windows_verbatim_prefix(fs::canonicalize(root_path)?);
         let mut workspace = Self {
             root: canonical_root,
             entries: BTreeMap::new(),

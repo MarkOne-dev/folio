@@ -301,7 +301,7 @@ pub(super) fn build_prompt_blocks(
             blocks.push(json!({
                 "type": "resource",
                 "resource": {
-                    "uri": format!("file://{}", path.to_string_lossy()),
+                    "uri": folio_kernel::path_to_file_uri(path),
                     "mimeType": "text/plain",
                     "text": capped
                 }

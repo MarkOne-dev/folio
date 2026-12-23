@@ -370,12 +370,7 @@ fn write_lsp_message(writer: &Arc<Mutex<ChildStdin>>, payload: &Value) -> std::i
 }
 
 pub(super) fn path_to_file_uri(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
-    if s.starts_with('/') {
-        format!("file://{s}")
-    } else {
-        format!("file:///{s}")
-    }
+    folio_kernel::path_to_file_uri(path)
 }
 
 fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
