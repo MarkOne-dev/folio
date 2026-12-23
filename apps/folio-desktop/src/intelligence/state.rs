@@ -178,9 +178,41 @@ impl FolioShell {
             }
         }
         self.installing_lsp_names.insert(name.clone());
+        self.lsp_install_progress
+            .insert(name.clone(), (15.0, format!("Downloading {name}…")));
         self.lsp_registry_status = Some(format!("Installing {name}…"));
         self.ensure_lsp_animation_ticker(cx);
         cx.notify();
+
+        let name_tick = name.clone();
+        cx.spawn(async move |this, cx| {
+            for (pct, label) in [
+                (35.0, format!("Downloading {name_tick}…")),
+                (60.0, format!("Extracting {name_tick}…")),
+                (85.0, format!("Configuring {name_tick}…")),
+            ] {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(600))
+                    .await;
+                let keep_going = this
+                    .update(cx, |shell, cx| {
+                        if !shell.installing_lsp_names.contains(&name_tick) {
+                            return false;
+                        }
+                        shell
+                            .lsp_install_progress
+                            .insert(name_tick.clone(), (pct, label));
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -188,6 +220,7 @@ impl FolioShell {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.installing_lsp_names.remove(&name);
+                shell.lsp_install_progress.remove(&name);
                 match res {
                     Ok(_) => {
                         shell.installed_lsp_names =

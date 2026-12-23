@@ -7,6 +7,7 @@ use folio_agent::infrastructure::skills::{AgentSkill, SkillOrigin, format_instal
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::gpui::{
@@ -231,7 +232,34 @@ impl FolioShell {
                                 }))
                                 .into_any_element()
                             }),
-                    ),
+                    )
+                    .when(is_installing, |el| {
+                        let (pct, stage) = self
+                            .skills_install_progress
+                            .get(&item.id)
+                            .cloned()
+                            .unwrap_or_else(|| (20.0, format!("Installing {}…", item.name)));
+                        el.child(
+                            div()
+                                .w_full()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    Progress::new(ElementId::Name(
+                                        format!("skill-progress-{idx}").into(),
+                                    ))
+                                    .xsmall()
+                                    .value(pct)
+                                    .color(cx.theme().primary),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(cx.theme().primary)
+                                        .child(format!("{stage} ({pct:.0}%)")),
+                                ),
+                        )
+                    }),
             );
         }
         col.into_any_element()
