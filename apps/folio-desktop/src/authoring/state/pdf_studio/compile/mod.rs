@@ -22,34 +22,28 @@ use super::super::build_typst_resolver;
 
 impl FolioShell {
     fn resolve_pdf_studio_engine(&self) -> Result<(String, Arc<dyn DocumentEngine>, bool), String> {
-        let has_tex = self.pdf_studio.entries.iter().any(|e| {
-            e.included && e.relative_path.extension().and_then(|x| x.to_str()) == Some("tex")
-        });
-        let has_typ = self.pdf_studio.entries.iter().any(|e| {
-            e.included && e.relative_path.extension().and_then(|x| x.to_str()) == Some("typ")
-        });
-        let primary_ext = if has_tex && !has_typ {
-            "tex"
-        } else if !has_typ && self.resolved_engine("typst").is_none() {
-            self.pdf_studio
-                .entries
-                .iter()
-                .find(|e| e.included && !e.is_toc)
-                .and_then(|e| e.relative_path.extension().and_then(|x| x.to_str()))
-                .unwrap_or("typ")
-        } else {
-            "typ"
-        };
-        let pkg = find_engine_for_extension(&self.engine_catalog, primary_ext)
-            .ok_or_else(|| format!("No engine registered for '.{primary_ext}' files."))?;
+        let pkg = find_engine_for_extension(&self.engine_catalog, "typ")
+            .ok_or_else(|| "Typst engine is not registered in the engine catalog.".to_owned())?;
         if self.resolved_engine(&pkg.id).is_none() {
-            return Err(format!(
-                "{} engine is not installed. Install it in Settings → Engines.",
-                pkg.name
-            ));
+            return Err(
+                "Typst engine is not installed. Install it in Settings → Engines.".to_owned(),
+            );
         }
-        let uses_typst_bundle = pkg.id == "typst";
-        Ok((pkg.id.clone(), self.build_preview_engine(pkg), uses_typst_bundle))
+        let has_markdown = self.pdf_studio.entries.iter().any(|e| {
+            e.included
+                && !e.is_toc
+                && e.relative_path
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        });
+        if has_markdown && self.resolved_engine("pandoc").is_none() {
+            return Err(
+                "Pandoc is required to compile Markdown (.md) chapters to Typst. Install Pandoc in Settings → Engines."
+                    .to_owned(),
+            );
+        }
+        Ok((pkg.id.clone(), self.build_preview_engine(pkg), true))
     }
 
     fn primary_non_typst_snapshot(&self) -> Option<DocumentSnapshot> {
@@ -100,6 +94,9 @@ impl FolioShell {
             }
         };
         self.pdf_studio.active_engine = engine_id;
+        self.pdf_studio.config.pandoc_bin = self
+            .resolved_engine("pandoc")
+            .map(|tc| tc.binary_path);
         let items = self.collect_pdf_bundle_items();
         let non_typst_snapshot = (!uses_typst_bundle).then(|| self.primary_non_typst_snapshot()).flatten();
         if (uses_typst_bundle && items.is_empty()) || (!uses_typst_bundle && non_typst_snapshot.is_none()) {
@@ -112,6 +109,9 @@ impl FolioShell {
             cx.notify();
             return;
         }
+        self.pdf_studio.config.pandoc_bin = self
+            .resolved_engine("pandoc")
+            .map(|tc| tc.binary_path);
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
         self.pdf_studio.compiling = true;
@@ -379,6 +379,9 @@ impl FolioShell {
             || "document.pdf".to_owned(),
             |n| format!("{}.pdf", n.to_string_lossy()),
         );
+        self.pdf_studio.config.pandoc_bin = self
+            .resolved_engine("pandoc")
+            .map(|tc| tc.binary_path);
         let resolver = build_typst_resolver(ws, None);
         let config = self.pdf_studio.config.clone();
         let receiver = cx.prompt_for_new_path(&default_dir, Some(&default_name));

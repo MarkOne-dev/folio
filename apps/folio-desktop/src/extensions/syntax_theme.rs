@@ -194,6 +194,7 @@ pub fn register_extra_languages() {
     let registry = LanguageRegistry::singleton();
     registry.register("typst", &typst_config);
     registry.register("typ", &typst_config);
+    registry.register("=typst", &typst_config);
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

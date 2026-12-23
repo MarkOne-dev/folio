@@ -2119,6 +2119,7 @@ dependencies = [
 name = "folio-authoring"
 version = "0.1.1"
 dependencies = [
+ "dirs 7.0.0",
  "folio-intelligence",
  "folio-kernel",
  "folio-settings",

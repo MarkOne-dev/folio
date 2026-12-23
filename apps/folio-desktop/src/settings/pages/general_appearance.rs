@@ -469,6 +469,22 @@ impl FolioShell {
                         )
                         .keywords(["preview", "markdown", "font", "size"]),
                     ]),
+                SettingGroup::new()
+                    .title("Font Directory (Fontsource)")
+                    .description("Browse, preview live, and install open-source fonts to ~/.folio/fonts for Typst and the editor.")
+                    .item(
+                        custom_item(&shell, |this, cx| {
+                            this.render_font_directory_section(cx).into_any_element()
+                        })
+                        .keywords([
+                            "font",
+                            "fonts",
+                            "fontsource",
+                            "install",
+                            "typst",
+                            "typography",
+                        ]),
+                    ),
             ]);
 
         (general_page, appearance_page)

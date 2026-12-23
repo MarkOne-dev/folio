@@ -22,19 +22,7 @@ impl FolioShell {
                     || vec![self.new_project_template_id.as_str()],
                     |t| t.required_engines().to_vec(),
                 );
-            let extra_engines: Vec<EngineProjectChoice> = self
-                .engine_catalog
-                .iter()
-                .filter(|pkg| {
-                    self.template_registry.find(&pkg.id).is_none()
-                        && self.resolved_engine(&pkg.id).is_some()
-                })
-                .map(|pkg| EngineProjectChoice {
-                    id: pkg.id.clone(),
-                    title: pkg.name.clone(),
-                    subtitle: format!("Installed engine ({})", pkg.id),
-                })
-                .collect();
+            let extra_engines: Vec<EngineProjectChoice> = Vec::new();
             let required_engines: Vec<RequiredEngineStatus<'_>> = required_engine_ids
                 .iter()
                 .map(|&engine_id| {

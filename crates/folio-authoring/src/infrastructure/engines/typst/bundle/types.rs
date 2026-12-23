@@ -180,6 +180,8 @@ pub struct PdfBundleConfig {
     pub callout_style: CalloutStyle,
     /// Render a subtle running header on content pages.
     pub show_header: bool,
+    /// Optional path to the `pandoc` executable for converting Markdown chapters to Typst.
+    pub pandoc_bin: Option<PathBuf>,
 }
 
 impl Default for PdfBundleConfig {
@@ -200,6 +202,7 @@ impl Default for PdfBundleConfig {
             heading_style: HeadingStyle::Numbered,
             callout_style: CalloutStyle::LeftBar,
             show_header: false,
+            pandoc_bin: None,
         }
     }
 }
