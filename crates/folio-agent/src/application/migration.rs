@@ -25,10 +25,15 @@ pub struct WorkspaceStructureReport {
 pub fn inspect_workspace_structure(workspace_root: &Path) -> WorkspaceStructureReport {
     let has_folio_config = workspace_root.join(".folio/config.toml").is_file();
     let has_pdf_manifest = workspace_root.join(".folio/pdf.toml").is_file();
-    let has_style_typ = workspace_root.join("templates/style.typ").is_file()
-        || workspace_root.join("typst/templates/style.typ").is_file();
-    let has_entry_typ = workspace_root.join("main.typ").is_file()
-        || workspace_root.join("typst/main.typ").is_file();
+    let has_style_typ = workspace_root.join("templates/style.typ").is_file();
+    let has_entry_typ = workspace_root.join("main.typ").is_file();
+    let has_pandoc_chapters = workspace_root.join("chapters").is_dir()
+        || workspace_root.join("front-matter").is_dir()
+        || workspace_root.join("content").is_dir();
+
+    // Legacy Dual (`markdown/` + `typst/`), LaTeX, or Quarto layouts should trigger migration.
+    let is_legacy_dual =
+        workspace_root.join("markdown").is_dir() && workspace_root.join("typst").is_dir();
 
     let mut missing_items = Vec::new();
     if !has_folio_config {
@@ -40,28 +45,18 @@ pub fn inspect_workspace_structure(workspace_root: &Path) -> WorkspaceStructureR
     if !has_style_typ {
         missing_items.push("templates/style.typ".to_owned());
     }
-    if !has_entry_typ {
-        missing_items.push("main.typ".to_owned());
+    if !has_entry_typ && !has_pandoc_chapters {
+        missing_items.push("chapters/ or content/".to_owned());
+    }
+    if is_legacy_dual {
+        missing_items.push("migrate legacy Dual (markdown/ + typst/) to Typst + Pandoc".to_owned());
     }
 
-    // Pure Markdown-only Folio projects have `.folio/config.toml` + `content/index.md`.
-    let has_markdown_folio = has_folio_config && workspace_root.join("content/index.md").is_file();
-    let has_latex_folio = has_folio_config && workspace_root.join("main.tex").is_file();
-    let has_quarto_folio = has_folio_config && workspace_root.join("_quarto.yml").is_file();
-    let has_mdbook_folio = has_folio_config
-        && workspace_root.join("book.toml").is_file()
-        && workspace_root.join("src/SUMMARY.md").is_file();
-    let has_static_docs_folio = has_folio_config
-        && workspace_root.join("content/_index.md").is_file()
-        && (workspace_root.join("config.toml").is_file()
-            || workspace_root.join("hugo.toml").is_file());
-    let is_folio_compliant =
-        (has_folio_config && has_pdf_manifest && has_style_typ && has_entry_typ)
-            || has_markdown_folio
-            || has_latex_folio
-            || has_quarto_folio
-            || has_mdbook_folio
-            || has_static_docs_folio;
+    let is_folio_compliant = has_folio_config
+        && has_pdf_manifest
+        && has_style_typ
+        && (has_entry_typ || has_pandoc_chapters)
+        && !is_legacy_dual;
 
     WorkspaceStructureReport {
         is_folio_compliant,
@@ -104,18 +99,21 @@ mod tests {
     }
 
     #[test]
-    fn detects_latex_and_quarto_compliant_workspaces() {
+    fn flags_legacy_dual_and_accepts_pandoc_typst_layout() {
         let base = std::env::temp_dir().join(format!("folio-mig-engines-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         assert!(fs::create_dir_all(base.join(".folio")).is_ok());
+        assert!(fs::create_dir_all(base.join("templates")).is_ok());
+        assert!(fs::create_dir_all(base.join("chapters")).is_ok());
         assert!(fs::write(base.join(".folio/config.toml"), "").is_ok());
-        assert!(fs::write(base.join("main.tex"), "\\documentclass{article}").is_ok());
+        assert!(fs::write(base.join(".folio/pdf.toml"), "").is_ok());
+        assert!(fs::write(base.join("templates/style.typ"), "").is_ok());
         assert!(inspect_workspace_structure(&base).is_folio_compliant);
 
-        assert!(fs::remove_file(base.join("main.tex")).is_ok());
+        // Legacy Dual (`markdown/` + `typst/`) should trigger migration banner.
+        assert!(fs::create_dir_all(base.join("markdown")).is_ok());
+        assert!(fs::create_dir_all(base.join("typst")).is_ok());
         assert!(!inspect_workspace_structure(&base).is_folio_compliant);
-        assert!(fs::write(base.join("_quarto.yml"), "project:\n  type: book\n").is_ok());
-        assert!(inspect_workspace_structure(&base).is_folio_compliant);
 
         let _ = fs::remove_dir_all(&base);
     }
