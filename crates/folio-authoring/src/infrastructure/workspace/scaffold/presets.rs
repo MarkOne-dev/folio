@@ -155,6 +155,7 @@ impl ProjectLayout {
 }
 
 /// Generates project files for a Typst + Pandoc project configured with a Style Pack, language, and layout.
+#[expect(clippy::too_many_lines)]
 #[must_use]
 pub fn generate_preset_project_files(
     project_name: &str,
