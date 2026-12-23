@@ -182,6 +182,10 @@ pub struct PdfBundleConfig {
     pub show_header: bool,
     /// Optional path to the `pandoc` executable for converting Markdown chapters to Typst.
     pub pandoc_bin: Option<PathBuf>,
+    /// Optional path to the `typst` executable for native Poppler-free PNG page rendering.
+    pub typst_bin: Option<PathBuf>,
+    /// Optional workspace root passed to `typst compile --root` during native PNG rendering.
+    pub workspace_root: Option<PathBuf>,
 }
 
 impl Default for PdfBundleConfig {
@@ -203,6 +207,8 @@ impl Default for PdfBundleConfig {
             callout_style: CalloutStyle::LeftBar,
             show_header: false,
             pandoc_bin: None,
+            typst_bin: None,
+            workspace_root: None,
         }
     }
 }
