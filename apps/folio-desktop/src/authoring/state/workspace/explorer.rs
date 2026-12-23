@@ -269,7 +269,7 @@ impl FolioShell {
             } else {
                 abs.parent().map_or_else(|| ws.root().to_path_buf(), Path::to_path_buf)
             };
-            cx.open_url(&format!("file://{}", dir.display()));
+            cx.open_url(&folio_kernel::path_to_file_uri(&dir));
         }
         cx.notify();
     }

@@ -130,15 +130,26 @@ impl PtyTerminalSession {
             .openpty(pty_size)
             .map_err(|err| format!("Failed to open PTY: {err}"))?;
 
-        let shell = std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "/bin/bash".to_owned());
+        let shell = folio_terminal::infrastructure::resolve_shell(None);
 
         let mut cmd_builder = match command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(cmd) => {
                 let mut builder = CommandBuilder::new(&shell);
-                builder.arg("-lc");
+                let shell_lower = std::path::Path::new(&shell)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&shell)
+                    .to_ascii_lowercase();
+                if shell_lower == "cmd.exe" || shell_lower == "cmd" {
+                    builder.arg("/C");
+                } else if matches!(
+                    shell_lower.as_str(),
+                    "powershell.exe" | "powershell" | "pwsh.exe" | "pwsh"
+                ) {
+                    builder.arg("-Command");
+                } else {
+                    builder.arg("-lc");
+                }
                 builder.arg(cmd);
                 builder
             }

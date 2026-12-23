@@ -463,10 +463,10 @@ impl FolioShell {
 
         struct PdfExportNotification;
 
-        let open_url = format!("file://{}", dest.display());
+        let open_url = folio_kernel::path_to_file_uri(dest);
         let folder_url = dest.parent().map_or_else(
             || open_url.clone(),
-            |p| format!("file://{}", p.display()),
+            folio_kernel::path_to_file_uri,
         );
 
         let notification = Notification::new()
