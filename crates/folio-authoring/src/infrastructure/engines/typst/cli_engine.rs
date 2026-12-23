@@ -262,6 +262,22 @@ fn run_typst_compile(
     cmd.arg("compile").arg("--format").arg(format);
     if let Some(root) = ws_root {
         cmd.arg("--root").arg(root);
+        let project_fonts = root.join("assets").join("fonts");
+        if project_fonts.is_dir() {
+            cmd.arg("--font-path").arg(&project_fonts);
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let folio_fonts = home.join(".folio").join("fonts");
+        if folio_fonts.is_dir() {
+            cmd.arg("--font-path").arg(&folio_fonts);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
     if use_disk_file && let Some(ref disk_path) = resolved_doc {

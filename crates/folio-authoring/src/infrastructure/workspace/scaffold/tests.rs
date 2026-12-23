@@ -16,7 +16,7 @@ fn validate_project_name_should_reject_invalid_names() {
 fn scaffold_project_should_create_all_four_templates_and_refuse_overwrite()
 -> Result<(), Box<dyn std::error::Error>> {
     let registry = TemplateRegistry::with_defaults();
-    assert_eq!(registry.all().len(), 9);
+    assert_eq!(registry.all().len(), 2);
 
     let base = std::env::temp_dir().join(format!("folio-scaffold-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);

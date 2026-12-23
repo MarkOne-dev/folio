@@ -51,6 +51,7 @@ impl FolioShell {
         Self::refresh_acp_registry(cx);
         shell.refresh_external_agents(cx);
         Self::refresh_remote_skills_catalog(cx);
+        shell.bootstrap_required_toolchains(cx);
         if shell.onboarding_splash {
             Self::start_onboarding_splash_timer(cx);
         }
@@ -89,7 +90,7 @@ impl FolioShell {
             template_registry: TemplateRegistry::with_defaults(),
             new_project_name_input: ui.new_project_name_input,
             new_project_parent_dir,
-            new_project_template_id: "typst".to_owned(),
+            new_project_template_id: "hybrid".to_owned(),
             new_project_architecture: ProjectArchitecture::Native,
             new_project_init_git: true,
             new_project_error: None,
@@ -176,6 +177,19 @@ impl FolioShell {
             design_refreshing: false,
             design_filter_input: ext.design_filter_input,
             _design_filter_sub: ext.design_filter_sub,
+            font_catalog: ext.font_catalog,
+            installed_font_ids: ext.installed_font_ids,
+            installing_font_ids: BTreeSet::new(),
+            font_catalog_filter_input: ext.font_catalog_filter_input,
+            font_catalog_filter: String::new(),
+            _font_catalog_filter_sub: ext.font_catalog_filter_sub,
+            font_category_filter: None,
+            font_only_installed: None,
+            font_catalog_refreshing: false,
+            font_catalog_status: None,
+            selected_preview_font_id: None,
+            preview_loaded_font_ids: std::collections::HashSet::new(),
+            preview_loading_font_id: None,
             preview_zoom_pct: 100,
             preview_zoom_input: ui.preview_zoom_input,
             _preview_zoom_sub: ui.preview_zoom_sub,

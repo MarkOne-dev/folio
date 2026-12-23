@@ -283,6 +283,7 @@ impl FolioShell {
             heading_style: HeadingStyle::parse(&manifest.heading_style),
             callout_style: CalloutStyle::parse(&manifest.callout_style),
             show_header: manifest.show_header,
+            pandoc_bin: None,
         };
         if let Some(style_rel) = style_template {
             let style_id = DocumentId::from_path(style_rel);

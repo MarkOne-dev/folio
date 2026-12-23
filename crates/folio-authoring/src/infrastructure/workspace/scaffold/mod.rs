@@ -79,19 +79,12 @@ impl TemplateRegistry {
         }
     }
 
-    /// Creates a registry populated with Folio's built-in templates.
+    /// Creates a registry populated with Folio's built-in templates (Typst + Pandoc focus).
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut registry = Self::new();
-        registry.register(TypstTemplate);
-        registry.register(templates::LatexTemplate);
-        registry.register(MarkdownTemplate);
-        registry.register(DualTemplate);
         registry.register(HybridTemplate);
-        registry.register(templates::QuartoTemplate);
-        registry.register(templates::MdbookTemplate);
-        registry.register(templates::ZolaTemplate);
-        registry.register(templates::HugoTemplate);
+        registry.register(TypstTemplate);
         registry
     }
 

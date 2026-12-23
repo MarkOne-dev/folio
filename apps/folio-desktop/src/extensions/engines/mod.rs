@@ -320,9 +320,159 @@ impl FolioShell {
         self.sync_active_engine_paths();
         self.refresh_preview_for_active(cx);
         if self.pdf_studio.open {
-            self.recompile_pdf_studio(cx);
+            shell_retrigger_preview(self, cx);
         }
         self.engine_status = Some(format!("Cleared custom {engine_id} binary."));
         cx.notify();
+    }
+
+    /// Automatically installs missing required toolchains (`typst`, `pandoc`) and default fonts
+    /// on startup so the workspace is ready out of the box across Windows, macOS, and Linux.
+    pub(crate) fn bootstrap_required_toolchains(&mut self, cx: &mut Context<Self>) {
+        for engine_id in ["typst", "pandoc"] {
+            if self.resolved_engine(engine_id).is_none() {
+                self.install_engine_toolchain_action(engine_id.to_owned(), None, cx);
+            }
+        }
+        cx.background_executor()
+            .spawn(async {
+                ensure_default_fonts_installed();
+            })
+            .detach();
+    }
+}
+
+fn shell_retrigger_preview(shell: &mut FolioShell, cx: &mut Context<FolioShell>) {
+    if shell.pdf_studio.open {
+        shell.recompile_pdf_studio(cx);
+    }
+}
+
+fn ensure_default_fonts_installed() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let fonts_dir = home.join(".folio").join("fonts");
+    if std::fs::create_dir_all(&fonts_dir).is_err() {
+        return;
+    }
+    let has_fonts = std::fs::read_dir(&fonts_dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf")
+                })
+        })
+    });
+    if has_fonts {
+        return;
+    }
+
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent("Folio-Desktop")
+        .timeout(Duration::from_secs(30))
+        .build()
+    else {
+        return;
+    };
+    let Ok(resp) = client
+        .get("https://api.github.com/repos/rsms/inter/releases/latest")
+        .send()
+    else {
+        return;
+    };
+    let Ok(json) = resp.json::<serde_json::Value>() else {
+        return;
+    };
+    let Some(zip_url) = json
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset.get("name")?.as_str()?;
+                if std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                {
+                    asset.get("browser_download_url")?.as_str().map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+        })
+    else {
+        return;
+    };
+
+    let Ok(zip_bytes) = client.get(&zip_url).send().and_then(reqwest::blocking::Response::bytes)
+    else {
+        return;
+    };
+    let tmp_dir = std::env::temp_dir().join(format!("folio-fonts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if std::fs::create_dir_all(&tmp_dir).is_err() {
+        return;
+    }
+    let zip_path = tmp_dir.join("inter.zip");
+    if std::fs::write(&zip_path, &zip_bytes).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+    let extract_dir = tmp_dir.join("out");
+    let _ = std::fs::create_dir_all(&extract_dir);
+
+    let extracted = extract_zip_cross_platform(&zip_path, &extract_dir);
+    if extracted {
+        copy_font_files_recursive(&extract_dir, &fonts_dir);
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+fn extract_zip_cross_platform(zip_path: &std::path::Path, dest: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let src = zip_path.to_string_lossy().replace('\'', "''");
+        let dst = dest.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Expand-Archive -LiteralPath '{src}' -DestinationPath '{dst}' -Force"
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("tar")
+            .arg("-xf")
+            .arg(zip_path)
+            .arg("-C")
+            .arg(dest)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+fn copy_font_files_recursive(src: &std::path::Path, dst: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            copy_font_files_recursive(&path, dst);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
+            && let Some(file_name) = path.file_name()
+        {
+            let _ = std::fs::copy(&path, dst.join(file_name));
+        }
     }
 }

@@ -203,29 +203,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_engine_packages_include_typst_tectonic_pandoc() {
+    fn default_engine_packages_include_typst_and_pandoc() {
         let pkgs = default_engine_packages();
         let ids: Vec<&str> = pkgs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![
-                "typst",
-                "tectonic",
-                "pandoc",
-                "quarto",
-                "mdbook",
-                "zola",
-                "hugo",
-                "d2",
-                "vale",
-                "lychee",
-                "glow",
-                "slides",
-                "presenterm",
-                "pandoc-crossref",
-                "mdbook-mermaid",
-                "typstyle",
-            ]
+            vec!["typst", "pandoc", "pandoc-crossref", "typstyle"]
         );
     }
 
