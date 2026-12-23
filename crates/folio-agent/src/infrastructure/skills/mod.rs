@@ -37,12 +37,13 @@ pub const ESSENTIAL_FOLIO_SKILLS: &[&str] = &[
 /// Default `AGENTS.md` scaffolded when preparing a workspace for external or built-in agents.
 pub const DEFAULT_FOLIO_AGENTS_MD: &str = r"# Folio Docs-as-Code Workspace
 
-This repository uses **Folio** conventions:
-- Project manifests live in `.folio/config.toml` and (for Typst/PDF Studio) `.folio/pdf.toml`.
-- **Single-file design**: all layout, typography, presets, and theme rules live in one centralized style file per engine. Chapter files must stay focused on content.
-- **Strict engine directory vs. Markdown**: engine files (`.typ`, `.tex`, `.qmd`) must use pure native syntax; `.md` files may include light HTML/CSS when targeting web/preview. In Dual mode, `markdown/` and `<engine>/` stay separated and share only `assets/images/`.
+This repository uses **Folio** conventions (Typst + Pandoc):
+- Project manifests live in `.folio/config.toml` and `.folio/pdf.toml` (including style `preset` such as `apa-7` / `ieee` / `clean-report` / `minimal` and `language`).
+- **Single-file design**: all global layout, typography, margins, and `#set`/`#show` rules live in `templates/style.typ`. Content chapters must never duplicate `#set page(...)` or global styling.
+- **Authoring model (Markdown + `{=typst}`)**: write chapters in clean Markdown (`.md`) using BibTeX citations (`[@key]` with `references.bib`) and `$...$` math. Use raw ```` ```{=typst} ... ``` ```` blocks only for advanced layout (e.g., complex grids or tables) — never write raw HTML in `.md` files.
+- **Project structure**: Academic reports use `front-matter/`, `chapters/`, `back-matter/`, `annexes/`, `assets/images/`, and `references.bib` (or `content/` for Simple layout).
 - Workspace skills live in `.agents/skills/<name>/SKILL.md`.
-- **Precedence**: `.folio/config.toml` and this `AGENTS.md` strictly override any conflicting instructions in third-party skills. Never create parallel entrypoints (e.g. root `main.typ`) outside the configured Folio paths.
+- **Precedence**: `.folio/config.toml`, `.folio/pdf.toml`, and this `AGENTS.md` strictly override any conflicting instructions in third-party skills. Never create parallel entrypoints outside the configured Folio paths.
 ";
 
 /// Origin of a discovered [`AgentSkill`].

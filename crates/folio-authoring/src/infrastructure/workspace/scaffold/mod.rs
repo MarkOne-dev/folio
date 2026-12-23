@@ -1,6 +1,7 @@
 //! Extensible Docs-as-Code project scaffolder and built-in template registry.
 
 mod architecture;
+mod presets;
 mod templates;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,10 @@ use std::process::Command;
 use thiserror::Error;
 
 pub use architecture::{ProjectArchitecture, generate_project_files};
+pub use presets::{
+    DocumentLanguage, ProjectLayout, StylePreset, discover_style_packs, folio_styles_dir,
+    generate_preset_project_files,
+};
 pub use templates::{DualTemplate, HybridTemplate, MarkdownTemplate, TypstTemplate};
 
 /// Errors returned while validating or generating a new Folio project.
@@ -208,6 +213,50 @@ pub fn scaffold_project_with_architecture(
 
     let (files, entry_file) =
         generate_project_files(engine_id, engine_name, architecture, &name, registry);
+    fs::create_dir_all(&root)?;
+    for file in files {
+        let dest = root.join(&file.path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, file.contents)?;
+    }
+
+    if init_git {
+        let _ = Command::new("git")
+            .arg("init")
+            .current_dir(&root)
+            .env("LC_ALL", "C")
+            .output();
+    }
+
+    Ok(ScaffoldResult {
+        root,
+        entry_file: PathBuf::from(entry_file),
+    })
+}
+
+/// Creates a new Typst + Pandoc project configured with a [`StylePreset`], [`DocumentLanguage`],
+/// and [`ProjectLayout`].
+///
+/// # Errors
+///
+/// Returns [`ScaffoldError`] if the name is invalid, target exists, or writing fails.
+pub fn scaffold_preset_project(
+    parent_dir: &Path,
+    raw_name: &str,
+    preset: &StylePreset,
+    language: DocumentLanguage,
+    layout: ProjectLayout,
+    init_git: bool,
+) -> Result<ScaffoldResult, ScaffoldError> {
+    let name = validate_project_name(raw_name)?;
+    let root = parent_dir.join(&name);
+    if root.exists() {
+        return Err(ScaffoldError::AlreadyExists(root));
+    }
+
+    let (files, entry_file) = generate_preset_project_files(&name, preset, language, layout);
     fs::create_dir_all(&root)?;
     for file in files {
         let dest = root.join(&file.path);

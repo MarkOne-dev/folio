@@ -109,15 +109,40 @@ impl FolioShell {
             "dual" | "hybrid" | "markdown" => ProjectArchitecture::Native,
             _ => self.new_project_architecture,
         };
-        match scaffold_project_with_architecture(
-            &self.new_project_parent_dir,
-            &name,
-            &engine_id,
-            &engine_name,
-            architecture,
-            &self.template_registry,
-            self.new_project_init_git,
-        ) {
+        let result = if engine_id == "hybrid" {
+            let active_preset = self
+                .available_style_packs
+                .iter()
+                .find(|p| p.id == self.new_project_preset_id)
+                .or_else(|| self.available_style_packs.first())
+                .cloned()
+                .unwrap_or_else(|| folio_authoring::workspace::StylePreset {
+                    id: "default".to_owned(),
+                    label: "Default".to_owned(),
+                    style_typ_source: None,
+                    paper: "a4".to_owned(),
+                    margin: "normal".to_owned(),
+                });
+            folio_authoring::workspace::scaffold_preset_project(
+                &self.new_project_parent_dir,
+                &name,
+                &active_preset,
+                self.new_project_language,
+                self.new_project_layout,
+                self.new_project_init_git,
+            )
+        } else {
+            scaffold_project_with_architecture(
+                &self.new_project_parent_dir,
+                &name,
+                &engine_id,
+                &engine_name,
+                architecture,
+                &self.template_registry,
+                self.new_project_init_git,
+            )
+        };
+        match result {
             Ok(result) => {
                 self.new_project_open = false;
                 self.new_project_error = None;

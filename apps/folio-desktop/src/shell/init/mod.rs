@@ -92,6 +92,12 @@ impl FolioShell {
             new_project_parent_dir,
             new_project_template_id: "hybrid".to_owned(),
             new_project_architecture: ProjectArchitecture::Native,
+            available_style_packs: folio_authoring::workspace::discover_style_packs(),
+            new_project_preset_id: folio_authoring::workspace::discover_style_packs()
+                .first()
+                .map_or_else(|| "default".to_owned(), |p| p.id.clone()),
+            new_project_language: folio_authoring::workspace::DocumentLanguage::default(),
+            new_project_layout: folio_authoring::workspace::ProjectLayout::default(),
             new_project_init_git: true,
             new_project_error: None,
             new_project_engine_dropdown: None,

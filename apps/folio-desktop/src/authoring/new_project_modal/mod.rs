@@ -7,7 +7,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use folio_authoring::workspace::{
-    ProjectArchitecture, TemplateRegistry, generate_project_files,
+    DocumentLanguage, ProjectArchitecture, ProjectLayout, StylePreset, TemplateRegistry,
+    generate_preset_project_files, generate_project_files,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use folio_extensions::infrastructure::engine_registry::EngineInstallProgress;
@@ -67,6 +68,12 @@ pub struct NewProjectEngineCallbacks {
 
 /// Callback type for selecting a project architecture in New Project.
 pub type ProjectArchitectureCb = Box<dyn Fn(ProjectArchitecture, &mut Window, &mut App) + 'static>;
+/// Callback type for selecting a style preset by ID.
+pub type StylePresetCb = Box<dyn Fn(String, &mut Window, &mut App) + 'static>;
+/// Callback type for selecting a document language.
+pub type DocumentLanguageCb = Box<dyn Fn(DocumentLanguage, &mut Window, &mut App) + 'static>;
+/// Callback type for selecting a project folder layout.
+pub type ProjectLayoutCb = Box<dyn Fn(ProjectLayout, &mut Window, &mut App) + 'static>;
 
 /// Event callbacks wired from `FolioShell` into the modal.
 pub struct NewProjectActions<S, B, Cr, Cl, K, G> {
@@ -74,6 +81,12 @@ pub struct NewProjectActions<S, B, Cr, Cl, K, G> {
     pub select_template: S,
     /// Invoked when the user switches project architecture (`Native`, `Dual`, `Hybrid`).
     pub select_architecture: ProjectArchitectureCb,
+    /// Invoked when the user picks a style preset (`APA 7`, `IEEE`, `Clean Report`, `Minimal`).
+    pub select_preset: StylePresetCb,
+    /// Invoked when the user picks a primary document language (`es`, `en`).
+    pub select_language: DocumentLanguageCb,
+    /// Invoked when the user picks a project layout (`Academic`, `Simple`).
+    pub select_layout: ProjectLayoutCb,
     /// Invoked when the user clicks Browse to pick a destination folder.
     pub browse_location: B,
     /// Invoked when the user clicks Create Project.
@@ -128,6 +141,14 @@ pub struct NewProjectViewState<'a> {
     pub selected_template_id: &'a str,
     /// Selected project architecture (`Native`, `Dual`, `Hybrid`).
     pub architecture: ProjectArchitecture,
+    /// Available Style Packs discovered from `~/.folio/styles`.
+    pub style_packs: &'a [StylePreset],
+    /// Selected style preset ID.
+    pub selected_preset_id: &'a str,
+    /// Selected primary document language (`es`, `en`).
+    pub language: DocumentLanguage,
+    /// Selected folder layout (`Academic`, `Simple`).
+    pub layout: ProjectLayout,
     /// Extra catalog/installed engines that have no dedicated built-in template.
     pub extra_engines: &'a [EngineProjectChoice],
     /// Whether `git init` will run after scaffolding.
@@ -196,13 +217,36 @@ where
     } else {
         ProjectArchitecture::Native
     };
-    let (selected_files, _) = generate_project_files(
-        state.selected_template_id,
-        &selected_engine_name,
-        effective_arch,
-        state.name_value.trim(),
-        registry,
-    );
+    let active_preset = state
+        .style_packs
+        .iter()
+        .find(|p| p.id == state.selected_preset_id)
+        .or_else(|| state.style_packs.first())
+        .cloned()
+        .unwrap_or_else(|| StylePreset {
+            id: "default".to_owned(),
+            label: "Default".to_owned(),
+            style_typ_source: None,
+            paper: "a4".to_owned(),
+            margin: "normal".to_owned(),
+        });
+    let is_typst_pandoc = state.selected_template_id == "hybrid";
+    let (selected_files, _) = if is_typst_pandoc {
+        let preview_name = if state.name_value.trim().is_empty() {
+            "my-report"
+        } else {
+            state.name_value.trim()
+        };
+        generate_preset_project_files(preview_name, &active_preset, state.language, state.layout)
+    } else {
+        generate_project_files(
+            state.selected_template_id,
+            &selected_engine_name,
+            effective_arch,
+            state.name_value.trim(),
+            registry,
+        )
+    };
 
     let templates = registry.all();
     let mut left_list = div()
@@ -418,6 +462,111 @@ where
             &on_install_system,
             cx,
         ))
+        .when(is_typst_pandoc, |el| {
+            let preset_idx = state
+                .style_packs
+                .iter()
+                .position(|p| p.id == active_preset.id)
+                .unwrap_or(0);
+            let preset_ids: Vec<String> = state.style_packs.iter().map(|p| p.id.clone()).collect();
+            let cb_preset = Rc::new(actions.select_preset);
+            let mut preset_tabs = TabBar::new("new-proj-preset-tabs")
+                .pill()
+                .selected_index(preset_idx)
+                .on_click(move |idx: &usize, win, app| {
+                    if let Some(id) = preset_ids.get(*idx) {
+                        cb_preset(id.clone(), win, app);
+                    }
+                });
+            for preset in state.style_packs {
+                preset_tabs = preset_tabs.child(Tab::new().label(preset.label.clone()));
+            }
+
+            let lang_idx = DocumentLanguage::ALL
+                .iter()
+                .position(|l| *l == state.language)
+                .unwrap_or(0);
+            let cb_lang = Rc::new(actions.select_language);
+            let mut lang_tabs = TabBar::new("new-proj-lang-tabs")
+                .pill()
+                .selected_index(lang_idx)
+                .on_click(move |idx: &usize, win, app| {
+                    if let Some(&lang) = DocumentLanguage::ALL.get(*idx) {
+                        cb_lang(lang, win, app);
+                    }
+                });
+            for lang in DocumentLanguage::ALL {
+                lang_tabs = lang_tabs.child(Tab::new().label(lang.label()));
+            }
+
+            let layout_idx = ProjectLayout::ALL
+                .iter()
+                .position(|l| *l == state.layout)
+                .unwrap_or(0);
+            let cb_layout = Rc::new(actions.select_layout);
+            let mut layout_tabs = TabBar::new("new-proj-layout-tabs")
+                .pill()
+                .selected_index(layout_idx)
+                .on_click(move |idx: &usize, win, app| {
+                    if let Some(&layout) = ProjectLayout::ALL.get(*idx) {
+                        cb_layout(layout, win, app);
+                    }
+                });
+            for layout in ProjectLayout::ALL {
+                layout_tabs = layout_tabs.child(Tab::new().label(layout.label()));
+            }
+
+            el.child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Style Preset"),
+                            )
+                            .child(preset_tabs),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Language"),
+                                    )
+                                    .child(lang_tabs),
+                            )
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Structure"),
+                                    )
+                                    .child(layout_tabs),
+                            ),
+                    ),
+            )
+        })
         .when(supports_architecture, |el| {
             let selected_arch_idx = match state.architecture {
                 ProjectArchitecture::Native => 0,
