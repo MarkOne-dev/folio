@@ -4,6 +4,27 @@ All notable changes to Folio are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- Specialized Docs-as-Code authoring workflow centered on **Typst** and **Pandoc**, with hybrid Markdown (`{=typst}`) support and automated toolchain/font bootstrapping (`typst`, `pandoc`, and `Inter` via Fontsource).
+- Data-driven **Style Packs** (`apa-7`, `ieee`, `report`, `article`, `book`, `blank`) with language and structure selection in the New Project modal.
+- **Fontsource** font directory in Settings with category filtering, live `HoverCard` previews, and one-click local font installation.
+- **Markdown | Typst** preview mode toggle for Markdown files and percentage `Progress` bars for LSP and Skills installation.
+- Legacy multi-engine / Dual project detection to guide migration to the unified Typst + Pandoc structure.
+
+### Changed
+
+- Rendered PDF Studio preview pages natively through Typst without external Poppler (`pdftoppm`/`pdfinfo`) dependencies.
+- Trimmed built-in engine registry to the Typst + Pandoc toolchain (`typst`, `pandoc`, `pandoc-crossref`, `typstyle`).
+
+### Fixed
+
+- Full Windows compatibility across terminal, agent, and file URI handling (removed hardcoded Unix `which`/`sh` assumptions, added `CREATE_NO_WINDOW`, and stripped Windows verbatim path prefixes).
+- Embedded application icon in Windows executables and set Linux `app_id` with a 512x512 icon asset.
+- Enforced strict SHA-256 checksum verification in `folio-updater` and `script/install.sh`, and validated release tag inputs in CI.
+
 ## [0.1.1] - 2026-12-22
 
 ### Added
