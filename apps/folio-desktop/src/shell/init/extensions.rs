@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use folio_extensions::infrastructure::design_registry::{
     DesignLibraryPackage, load_cached_design_catalog,
 };
+use folio_extensions::infrastructure::font_registry::{
+    FontCatalogEntry, list_installed_folio_fonts, load_cached_font_catalog,
+};
 use folio_extensions::infrastructure::engine_registry::{
     EngineRegistryPackage, EngineToolchainManifest, ResolvedEngineToolchain,
     list_installed_engine_versions, load_cached_engine_catalog, resolve_active_engine,
@@ -58,6 +61,11 @@ pub(super) struct ExtensionsBootstrap {
     pub design_catalog: Vec<DesignLibraryPackage>,
     pub design_filter_input: Entity<InputState>,
     pub design_filter_sub: Subscription,
+
+    pub font_catalog: Vec<FontCatalogEntry>,
+    pub installed_font_ids: BTreeSet<String>,
+    pub font_catalog_filter_input: Entity<InputState>,
+    pub font_catalog_filter_sub: Subscription,
 }
 
 impl ExtensionsBootstrap {
@@ -122,6 +130,13 @@ impl ExtensionsBootstrap {
                 this.pdf_studio.design_filter = val;
             });
 
+        let font_catalog = load_cached_font_catalog();
+        let installed_font_ids = list_installed_folio_fonts();
+        let (font_catalog_filter_input, font_catalog_filter_sub) =
+            bind_filter_input("Search Fontsource fonts…", window, cx, |this, val| {
+                this.font_catalog_filter = val;
+            });
+
         Self {
             lsp_registry,
             installed_lsp_names,
@@ -146,6 +161,10 @@ impl ExtensionsBootstrap {
             design_catalog,
             design_filter_input,
             design_filter_sub,
+            font_catalog,
+            installed_font_ids,
+            font_catalog_filter_input,
+            font_catalog_filter_sub,
         }
     }
 }
