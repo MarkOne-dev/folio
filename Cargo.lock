@@ -2102,7 +2102,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio-agent"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs 7.0.0",
  "folio-authoring",
@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "folio-authoring"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs 7.0.0",
  "folio-intelligence",
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "folio-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "alacritty_terminal",
  "arborium-typst",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "folio-extensions"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs 7.0.0",
  "folio-kernel",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "folio-intelligence"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "folio-extensions",
  "folio-kernel",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "folio-kernel"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2196,7 +2196,7 @@ dependencies = [
 
 [[package]]
 name = "folio-settings"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs 7.0.0",
  "folio-kernel",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "folio-terminal"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "folio-kernel",
  "serde",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "folio-updater"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "reqwest",
  "serde",
@@ -2226,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "folio-vcs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "thiserror 2.0.21",
 ]
