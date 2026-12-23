@@ -471,8 +471,47 @@ pub(crate) fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
     out
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 pub(crate) fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
-    // macOS and Windows populate GPUI's native ClipboardEntry::Image / ExternalPaths directly.
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut out = Vec::new();
+    let img_path = std::env::temp_dir().join(format!("folio-paste-{}.png", now_epoch_secs()));
+    let escaped_img = img_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         if ([System.Windows.Forms.Clipboard]::ContainsImage()) {{ \
+           $img = [System.Windows.Forms.Clipboard]::GetImage(); \
+           $img.Save('{escaped_img}', [System.Drawing.Imaging.ImageFormat]::Png); \
+           Write-Output 'IMAGE'; \
+         }} elseif ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {{ \
+           foreach ($f in [System.Windows.Forms.Clipboard]::GetFileDropList()) {{ Write-Output $f }} \
+         }}"
+    );
+    if let Ok(output) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line == "IMAGE" && img_path.is_file() {
+                out.push(img_path.clone());
+                return out;
+            }
+            let p = PathBuf::from(line);
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub(crate) fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
+    // macOS populates GPUI's native ClipboardEntry::Image / ExternalPaths directly.
     Vec::new()
 }
