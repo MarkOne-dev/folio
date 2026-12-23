@@ -257,48 +257,79 @@ pub fn resolve_command_path(cmd: &str) -> Option<PathBuf> {
     }
     let candidate = Path::new(trimmed);
     if candidate.is_absolute() {
-        return is_executable_file(candidate).then(|| candidate.to_path_buf());
+        return resolve_with_windows_extensions(candidate);
     }
 
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let full = dir.join(trimmed);
-            if is_executable_file(&full) {
-                return Some(full);
+            if let Some(found) = resolve_with_windows_extensions(&dir.join(trimmed)) {
+                return Some(found);
             }
         }
     }
 
     for dir in extra_user_bin_dirs() {
-        let full = dir.join(trimmed);
-        if is_executable_file(&full) {
-            return Some(full);
+        if let Some(found) = resolve_with_windows_extensions(&dir.join(trimmed)) {
+            return Some(found);
         }
     }
 
     None
 }
 
-fn extra_user_bin_dirs() -> Vec<PathBuf> {
-    let mut dirs_to_check = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        dirs_to_check.push(home.join(".local/bin"));
-        dirs_to_check.push(home.join(".cargo/bin"));
-        dirs_to_check.push(home.join(".npm-global/bin"));
-        dirs_to_check.push(home.join(".bun/bin"));
-        dirs_to_check.push(home.join(".local/share/pnpm"));
-        let nvm_node = home.join(".nvm/versions/node");
-        if let Ok(entries) = fs::read_dir(nvm_node) {
-            for entry in entries.flatten() {
-                let bin = entry.path().join("bin");
-                if bin.is_dir() {
-                    dirs_to_check.push(bin);
-                }
+fn resolve_with_windows_extensions(candidate: &Path) -> Option<PathBuf> {
+    if is_executable_file(candidate) {
+        return Some(candidate.to_path_buf());
+    }
+    #[cfg(windows)]
+    if candidate.extension().is_none() {
+        for ext in ["exe", "cmd", "bat", "com"] {
+            let with_ext = candidate.with_extension(ext);
+            if is_executable_file(&with_ext) {
+                return Some(with_ext);
             }
         }
     }
-    dirs_to_check.push(PathBuf::from("/usr/local/bin"));
-    dirs_to_check.push(PathBuf::from("/opt/homebrew/bin"));
+    None
+}
+
+fn extra_user_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs_to_check = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(home) = dirs::home_dir() {
+            dirs_to_check.push(home.join(".cargo/bin"));
+            dirs_to_check.push(home.join(".bun/bin"));
+            dirs_to_check.push(home.join("scoop/shims"));
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            dirs_to_check.push(appdata.join("npm"));
+        }
+        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            dirs_to_check.push(local_appdata.join("pnpm"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = dirs::home_dir() {
+            dirs_to_check.push(home.join(".local/bin"));
+            dirs_to_check.push(home.join(".cargo/bin"));
+            dirs_to_check.push(home.join(".npm-global/bin"));
+            dirs_to_check.push(home.join(".bun/bin"));
+            dirs_to_check.push(home.join(".local/share/pnpm"));
+            let nvm_node = home.join(".nvm/versions/node");
+            if let Ok(entries) = fs::read_dir(nvm_node) {
+                for entry in entries.flatten() {
+                    let bin = entry.path().join("bin");
+                    if bin.is_dir() {
+                        dirs_to_check.push(bin);
+                    }
+                }
+            }
+        }
+        dirs_to_check.push(PathBuf::from("/usr/local/bin"));
+        dirs_to_check.push(PathBuf::from("/opt/homebrew/bin"));
+    }
     dirs_to_check
 }
 
