@@ -104,12 +104,17 @@ pub const fn current_target_key() -> &'static str {
     {
         "windows-x86_64"
     }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "windows-aarch64"
+    }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "linux", target_arch = "aarch64"),
         all(target_os = "macos", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64")
     )))]
     {
         "linux-x86_64"
@@ -426,45 +431,52 @@ pub(super) fn detect_archive_kind(url: &str) -> AcpArchiveKind {
     }
 }
 
+fn run_hidden(mut cmd: Command) -> std::io::Result<std::process::ExitStatus> {
+    crate::hide_windows_console(&mut cmd);
+    cmd.status()
+}
+
 fn extract_archive(
     archive_path: &Path,
     dest_dir: &Path,
     kind: AcpArchiveKind,
 ) -> Result<(), DomainError> {
     let status = match kind {
-        AcpArchiveKind::Zip => match Command::new("unzip")
-            .arg("-o")
-            .arg(archive_path)
-            .arg("-d")
-            .arg(dest_dir)
-            .status()
-        {
-            Ok(s) => s,
-            Err(_) => Command::new("tar")
-                .arg("-xf")
-                .arg(archive_path)
-                .arg("-C")
-                .arg(dest_dir)
-                .status()?,
-        },
-        AcpArchiveKind::TarGz => Command::new("tar")
-            .arg("-xzf")
-            .arg(archive_path)
-            .arg("-C")
-            .arg(dest_dir)
-            .status()?,
-        AcpArchiveKind::TarBz2 => Command::new("tar")
-            .arg("-xjf")
-            .arg(archive_path)
-            .arg("-C")
-            .arg(dest_dir)
-            .status()?,
-        AcpArchiveKind::TarXz => Command::new("tar")
-            .arg("-xJf")
-            .arg(archive_path)
-            .arg("-C")
-            .arg(dest_dir)
-            .status()?,
+        AcpArchiveKind::Zip => {
+            #[cfg(target_os = "windows")]
+            {
+                let mut cmd = Command::new("tar");
+                cmd.arg("-xf").arg(archive_path).arg("-C").arg(dest_dir);
+                run_hidden(cmd)?
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut unzip = Command::new("unzip");
+                unzip.arg("-o").arg(archive_path).arg("-d").arg(dest_dir);
+                if let Ok(s) = run_hidden(unzip) {
+                    s
+                } else {
+                    let mut tar = Command::new("tar");
+                    tar.arg("-xf").arg(archive_path).arg("-C").arg(dest_dir);
+                    run_hidden(tar)?
+                }
+            }
+        }
+        AcpArchiveKind::TarGz => {
+            let mut cmd = Command::new("tar");
+            cmd.arg("-xzf").arg(archive_path).arg("-C").arg(dest_dir);
+            run_hidden(cmd)?
+        }
+        AcpArchiveKind::TarBz2 => {
+            let mut cmd = Command::new("tar");
+            cmd.arg("-xjf").arg(archive_path).arg("-C").arg(dest_dir);
+            run_hidden(cmd)?
+        }
+        AcpArchiveKind::TarXz => {
+            let mut cmd = Command::new("tar");
+            cmd.arg("-xJf").arg(archive_path).arg("-C").arg(dest_dir);
+            run_hidden(cmd)?
+        }
         AcpArchiveKind::RawBinary => return Ok(()),
     };
     if !status.success() {
