@@ -4,6 +4,15 @@ All notable changes to Folio are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-23
+
+### Fixed
+
+- Fixed Windows tab opening by stripping the `\\?\` verbatim prefix from canonicalized paths in `Workspace::resolve_existing_path`.
+- Eliminated visible console/terminal popups on Windows during engine, LSP, and ACP toolchain probing and extraction (`CREATE_NO_WINDOW`), and replaced PowerShell `Expand-Archive` with native Windows `tar.exe` for `.zip` extraction.
+- Added Windows ACP subprocess termination (`taskkill /F /T /PID`) in `AcpConnection::abort`, Windows clipboard image/file attachment reading, and Windows executable extension (`.exe`, `.cmd`, `.bat`, `.com`) and user bin directory resolution for agent CLIs.
+- Added `windows-aarch64` target support for ACP and engine asset selection, and expanded CI to run `clippy` and tests on both `ubuntu-24.04` and `windows-latest`.
+
 ## [0.2.1] - 2026-12-23
 
 ### Fixed
