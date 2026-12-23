@@ -352,6 +352,7 @@ impl FolioShell {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn export_pdf_studio(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.pdf_studio.exporting {
             return;
