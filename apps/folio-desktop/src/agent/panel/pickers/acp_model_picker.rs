@@ -34,6 +34,7 @@ pub fn render_acp_model_picker_popover<V: 'static>(
     acp_quota_loading: bool,
     hovered_model_id: Option<&str>,
     hovered_usage: bool,
+    submenu_on_right: bool,
     on_select: &Rc<AgentArgCb<String>>,
     on_set_config: &Rc<AgentConfigOptionCb>,
     on_hover_model: &Rc<AgentArgCb<Option<String>>>,
@@ -61,7 +62,8 @@ pub fn render_acp_model_picker_popover<V: 'static>(
 
     let mut pop = div()
         .id("agent-acp-model-picker-popover")
-        .w_full()
+        .w(px(330.0))
+        .max_w_full()
         .v_flex()
         .gap_0p5()
         .p_1p5()
@@ -340,16 +342,20 @@ pub fn render_acp_model_picker_popover<V: 'static>(
     div()
         .id("agent-acp-model-picker-wrapper")
         .relative()
-        .w_full()
+        .w(px(330.0))
+        .max_w_full()
         .child(pop)
         .children(submenu.map(|sub| {
             let mut slot = div()
                 .absolute()
-                .right_full()
-                .mr_1p5()
                 .w(px(submenu_width))
                 .occlude()
                 .child(sub);
+            if submenu_on_right {
+                slot = slot.left_full().ml_1p5();
+            } else {
+                slot = slot.right_full().mr_1p5();
+            }
             if let Some(top_px) = submenu_top {
                 slot = slot.top(px(top_px));
             } else {
