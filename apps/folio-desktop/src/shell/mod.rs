@@ -84,6 +84,15 @@ pub(crate) enum ExplorerPromptKind {
     DeleteConfirm { target: PathBuf, is_dir: bool },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HomeSection {
+    #[default]
+    Compose,
+    Projects,
+    Styles,
+    Agents,
+}
+
 #[expect(clippy::struct_excessive_bools)]
 pub struct FolioShell {
     pub(crate) sidebar_open: bool,
@@ -273,6 +282,9 @@ pub struct FolioShell {
     pub(crate) app_menu_open: bool,
     pub(crate) project_switcher_open: bool,
     pub(crate) settings_open: bool,
+    pub(crate) home_section: HomeSection,
+    pub(crate) home_agent_picker_open: bool,
+    pub(crate) home_whats_new_open: bool,
     pub(crate) onboarding_open: bool,
     pub(crate) onboarding_splash: bool,
     pub(crate) onboarding_splash_progress: f32,

@@ -548,3 +548,36 @@ pub const ONBOARDING_OPEN_FOLDER_TITLE: MessageKey =
 /// Onboarding quick-start open folder card description.
 pub const ONBOARDING_OPEN_FOLDER_DESC: MessageKey =
     MessageKey::from_static("onboarding.open_folder.desc");
+/// Home sidebar navigation: Projects.
+pub const HOME_NAV_PROJECTS: MessageKey = MessageKey::from_static("home.nav.projects");
+/// Home sidebar navigation: Styles.
+pub const HOME_NAV_STYLES: MessageKey = MessageKey::from_static("home.nav.styles");
+/// Home sidebar navigation: Agents and models.
+pub const HOME_NAV_AGENTS: MessageKey = MessageKey::from_static("home.nav.agents");
+/// Home sidebar footer: What's new.
+pub const HOME_NAV_WHATS_NEW: MessageKey = MessageKey::from_static("home.nav.whats_new");
+/// Home sidebar footer: Settings.
+pub const HOME_NAV_SETTINGS: MessageKey = MessageKey::from_static("home.nav.settings");
+/// Home hero heading.
+pub const HOME_HERO_TITLE: MessageKey = MessageKey::from_static("home.hero.title");
+/// Home hero subtitle.
+pub const HOME_HERO_SUBTITLE: MessageKey = MessageKey::from_static("home.hero.subtitle");
+/// Home composer placeholder.
+pub const HOME_COMPOSER_PLACEHOLDER: MessageKey =
+    MessageKey::from_static("home.composer.placeholder");
+/// Home quick action: open folder title.
+pub const HOME_QUICK_OPEN_FOLDER: MessageKey =
+    MessageKey::from_static("home.quick.open_folder");
+/// Home quick action: open folder description.
+pub const HOME_QUICK_OPEN_FOLDER_DESC: MessageKey =
+    MessageKey::from_static("home.quick.open_folder.desc");
+/// Home quick action: new custom project title.
+pub const HOME_QUICK_NEW_PROJECT: MessageKey =
+    MessageKey::from_static("home.quick.new_project");
+/// Home quick action: new custom project description.
+pub const HOME_QUICK_NEW_PROJECT_DESC: MessageKey =
+    MessageKey::from_static("home.quick.new_project.desc");
+/// Home footer trust note about bundled Typst.
+pub const HOME_TYPST_INCLUDED: MessageKey = MessageKey::from_static("home.typst_included");
+/// Home projects list empty hint.
+pub const HOME_PROJECTS_EMPTY: MessageKey = MessageKey::from_static("home.projects.empty");

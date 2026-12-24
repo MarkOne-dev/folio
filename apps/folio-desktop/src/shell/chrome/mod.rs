@@ -280,7 +280,7 @@ enum WindowControlKind {
     Close,
 }
 
-fn render_custom_window_controls(
+pub(crate) fn render_custom_window_controls(
     window: &Window,
     close_first: bool,
     cx: &App,
