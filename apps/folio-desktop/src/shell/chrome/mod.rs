@@ -183,6 +183,19 @@ impl FolioShell {
                                 .child(render_custom_window_controls(window, true, cx))
                         })
                         .child(
+                            Button::new("shell-home-chat")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ArrowUp)
+                                .label("Chat")
+                                .tooltip("Volver al Chat Agent-First")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.editor_workspace_mode = false;
+                                    this.home_section = crate::shell::HomeSection::Compose;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
                             Button::new("shell-toggle-sidebar")
                                 .ghost()
                                 .xsmall()

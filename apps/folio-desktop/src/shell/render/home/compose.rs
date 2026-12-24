@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use super::super::*;
-use crate::agent::panel::{AgentPanelLabels, render_composer_and_meter};
+use crate::agent::panel::{
+    AgentPanelLabels, render_agent_feed_scroller, render_composer_and_meter,
+};
 use crate::icons::acp_agent_icon_element;
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::threads::ThreadKind;
@@ -79,13 +81,61 @@ impl FolioShell {
                     ),
             );
 
+        let active_thread = self.agent_panel.current_thread();
+        let has_chat_activity = self.agent_panel.running
+            || active_thread.is_some_and(|t| {
+                !t.entries.is_empty()
+                    || t.acp_connecting
+                    || t.acp_auth_prompt.is_some()
+                    || t.acp_trust_prompt.is_some()
+            });
+
+        let upper_area = if has_chat_activity {
+            self.render_home_chat_feed(cx).into_any_element()
+        } else {
+            hero.into_any_element()
+        };
+
         div()
             .size_full()
             .v_flex()
             .items_center()
             .justify_between()
-            .child(hero)
+            .child(upper_area)
             .child(bottom_composer)
+    }
+
+    fn render_home_chat_feed(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let active_provider = AgentProviderKind::from_id(&self.config.agent.provider);
+        let active_model = if self.config.agent.model.trim().is_empty() {
+            active_provider.default_model().to_owned()
+        } else {
+            self.config.agent.model.clone()
+        };
+        let callbacks = Self::build_agent_panel_callbacks(cx);
+        let feed = render_agent_feed_scroller(
+            &self.agent_panel,
+            &self.agent_scroller,
+            &active_model,
+            cx.theme().background,
+            &Rc::new(callbacks.authenticate_acp),
+            &Rc::new(callbacks.login_acp_terminal),
+            &Rc::new(callbacks.cancel_acp_connect),
+            &Rc::new(callbacks.trust_acp_workspace_terminal),
+            &Rc::new(callbacks.toggle_skill),
+            &Rc::new(callbacks.toggle_work_group),
+            &Rc::new(callbacks.open_tool_diff),
+            &Rc::new(callbacks.toggle_entry_expand),
+            &Rc::new(callbacks.copy_text),
+            &Rc::new(callbacks.respond_permission),
+            cx,
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .max_w(px(680.0))
+            .child(feed)
     }
 
     fn render_home_agent_and_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {

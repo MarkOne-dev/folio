@@ -282,6 +282,7 @@ pub struct FolioShell {
     pub(crate) app_menu_open: bool,
     pub(crate) project_switcher_open: bool,
     pub(crate) settings_open: bool,
+    pub(crate) editor_workspace_mode: bool,
     pub(crate) home_section: HomeSection,
     pub(crate) home_agent_picker_open: bool,
     pub(crate) home_project_picker_open: bool,

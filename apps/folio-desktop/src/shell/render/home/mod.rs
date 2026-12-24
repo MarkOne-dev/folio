@@ -158,36 +158,32 @@ impl FolioShell {
         options
     }
 
+    pub(crate) fn open_home_project_in_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.is_none()
+            && let Some(root) = self.home_selected_project.clone()
+        {
+            self.load_workspace(&root, window, cx);
+        }
+        if self.workspace.is_some() {
+            self.editor_workspace_mode = true;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn render_home_view(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if self.home_section == HomeSection::Compose {
+            self.sync_agent_scroller(cx);
+        }
         let sidebar = self.render_home_sidebar(cx);
-        let window_controls_bar = div()
-            .w_full()
-            .h(px(38.0))
-            .px_3()
-            .h_flex()
-            .items_center()
-            .justify_between()
-            .window_control_area(WindowControlArea::Drag)
-            .child(div().when(self.home_section != HomeSection::Compose, |el| {
-                el.child(
-                    Button::new("home-back-compose")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::ChevronRight)
-                        .label("Inicio")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.home_section = HomeSection::Compose;
-                            cx.notify();
-                        })),
-                )
-            }))
-            .when(!cfg!(target_os = "macos"), |el| {
-                el.child(render_custom_window_controls(window, false, cx))
-            });
+        let window_controls_bar = self.render_home_window_bar(window, cx);
 
         let is_compose = self.home_section == HomeSection::Compose;
         let body = match self.home_section {
@@ -264,6 +260,56 @@ impl FolioShell {
                         .children(self.render_home_whats_new_overlay(cx)),
                 ),
             )
+    }
+
+    fn render_home_window_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let has_project = self.workspace.is_some() || self.home_selected_project.is_some();
+        div()
+            .w_full()
+            .h(px(38.0))
+            .px_3()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .when(self.home_section != HomeSection::Compose, |el| {
+                        el.child(
+                            Button::new("home-back-compose")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ChevronRight)
+                                .label("Inicio")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.home_section = HomeSection::Compose;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(has_project, |el| {
+                        el.child(
+                            Button::new("home-open-editor")
+                                .outline()
+                                .xsmall()
+                                .icon(IconName::PanelLeft)
+                                .label("Editor")
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.open_home_project_in_editor(win, cx);
+                                })),
+                        )
+                    }),
+            )
+            .when(!cfg!(target_os = "macos"), |el| {
+                el.child(render_custom_window_controls(window, false, cx))
+            })
     }
 }
 

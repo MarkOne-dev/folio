@@ -240,6 +240,10 @@ impl FolioShell {
             .as_ref()
             .and_then(|s| s.branch().map(ToOwned::to_owned));
         self.git_status = status;
+        self.home_selected_project = Some(workspace.root().to_path_buf());
+        self.home_project_branches = GitCliProvider::new()
+            .list_branches(workspace.root())
+            .unwrap_or_default();
         self.commit_graph = layout_graph(
             GitCliProvider::new()
                 .commit_log(workspace.root(), 100)
