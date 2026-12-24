@@ -11,7 +11,7 @@ use folio_agent::infrastructure::threads::ThreadKind;
 use folio_authoring::workspace::{DocumentLanguage, ProjectLayout, StylePreset};
 use folio_vcs::{GitCliProvider, VcsProvider as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::gpui::{ClickEvent, WindowControlArea};
+use gpui_kit::gpui::{ClickEvent, MouseButton, WindowControlArea};
 
 pub(super) struct HomeAgentOption {
     pub kind: ThreadKind,
@@ -201,6 +201,28 @@ impl FolioShell {
             .size_full()
             .h_flex()
             .bg(cx.theme().sidebar)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let closed = this.home_agent_picker_open
+                        || this.home_project_picker_open
+                        || this.home_branch_picker_open
+                        || this.agent_panel.model_picker_open
+                        || this.agent_panel.mode_picker_open
+                        || this.agent_panel.mention_query.is_some()
+                        || this.agent_panel.slash_query.is_some();
+                    if closed {
+                        this.home_agent_picker_open = false;
+                        this.home_project_picker_open = false;
+                        this.home_branch_picker_open = false;
+                        this.agent_panel.model_picker_open = false;
+                        this.agent_panel.mode_picker_open = false;
+                        this.agent_panel.mention_query = None;
+                        this.agent_panel.slash_query = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(sidebar)
             .child(
                 div().flex_1().h_full().p_2().child(
