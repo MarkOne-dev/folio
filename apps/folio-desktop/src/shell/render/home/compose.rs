@@ -11,7 +11,8 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::Icon;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::gpui::{Anchor, AnyElement, ElementId};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::gpui::{Anchor, AnyElement, deferred};
 
 impl FolioShell {
     pub(super) fn render_home_compose(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -19,17 +20,25 @@ impl FolioShell {
         let hero_subtitle = self.t(&LocalizedMessage::new(keys::HOME_HERO_SUBTITLE));
         let typst_note = self.t(&LocalizedMessage::new(keys::HOME_TYPST_INCLUDED));
 
-        div()
+        let hero = div()
+            .flex_1()
+            .min_h_0()
             .w_full()
-            .max_w(px(660.0))
             .v_flex()
             .items_center()
-            .gap_5()
+            .justify_center()
+            .gap_3()
+            .child(
+                gpui_kit::svg()
+                    .path("icons/folio/folio.svg")
+                    .size(px(52.0))
+                    .text_color(cx.theme().muted_foreground.opacity(0.32)),
+            )
             .child(
                 div()
                     .v_flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_1()
                     .child(
                         div()
                             .text_2xl()
@@ -44,14 +53,20 @@ impl FolioShell {
                             .text_center()
                             .child(hero_subtitle),
                     ),
-            )
+            );
+
+        let bottom_composer = div()
+            .w_full()
+            .max_w(px(680.0))
+            .v_flex()
+            .items_center()
+            .gap_2()
             .child(self.render_home_agent_and_composer(cx))
-            .child(self.render_home_quick_actions(cx))
             .child(
                 div()
                     .h_flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .child(
                         Icon::new(IconName::Check)
                             .xsmall()
@@ -63,7 +78,15 @@ impl FolioShell {
                             .text_color(cx.theme().muted_foreground)
                             .child(typst_note),
                     ),
-            )
+            );
+
+        div()
+            .size_full()
+            .v_flex()
+            .items_center()
+            .justify_between()
+            .child(hero)
+            .child(bottom_composer)
     }
 
     fn render_home_agent_and_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -125,14 +148,22 @@ impl FolioShell {
             cx,
         );
 
-        let agent_selector = self.render_home_agent_selector(&active_kind, cx);
+        let top_bar = div()
+            .w_full()
+            .px_3()
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(self.render_home_agent_selector(&active_kind, cx))
+            .child(self.render_home_project_selector(cx))
+            .children(self.render_home_branch_selector(cx));
 
         div()
             .w_full()
             .relative()
             .v_flex()
-            .gap_1p5()
-            .child(agent_selector)
+            .gap_1()
+            .child(top_bar)
             .children(context_meter)
             .child(prompt_box)
     }
@@ -182,125 +213,284 @@ impl FolioShell {
                     .text_color(cx.theme().muted_foreground),
             );
 
-        div().px_3().h_flex().items_center().child(
-            HoverCard::new("home-agent-selector-hover")
-                .anchor(Anchor::TopLeft)
-                .open_delay(Duration::from_millis(80))
-                .close_delay(Duration::from_millis(220))
-                .trigger(trigger)
-                .content(move |_, _, cx| {
-                    let opts = &options;
-                    let active_k = &active_kind_owned;
-                    let entity = shell_entity.clone();
-                    div()
-                        .w(px(260.0))
-                        .v_flex()
-                        .gap_0p5()
-                        .children(opts.iter().enumerate().map(|(ix, opt)| {
-                            let active = *active_k == opt.kind;
-                            let icon = render_agent_kind_icon(&opt.kind, 15.0, cx);
-                            let kind = opt.kind.clone();
-                            let ent = entity.clone();
-                            ListItem::new(("home-agent-opt", ix))
-                                .rounded(cx.theme().radius)
-                                .selected(active)
-                                .on_click(move |_, win, app| {
-                                    let k = kind.clone();
-                                    ent.update(app, |this, cx| {
-                                        this.start_new_agent_thread_kind(&k, win, cx);
-                                        this.agent_panel.model_picker_open = false;
-                                        cx.notify();
-                                    });
-                                })
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h_flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .h_flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(icon)
-                                                .child(opt.label.clone())
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(opt.badge),
-                                                ),
-                                        )
-                                        .when(active, |el| {
-                                            el.child(Icon::new(IconName::Check).xsmall())
-                                        }),
-                                )
-                        }))
-                }),
-        )
+        HoverCard::new("home-agent-selector-hover")
+            .anchor(Anchor::TopLeft)
+            .open_delay(Duration::from_millis(80))
+            .close_delay(Duration::from_millis(220))
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let opts = &options;
+                let active_k = &active_kind_owned;
+                let entity = shell_entity.clone();
+                div()
+                    .w(px(260.0))
+                    .v_flex()
+                    .gap_0p5()
+                    .children(opts.iter().enumerate().map(|(ix, opt)| {
+                        let active = *active_k == opt.kind;
+                        let icon = render_agent_kind_icon(&opt.kind, 15.0, cx);
+                        let kind = opt.kind.clone();
+                        let ent = entity.clone();
+                        ListItem::new(("home-agent-opt", ix))
+                            .rounded(cx.theme().radius)
+                            .selected(active)
+                            .on_click(move |_, win, app| {
+                                let k = kind.clone();
+                                ent.update(app, |this, cx| {
+                                    this.start_new_agent_thread_kind(&k, win, cx);
+                                    this.agent_panel.model_picker_open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(icon)
+                                            .child(opt.label.clone())
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(opt.badge),
+                                            ),
+                                    )
+                                    .when(active, |el| {
+                                        el.child(Icon::new(IconName::Check).xsmall())
+                                    }),
+                            )
+                    }))
+            })
     }
 
-    fn render_home_quick_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let open_folder_title = self.t(&LocalizedMessage::new(keys::HOME_QUICK_OPEN_FOLDER));
-        let open_folder_desc = self.t(&LocalizedMessage::new(keys::HOME_QUICK_OPEN_FOLDER_DESC));
-        let new_project_title = self.t(&LocalizedMessage::new(keys::HOME_QUICK_NEW_PROJECT));
-        let new_project_desc = self.t(&LocalizedMessage::new(keys::HOME_QUICK_NEW_PROJECT_DESC));
-        let lang = self.default_document_language();
+    fn render_home_project_selector(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let project_label: SharedString = self
+            .home_selected_project
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map_or_else(
+                || "No Project".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+            .into();
+
+        let popover = self.render_home_project_popover(cx);
 
         div()
-            .w_full()
-            .px_3()
+            .relative()
             .child(
+                Button::new("home-project-selector-btn")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::FolderOpen)
+                    .label(project_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_project_picker_open = !this.home_project_picker_open;
+                        this.home_branch_picker_open = false;
+                        this.agent_panel.model_picker_open = false;
+                        cx.notify();
+                    })),
+            )
+            .children(popover)
+    }
+
+    fn render_home_project_popover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let recents = self.config.general.recent_workspaces.clone();
+        let active_proj = self.home_selected_project.clone();
+
+        self.home_project_picker_open.then(|| {
+            deferred(
                 div()
-                    .w_full()
+                    .id("home-project-picker-popover")
+                    .absolute()
+                    .bottom_full()
+                    .left_0()
+                    .mb_1()
+                    .w(px(280.0))
                     .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().muted.opacity(0.35))
-                    .overflow_hidden()
+                    .bg(cx.theme().popover)
+                    .p_1p5()
+                    .shadow_lg()
                     .v_flex()
-                    .children(self.available_style_packs.iter().take(2).map(|preset| {
-                        let pid = preset.id.clone();
-                        let subtitle =
-                            format!("{} · {}", preset.paper.to_uppercase(), preset.margin);
-                        render_quick_action_row(
-                            SharedString::from(format!("home-preset-{pid}")),
-                            IconName::Plus,
-                            preset.label.clone(),
-                            subtitle,
-                            true,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, win, cx| {
-                            this.open_home_style_pack(&pid, lang, win, cx);
-                        }))
+                    .gap_0p5()
+                    .children(recents.into_iter().enumerate().map(|(ix, path)| {
+                        let is_sel = active_proj.as_ref() == Some(&path);
+                        let name = path.file_name().map_or_else(
+                            || path.to_string_lossy().into_owned(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        ListItem::new(("home-proj-opt", ix))
+                            .rounded(cx.theme().radius)
+                            .selected(is_sel)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_home_project(Some(path.clone()), cx);
+                            }))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(Icon::new(IconName::FolderOpen).xsmall())
+                                            .child(name),
+                                    )
+                                    .when(is_sel, |el| {
+                                        el.child(Icon::new(IconName::Check).xsmall())
+                                    }),
+                            )
                     }))
+                    .child(div().my_0p5().h(px(1.0)).bg(cx.theme().border))
                     .child(
-                        render_quick_action_row(
-                            "home-quick-new-project",
-                            IconName::Settings,
-                            new_project_title,
-                            new_project_desc,
-                            true,
-                            cx,
+                        render_project_action_row(
+                            "home-proj-new",
+                            IconName::Plus,
+                            self.t(&LocalizedMessage::new(keys::PROJECT_NEW_TITLE)),
+                            false,
                         )
-                        .on_click(cx.listener(Self::open_new_project_modal)),
+                        .on_click(cx.listener(|this, ev, win, cx| {
+                            this.home_project_picker_open = false;
+                            this.open_new_project_modal(ev, win, cx);
+                        })),
                     )
                     .child(
-                        render_quick_action_row(
-                            "home-quick-open-folder",
+                        render_project_action_row(
+                            "home-proj-open-folder",
                             IconName::FolderOpen,
-                            open_folder_title,
-                            open_folder_desc,
+                            self.t(&LocalizedMessage::new(keys::HOME_QUICK_OPEN_FOLDER)),
                             false,
-                            cx,
                         )
-                        .on_click(cx.listener(Self::prompt_open_folder)),
+                        .on_click(cx.listener(|this, ev, win, cx| {
+                            this.home_project_picker_open = false;
+                            this.prompt_open_folder(ev, win, cx);
+                        })),
+                    )
+                    .child(
+                        render_project_action_row(
+                            "home-proj-none",
+                            IconName::Close,
+                            "No Project",
+                            active_proj.is_none(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_home_project(None, cx);
+                        })),
                     ),
             )
+            .with_priority(2)
+        })
     }
+
+    fn render_home_branch_selector(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.home_selected_project.as_ref()?;
+        if self.home_project_branches.is_empty() {
+            return None;
+        }
+        let current_branch: SharedString = self
+            .home_project_branches
+            .iter()
+            .find(|b| b.is_current)
+            .map_or_else(|| "main".to_owned(), |b| b.name.clone())
+            .into();
+        let branches = self.home_project_branches.clone();
+
+        let popover = self.home_branch_picker_open.then(|| {
+            deferred(
+                div()
+                    .id("home-branch-picker-popover")
+                    .absolute()
+                    .bottom_full()
+                    .left_0()
+                    .mb_1()
+                    .w(px(240.0))
+                    .max_h(px(240.0))
+                    .overflow_y_scrollbar()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
+                    .p_1p5()
+                    .shadow_lg()
+                    .v_flex()
+                    .gap_0p5()
+                    .children(branches.into_iter().enumerate().map(|(ix, branch)| {
+                        let bname = branch.name.clone();
+                        ListItem::new(("home-branch-opt", ix))
+                            .rounded(cx.theme().radius)
+                            .selected(branch.is_current)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.checkout_home_project_branch(&bname, cx);
+                            }))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(branch.name)
+                                    .when(branch.is_current, |el| {
+                                        el.child(Icon::new(IconName::Check).xsmall())
+                                    }),
+                            )
+                    })),
+            )
+            .with_priority(2)
+        });
+
+        Some(
+            div()
+                .relative()
+                .child(
+                    Button::new("home-branch-selector-btn")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::GitBranch)
+                        .label(current_branch)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.home_branch_picker_open = !this.home_branch_picker_open;
+                            this.home_project_picker_open = false;
+                            this.agent_panel.model_picker_open = false;
+                            cx.notify();
+                        })),
+                )
+                .children(popover),
+        )
+    }
+}
+
+fn render_project_action_row(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> ListItem {
+    ListItem::new(id)
+        .rounded(px(6.0))
+        .selected(selected)
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(Icon::new(icon).xsmall())
+                .child(label.into()),
+        )
 }
 
 fn render_agent_kind_icon(kind: &ThreadKind, size_px: f32, cx: &App) -> AnyElement {
@@ -315,57 +505,4 @@ fn render_agent_kind_icon(kind: &ThreadKind, size_px: f32, cx: &App) -> AnyEleme
             .text_color(cx.theme().muted_foreground)
             .into_any_element(),
     }
-}
-
-fn render_quick_action_row(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    title: impl Into<SharedString>,
-    subtitle: impl Into<SharedString>,
-    border_bottom: bool,
-    cx: &App,
-) -> ListItem {
-    ListItem::new(id)
-        .py_2p5()
-        .px_3()
-        .when(border_bottom, |el| {
-            el.border_b_1().border_color(cx.theme().border)
-        })
-        .child(
-            div()
-                .w_full()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(Icon::new(icon).small())
-                        .child(
-                            div()
-                                .v_flex()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(cx.theme().foreground)
-                                        .child(title.into()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(subtitle.into()),
-                                ),
-                        ),
-                )
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .small()
-                        .text_color(cx.theme().muted_foreground),
-                ),
-        )
 }

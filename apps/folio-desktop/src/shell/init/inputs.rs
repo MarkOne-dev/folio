@@ -415,8 +415,13 @@ fn handle_escape_keystroke(
         cx.notify();
         return true;
     }
-    if this.home_agent_picker_open {
+    if this.home_agent_picker_open
+        || this.home_project_picker_open
+        || this.home_branch_picker_open
+    {
         this.home_agent_picker_open = false;
+        this.home_project_picker_open = false;
+        this.home_branch_picker_open = false;
         cx.notify();
         return true;
     }
