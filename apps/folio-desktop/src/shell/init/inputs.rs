@@ -363,7 +363,7 @@ fn handle_shell_keystroke(
         return;
     }
 
-    if this.agent_panel.open
+    if (this.agent_panel.open || this.workspace.is_none())
         && this
             .agent_prompt_input
             .read(cx)
@@ -392,6 +392,15 @@ fn handle_shell_keystroke(
                 return;
             }
         }
+        if this.workspace.is_none()
+            && !this.settings_open
+            && !this.onboarding_open
+            && event.keystroke.key.eq_ignore_ascii_case("enter")
+            && !event.keystroke.modifiers.shift
+        {
+            this.submit_home_prompt(window, cx);
+            return;
+        }
         this.try_paste_clipboard_attachments(&event.keystroke, cx);
     }
 }
@@ -401,6 +410,16 @@ fn handle_escape_keystroke(
     window: &mut Window,
     cx: &mut Context<FolioShell>,
 ) -> bool {
+    if this.home_whats_new_open {
+        this.home_whats_new_open = false;
+        cx.notify();
+        return true;
+    }
+    if this.home_agent_picker_open {
+        this.home_agent_picker_open = false;
+        cx.notify();
+        return true;
+    }
     if this.preview_image_path.is_some() {
         this.preview_image_path = None;
         cx.notify();

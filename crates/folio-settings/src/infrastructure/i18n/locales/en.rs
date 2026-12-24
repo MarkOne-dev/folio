@@ -381,4 +381,33 @@ pub fn english() -> InMemoryCatalog {
             keys::ONBOARDING_OPEN_FOLDER_DESC,
             "Open an existing document folder or Git repository.",
         )
+        .with_message(keys::HOME_NAV_PROJECTS, "Projects")
+        .with_message(keys::HOME_NAV_STYLES, "Styles")
+        .with_message(keys::HOME_NAV_AGENTS, "Agents & Models")
+        .with_message(keys::HOME_NAV_WHATS_NEW, "What's New")
+        .with_message(keys::HOME_NAV_SETTINGS, "Settings")
+        .with_message(keys::HOME_HERO_TITLE, "What are you writing?")
+        .with_message(
+            keys::HOME_HERO_SUBTITLE,
+            "Tell your agent the idea or start from a ready-made format.",
+        )
+        .with_message(
+            keys::HOME_COMPOSER_PLACEHOLDER,
+            "Describe the document you need",
+        )
+        .with_message(keys::HOME_QUICK_OPEN_FOLDER, "Open a folder")
+        .with_message(
+            keys::HOME_QUICK_OPEN_FOLDER_DESC,
+            "Continue a project already on your computer",
+        )
+        .with_message(keys::HOME_QUICK_NEW_PROJECT, "New custom project")
+        .with_message(
+            keys::HOME_QUICK_NEW_PROJECT_DESC,
+            "Choose style pack, language, and chapter structure",
+        )
+        .with_message(
+            keys::HOME_TYPST_INCLUDED,
+            "Folio already includes the Typst engine. No TeX Live, Docker, or Poppler needed.",
+        )
+        .with_message(keys::HOME_PROJECTS_EMPTY, "No recent projects yet")
 }

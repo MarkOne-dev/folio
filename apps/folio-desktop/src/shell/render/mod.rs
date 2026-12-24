@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod home;
 mod new_project_modal;
 impl Render for FolioShell {
     #[expect(clippy::too_many_lines)]
@@ -334,8 +335,11 @@ impl Render for FolioShell {
                 .into_any_element()
         });
 
+        let is_home_mode = self.workspace.is_none() && !self.settings_open && !self.onboarding_open;
         let main_area = if self.onboarding_open {
             self.render_onboarding_wizard(window, cx)
+        } else if is_home_mode {
+            self.render_home_view(window, cx).into_any_element()
         } else {
             center
         };
@@ -404,9 +408,9 @@ impl Render for FolioShell {
             .on_action(cx.listener(|this, _: &crate::keybindings::TogglePreview, win, cx| {
                 this.toggle_preview(&gpui_kit::gpui::ClickEvent::default(), win, cx);
             }))
-            .child(title_bar)
+            .children((!is_home_mode).then_some(title_bar))
             .child(div().flex_1().min_h_0().overflow_hidden().child(main_area))
-            .children((!self.onboarding_open).then_some(status_bar))
+            .children((!self.onboarding_open && !is_home_mode).then_some(status_bar))
             .children(app_menu)
             .children(project_switcher)
             .children(explorer_context_menu)
