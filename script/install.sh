@@ -3,9 +3,9 @@ set -eu
 
 # Universal Linux installer for Folio (Zed-style)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/MarkOne-dev/folio/develop/script/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/folio-IDE/folio-desktop-app/develop/script/install.sh | sh
 
-REPO="${FOLIO_REPO:-MarkOne-dev/folio}"
+REPO="${FOLIO_REPO:-folio-IDE/folio-desktop-app}"
 INSTALL_DIR="${FOLIO_INSTALL_DIR:-$HOME/.local/folio.app}"
 BIN_DIR="${FOLIO_BIN_DIR:-$HOME/.local/bin}"
 APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

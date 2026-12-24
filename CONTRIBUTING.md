@@ -13,7 +13,7 @@ Thank you for your interest in contributing to Folio. This document outlines the
 ### Building and Running Locally
 
 ```sh
-git clone https://github.com/MarkOne-dev/folio.git
+git clone https://github.com/folio-IDE/folio-desktop-app.git
 cd folio
 cargo run -p folio-desktop
 ```

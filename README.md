@@ -7,14 +7,14 @@
   <p><em>A GPU-accelerated desktop IDE for Markdown + Typst technical writing powered by Pandoc — built in Rust with GPUI.</em></p>
 
   <p>
-    <a href="https://github.com/MarkOne-dev/folio/releases/latest">
-      <img src="https://img.shields.io/github/v/release/MarkOne-dev/folio?style=flat-square&color=2563eb&label=release" alt="Latest Release">
+    <a href="https://github.com/folio-IDE/folio-desktop-app/releases/latest">
+      <img src="https://img.shields.io/github/v/release/folio-IDE/folio-desktop-app?style=flat-square&color=2563eb&label=release" alt="Latest Release">
     </a>
-    <a href="https://github.com/MarkOne-dev/folio/actions/workflows/ci.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/MarkOne-dev/folio/ci.yml?branch=develop&style=flat-square&label=CI" alt="CI Status">
+    <a href="https://github.com/folio-IDE/folio-desktop-app/actions/workflows/ci.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/folio-IDE/folio-desktop-app/ci.yml?branch=develop&style=flat-square&label=CI" alt="CI Status">
     </a>
-    <a href="https://github.com/MarkOne-dev/folio/actions/workflows/release.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/MarkOne-dev/folio/release.yml?style=flat-square&label=release%20pipeline" alt="Release Pipeline">
+    <a href="https://github.com/folio-IDE/folio-desktop-app/actions/workflows/release.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/folio-IDE/folio-desktop-app/release.yml?style=flat-square&label=release%20pipeline" alt="Release Pipeline">
     </a>
     <img src="https://img.shields.io/badge/rust-1.85%2B-f97316?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+">
     <a href="#license">
@@ -52,17 +52,17 @@
 
 ## Installation
 
-Pre-built installers for **Linux**, **macOS**, and **Windows** are published automatically on the [GitHub Releases](https://github.com/MarkOne-dev/folio/releases/latest) page.
+Pre-built installers for **Linux**, **macOS**, and **Windows** are published automatically on the [GitHub Releases](https://github.com/folio-IDE/folio-desktop-app/releases/latest) page.
 
 ### Linux
 
 **Universal Installer (Recommended — Zed-style):**
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MarkOne-dev/folio/develop/script/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/folio-IDE/folio-desktop-app/develop/script/install.sh | sh
 ```
 Installs `folio` into `~/.local/folio.app`, links `~/.local/bin/folio`, and registers the `.desktop` entry and application icon.
 
-**Distribution Packages (from [Releases](https://github.com/MarkOne-dev/folio/releases/latest)):**
+**Distribution Packages (from [Releases](https://github.com/folio-IDE/folio-desktop-app/releases/latest)):**
 - **Debian / Ubuntu / Linux Mint:** Download the `.deb` package and install with `sudo apt install ./folio_*.deb`.
 - **Fedora / RHEL / openSUSE:** Download the `.rpm` package and install with `sudo dnf install ./folio-*.rpm`.
 - **Universal Portable:** Download the `.AppImage` (`chmod +x Folio-*.AppImage && ./Folio-*.AppImage`) or `.tar.gz`.
@@ -73,11 +73,11 @@ Installs `folio` into `~/.local/folio.app`, links `~/.local/bin/folio`, and regi
 
 ### macOS
 
-- Download the `.dmg` for **Apple Silicon** (`aarch64`) or **Intel** (`x86_64`) from [Releases](https://github.com/MarkOne-dev/folio/releases/latest), open it, and drag **Folio** into **Applications**.
+- Download the `.dmg` for **Apple Silicon** (`aarch64`) or **Intel** (`x86_64`) from [Releases](https://github.com/folio-IDE/folio-desktop-app/releases/latest), open it, and drag **Folio** into **Applications**.
 
 ### Windows
 
-- Download the **NSIS Setup** (`.exe`) or **Windows Installer** (`.msi`) from [Releases](https://github.com/MarkOne-dev/folio/releases/latest) and run the installer.
+- Download the **NSIS Setup** (`.exe`) or **Windows Installer** (`.msi`) from [Releases](https://github.com/folio-IDE/folio-desktop-app/releases/latest) and run the installer.
 
 ---
 
@@ -98,7 +98,7 @@ Installs `folio` into `~/.local/folio.app`, links `~/.local/bin/folio`, and regi
 ### Run & Test
 
 ```sh
-git clone https://github.com/MarkOne-dev/folio.git
+git clone https://github.com/folio-IDE/folio-desktop-app.git
 cd folio
 
 # Run the desktop application
