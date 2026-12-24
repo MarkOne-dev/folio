@@ -1,5 +1,6 @@
 //! Host OS/distribution detection and native package-manager install recipes for engines.
 
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::process::Command;
 

@@ -272,28 +272,25 @@ fn install_github_release(
 fn decompress_gz(gz_path: &Path, dest: &Path) -> Result<(), DomainError> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let src = gz_path.to_string_lossy().replace('\'', "''");
-        let dst = dest.to_string_lossy().replace('\'', "''");
+        let source_escaped = gz_path.to_string_lossy().replace('\'', "''");
+        let target_escaped = dest.to_string_lossy().replace('\'', "''");
         let script = format!(
-            "$in = [System.IO.File]::OpenRead('{src}'); \
+            "$in = [System.IO.File]::OpenRead('{source_escaped}'); \
              $gz = New-Object System.IO.Compression.GzipStream($in, [System.IO.Compression.CompressionMode]::Decompress); \
-             $out = [System.IO.File]::Create('{dst}'); \
+             $out = [System.IO.File]::Create('{target_escaped}'); \
              $gz.CopyTo($out); $out.Close(); $gz.Close(); $in.Close()"
         );
-        let status = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(DomainError::from)?;
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", &script]);
+        crate::hide_windows_console(&mut cmd);
+        let status = cmd.status().map_err(DomainError::from)?;
         let _ = fs::remove_file(gz_path);
         if !status.success() {
             return Err(DomainError::Infrastructure(
                 "Failed to decompress .gz asset".to_owned(),
             ));
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     {
