@@ -132,7 +132,10 @@ mod tests {
         assert!(items[0].is_folder());
         assert!(items[0].is_expanded());
         assert_eq!(items[0].children.len(), 2);
-        assert_eq!(items[0].children[0].id.as_ref(), "dir:docs/guides");
+        assert_eq!(
+            items[0].children[0].id.as_ref().replace('\\', "/"),
+            "dir:docs/guides"
+        );
         assert!(!items[0].children[0].is_expanded());
         assert_eq!(items[0].children[1].id.as_ref(), "file:docs/index.md");
         assert_eq!(items[1].id.as_ref(), "file:README.md");
