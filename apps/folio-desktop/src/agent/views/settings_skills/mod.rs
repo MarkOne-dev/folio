@@ -42,7 +42,7 @@ pub(super) fn skill_pill(
 impl FolioShell {
     #[expect(clippy::too_many_lines)]
     pub(crate) fn render_skills_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let install_cmd = "npx skills add MarkOne-dev/folio-skills --all -y";
+        let install_cmd = "npx skills add folio-IDE/folio-skills --all -y";
         let installed_skills: Vec<&AgentSkill> = self
             .agent_panel
             .skills
@@ -85,7 +85,7 @@ impl FolioShell {
                             .icon(Icon::new(FolioIcon::SkillsSh).xsmall())
                             .label("skills.sh")
                             .on_click(|_, _, cx| {
-                                cx.open_url("https://www.skills.sh/markone-dev/folio-skills");
+                                cx.open_url("https://www.skills.sh/folio-ide/folio-skills");
                             }),
                     )
                     .child(

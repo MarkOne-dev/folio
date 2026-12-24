@@ -1,4 +1,4 @@
-//! Remote `MarkOne-dev/folio-skills` & `skills.sh` discovery, caching, and installation.
+//! Remote `folio-IDE/folio-skills` & `skills.sh` discovery, caching, and installation.
 
 use super::frontmatter::{extract_frontmatter_description, prepend_external_skill_guardrail};
 use super::{
@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const FOLIO_SKILLS_MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/MarkOne-dev/folio-skills/main/skills-manifest.json";
+    "https://raw.githubusercontent.com/folio-IDE/folio-skills/main/skills-manifest.json";
 const FOLIO_SKILLS_RAW_BASE: &str =
-    "https://raw.githubusercontent.com/MarkOne-dev/folio-skills/main";
+    "https://raw.githubusercontent.com/folio-IDE/folio-skills/main";
 const FOLIO_SKILLS_API_BASE: &str =
-    "https://api.github.com/repos/MarkOne-dev/folio-skills/contents";
+    "https://api.github.com/repos/folio-IDE/folio-skills/contents";
 const SKILLS_SH_SEARCH_API: &str = "https://www.skills.sh/api/search";
 const DESCRIPTION_CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
 
@@ -77,7 +77,7 @@ fn now_epoch_secs_skills() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Fetches the latest `skills-manifest.json` from `MarkOne-dev/folio-skills` and updates local cache.
+/// Fetches the latest `skills-manifest.json` from `folio-IDE/folio-skills` and updates local cache.
 ///
 /// # Errors
 ///
@@ -352,7 +352,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AgentError> {
     Ok(())
 }
 
-/// Downloads a skill (and its `references/`) from `MarkOne-dev/folio-skills` (or local cache)
+/// Downloads a skill (and its `references/`) from `folio-IDE/folio-skills` (or local cache)
 /// into `<workspace>/.agents/skills/<skill_name>/`, and writes `AGENTS.md` if missing.
 ///
 /// # Errors
@@ -431,7 +431,7 @@ pub fn ensure_essential_folio_skills(workspace_root: &Path) -> Vec<String> {
     installed
 }
 
-/// Installs `folio-project-migration` from `MarkOne-dev/folio-skills` (or cache) into the workspace.
+/// Installs `folio-project-migration` from `folio-IDE/folio-skills` (or cache) into the workspace.
 ///
 /// # Errors
 ///

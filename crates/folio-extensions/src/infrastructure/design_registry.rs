@@ -1,7 +1,7 @@
-//! Folio Designs (`MarkOne-dev/folio-designs`) catalog client.
+//! Folio Designs (`folio-IDE/folio-designs`) catalog client.
 //!
 //! Fetches curated Light/Dark document component presets for Typst and LaTeX
-//! from `https://markone-dev.github.io/folio-designs/`, caches the catalog in
+//! from `https://folio-ide.github.io/folio-designs/`, caches the catalog in
 //! `~/.folio/cache/folio_designs_catalog.json`, and downloads `preset.typ` /
 //! `preset.sty` and `preview.png` assets on demand.
 
@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use folio_kernel::DomainError;
 use serde::{Deserialize, Serialize};
 
-/// Public GitHub Pages base URL for `MarkOne-dev/folio-designs`.
-pub const FOLIO_DESIGNS_BASE_URL: &str = "https://markone-dev.github.io/folio-designs";
+/// Public GitHub Pages base URL for `folio-IDE/folio-designs`.
+pub const FOLIO_DESIGNS_BASE_URL: &str = "https://folio-ide.github.io/folio-designs";
 
 /// A single component preset entry from `typst/index.json` or `latex/index.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,7 +141,7 @@ pub fn save_design_catalog(packages: &[DesignLibraryPackage]) {
     }
 }
 
-/// Fetches both `typst/index.json` and `latex/index.json` from `MarkOne-dev/folio-designs`.
+/// Fetches both `typst/index.json` and `latex/index.json` from `folio-IDE/folio-designs`.
 ///
 /// # Errors
 ///
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(parsed[0].apply_fn.as_deref(), Some("apply"));
         assert_eq!(
             parsed[0].preview_url(),
-            "https://markone-dev.github.io/folio-designs/typst/tables/academic-table/preview.png"
+            "https://folio-ide.github.io/folio-designs/typst/tables/academic-table/preview.png"
         );
         assert_eq!(
             parsed[0].import_statement(),

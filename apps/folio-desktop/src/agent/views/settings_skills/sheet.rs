@@ -489,7 +489,7 @@ impl FolioShell {
         let skill_name = skill.name.clone();
         let remove_name = skill.name.clone();
         let adapt_name = skill.name.clone();
-        let web_url = format!("https://skills.sh/markone-dev/folio-skills/{}", skill.name);
+        let web_url = format!("https://skills.sh/folio-ide/folio-skills/{}", skill.name);
         let footer_web_url = web_url.clone();
         let shell_for_rm = shell_entity.clone();
         let shell_for_install = shell_entity.clone();
