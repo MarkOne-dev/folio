@@ -200,6 +200,7 @@ impl FolioShell {
                     .shadow_lg()
                     .v_flex()
                     .gap_0p5()
+                    .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(options.into_iter().enumerate().map(|(ix, opt)| {
                         let active = *active_kind == opt.kind;
@@ -323,6 +324,8 @@ impl FolioShell {
                     .shadow_lg()
                     .v_flex()
                     .gap_0p5()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(recents.into_iter().enumerate().map(|(ix, path)| {
                         let is_sel = active_proj.as_ref() == Some(&path);
                         let name = path.file_name().map_or_else(
@@ -470,6 +473,7 @@ impl FolioShell {
                     .shadow_lg()
                     .v_flex()
                     .gap_0p5()
+                    .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
