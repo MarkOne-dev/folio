@@ -9,6 +9,7 @@ use crate::shell::HomeSection;
 use crate::shell::chrome::render_custom_window_controls;
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_authoring::workspace::{DocumentLanguage, ProjectLayout, StylePreset};
+use folio_vcs::{GitCliProvider, VcsProvider as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::gpui::{ClickEvent, WindowControlArea};
 
@@ -25,6 +26,12 @@ impl FolioShell {
             return;
         }
         if self.workspace.is_some() {
+            self.agent_panel.open = true;
+            self.send_agent_prompt(window, cx);
+            return;
+        }
+        if let Some(selected_root) = self.home_selected_project.clone() {
+            self.load_workspace(&selected_root, window, cx);
             self.agent_panel.open = true;
             self.send_agent_prompt(window, cx);
             return;
@@ -60,6 +67,37 @@ impl FolioShell {
                 cx.notify();
             }
         }
+    }
+
+    pub(crate) fn select_home_project(
+        &mut self,
+        project: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.home_project_branches = project
+            .as_deref()
+            .and_then(|root| GitCliProvider::new().list_branches(root).ok())
+            .unwrap_or_default();
+        self.home_selected_project = project;
+        self.home_project_picker_open = false;
+        self.home_branch_picker_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn checkout_home_project_branch(
+        &mut self,
+        branch_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(root) = self.home_selected_project.as_deref()
+            && GitCliProvider::new().checkout_branch(root, branch_name).is_ok()
+        {
+            self.home_project_branches = GitCliProvider::new()
+                .list_branches(root)
+                .unwrap_or_default();
+        }
+        self.home_branch_picker_open = false;
+        cx.notify();
     }
 
     pub(crate) fn default_document_language(&self) -> DocumentLanguage {
@@ -151,6 +189,7 @@ impl FolioShell {
                 el.child(render_custom_window_controls(window, false, cx))
             });
 
+        let is_compose = self.home_section == HomeSection::Compose;
         let body = match self.home_section {
             HomeSection::Compose => self.render_home_compose(cx).into_any_element(),
             HomeSection::Projects => self.render_home_projects(cx).into_any_element(),
@@ -175,7 +214,19 @@ impl FolioShell {
                         .bg(cx.theme().background)
                         .shadow_sm()
                         .child(window_controls_bar)
-                        .child(
+                        .child(if is_compose {
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .px_8()
+                                .pb_5()
+                                .pt_2()
+                                .v_flex()
+                                .items_center()
+                                .child(body)
+                                .into_any_element()
+                        } else {
                             div()
                                 .flex_1()
                                 .min_h_0()
@@ -185,8 +236,9 @@ impl FolioShell {
                                 .justify_center()
                                 .px_8()
                                 .py_6()
-                                .child(body),
-                        )
+                                .child(body)
+                                .into_any_element()
+                        })
                         .children(self.render_home_whats_new_overlay(cx)),
                 ),
             )
