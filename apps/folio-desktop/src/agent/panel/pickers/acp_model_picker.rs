@@ -23,7 +23,7 @@ use super::super::types::{AgentArgCb, AgentConfigOptionCb};
 use super::model_provider_icon;
 
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(in super::super) fn render_acp_model_picker_popover<V: 'static>(
+pub fn render_acp_model_picker_popover<V: 'static>(
     models: &[AcpModelInfo],
     current_model_id: Option<&str>,
     config_options: &[AcpConfigOption],
