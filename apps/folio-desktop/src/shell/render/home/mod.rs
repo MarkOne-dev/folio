@@ -174,7 +174,6 @@ impl FolioShell {
                         .border_color(cx.theme().border)
                         .bg(cx.theme().background)
                         .shadow_sm()
-                        .overflow_hidden()
                         .child(window_controls_bar)
                         .child(
                             div()
