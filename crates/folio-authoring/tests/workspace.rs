@@ -86,7 +86,10 @@ fn workspace_should_discover_supported_documents_and_skip_ignored_dirs() {
         return;
     };
 
-    let found: Vec<&str> = workspace.entries().map(|e| e.id().as_str()).collect();
+    let found: Vec<String> = workspace
+        .entries()
+        .map(|e| e.id().as_str().replace('\\', "/"))
+        .collect();
     assert_eq!(found, vec!["README.md", "docs/guide.typ"]);
 }
 
