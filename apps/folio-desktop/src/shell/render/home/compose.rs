@@ -1,14 +1,17 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::super::*;
 use crate::agent::panel::{AgentPanelLabels, render_composer_and_meter};
-use crate::icons::{FolioIcon, acp_agent_icon_element};
+use crate::icons::acp_agent_icon_element;
 use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_settings::i18n::locales::keys;
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::Icon;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::gpui::{AnyElement, ElementId};
+use gpui_kit::gpui::{Anchor, AnyElement, ElementId};
 
 impl FolioShell {
     pub(super) fn render_home_compose(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -147,124 +150,95 @@ impl FolioShell {
         }
         .into();
         let active_icon = render_agent_kind_icon(active_kind, 15.0, cx);
-        let floating_menu = self.render_home_agent_floating_menu(active_kind, cx);
+        let options = self.collect_available_agent_options();
+        let active_kind_owned = active_kind.clone();
+        let shell_entity = cx.entity();
 
-        div()
-            .id("home-agent-selector-wrap")
-            .relative()
-            .px_3()
+        let trigger = div()
+            .id("home-agent-selector-trigger")
             .h_flex()
             .items_center()
-            .justify_between()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered && this.home_agent_picker_open {
-                    this.home_agent_picker_open = false;
-                    cx.notify();
-                }
-            }))
+            .gap_1p5()
+            .px_2p5()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary.opacity(0.6))
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().secondary))
+            .child(active_icon)
             .child(
                 div()
-                    .id("home-agent-selector-trigger")
-                    .h_flex()
-                    .items_center()
-                    .gap_1p5()
-                    .px_2p5()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary.opacity(0.6))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().secondary))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if *hovered && !this.home_agent_picker_open {
-                            this.home_agent_picker_open = true;
-                            this.agent_panel.model_picker_open = false;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.home_agent_picker_open = !this.home_agent_picker_open;
-                        this.agent_panel.model_picker_open = false;
-                        cx.notify();
-                    }))
-                    .child(active_icon)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
-                            .child(active_label),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .xsmall()
-                            .text_color(cx.theme().muted_foreground),
-                    ),
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().foreground)
+                    .child(active_label),
             )
-            .children(floating_menu)
-    }
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
 
-    fn render_home_agent_floating_menu(
-        &self,
-        active_kind: &ThreadKind,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        self.home_agent_picker_open.then(|| {
-            let options = self.collect_available_agent_options();
-            div()
-                .id("home-agent-picker-floating")
-                .absolute()
-                .bottom_full()
-                .left_0()
-                .mb_1()
-                .w(px(280.0))
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().popover)
-                .p_1p5()
-                .shadow_lg()
-                .v_flex()
-                .gap_0p5()
-                .children(options.into_iter().enumerate().map(|(ix, opt)| {
-                    let active = *active_kind == opt.kind;
-                    let icon = render_agent_kind_icon(&opt.kind, 15.0, cx);
-                    let kind = opt.kind;
-                    ListItem::new(("home-agent-opt", ix))
-                        .rounded(cx.theme().radius)
-                        .selected(active)
-                        .on_click(cx.listener(move |this, _, win, cx| {
-                            this.start_new_agent_thread_kind(&kind, win, cx);
-                            this.home_agent_picker_open = false;
-                            this.agent_panel.model_picker_open = false;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w_full()
-                                .h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
+        div().px_3().h_flex().items_center().child(
+            HoverCard::new("home-agent-selector-hover")
+                .anchor(Anchor::TopLeft)
+                .open_delay(Duration::from_millis(80))
+                .close_delay(Duration::from_millis(220))
+                .trigger(trigger)
+                .content(move |_, _, cx| {
+                    let opts = &options;
+                    let active_k = &active_kind_owned;
+                    let entity = shell_entity.clone();
+                    div()
+                        .w(px(260.0))
+                        .v_flex()
+                        .gap_0p5()
+                        .children(opts.iter().enumerate().map(|(ix, opt)| {
+                            let active = *active_k == opt.kind;
+                            let icon = render_agent_kind_icon(&opt.kind, 15.0, cx);
+                            let kind = opt.kind.clone();
+                            let ent = entity.clone();
+                            ListItem::new(("home-agent-opt", ix))
+                                .rounded(cx.theme().radius)
+                                .selected(active)
+                                .on_click(move |_, win, app| {
+                                    let k = kind.clone();
+                                    ent.update(app, |this, cx| {
+                                        this.start_new_agent_thread_kind(&k, win, cx);
+                                        this.agent_panel.model_picker_open = false;
+                                        cx.notify();
+                                    });
+                                })
                                 .child(
                                     div()
+                                        .w_full()
                                         .h_flex()
                                         .items_center()
+                                        .justify_between()
                                         .gap_2()
-                                        .child(icon)
-                                        .child(opt.label)
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(opt.badge),
-                                        ),
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(icon)
+                                                .child(opt.label.clone())
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(opt.badge),
+                                                ),
+                                        )
+                                        .when(active, |el| {
+                                            el.child(Icon::new(IconName::Check).xsmall())
+                                        }),
                                 )
-                                .when(active, |el| el.child(Icon::new(IconName::Check).xsmall())),
-                        )
-                }))
-        })
+                        }))
+                }),
+        )
     }
 
     fn render_home_quick_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -331,13 +305,11 @@ impl FolioShell {
 fn render_agent_kind_icon(kind: &ThreadKind, size_px: f32, cx: &App) -> AnyElement {
     match kind {
         ThreadKind::AcpAgent { id, .. } => acp_agent_icon_element(id, size_px, cx),
-        ThreadKind::FolioAgent => gpui_kit::svg()
-            .path(FolioIcon::Gemini.asset_path())
-            .size(px(size_px))
-            .text_color(cx.theme().primary)
-            .flex_shrink_0()
+        ThreadKind::FolioAgent => Icon::new(LucideIcon::Bot)
+            .xsmall()
+            .text_color(cx.theme().muted_foreground)
             .into_any_element(),
-        ThreadKind::ExternalAgent { .. } | ThreadKind::Terminal => Icon::new(IconName::Settings)
+        ThreadKind::ExternalAgent { .. } | ThreadKind::Terminal => Icon::new(LucideIcon::Terminal)
             .xsmall()
             .text_color(cx.theme().muted_foreground)
             .into_any_element(),
