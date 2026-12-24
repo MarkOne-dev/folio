@@ -89,6 +89,8 @@ impl FolioShell {
                     } else if let Some(cancel) = &this.agent_cancel {
                         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
+                } else if this.workspace.is_none() {
+                    this.submit_home_prompt(window, cx);
                 } else {
                     this.send_agent_prompt(window, cx);
                 }
