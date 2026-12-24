@@ -71,7 +71,8 @@ pub(super) fn render_acp_mode_picker_popover<V: 'static>(
 
     let mut box_el = div()
         .id("agent-acp-mode-picker-popover")
-        .w(px(260.0))
+        .min_w(px(240.0))
+        .max_w(px(380.0))
         .max_h(px(260.0))
         .overflow_y_scrollbar()
         .v_flex()
@@ -178,8 +179,8 @@ pub fn render_model_picker_popover<V: 'static>(
 ) -> impl IntoElement {
     let mut pop = div()
         .id("agent-model-picker-popover")
-        .w(px(330.0))
-        .max_w_full()
+        .min_w(px(280.0))
+        .max_w(px(400.0))
         .max_h(px(260.0))
         .overflow_y_scrollbar()
         .v_flex()
