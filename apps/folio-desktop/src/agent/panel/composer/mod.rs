@@ -33,7 +33,7 @@ mod chips;
 use chips::render_composer_chips_row;
 
 #[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::similar_names)]
-pub(super) fn render_composer_and_meter<V: 'static>(
+pub fn render_composer_and_meter<V: 'static>(
     state: &AgentPanelState,
     labels: &AgentPanelLabels,
     prompt_input: &Entity<TextareaState>,
@@ -323,6 +323,11 @@ pub(super) fn render_composer_and_meter<V: 'static>(
 
     let recording_bar = voice_bar::render_voice_recording_bar(state, toggle_voice_rc, cycle_voice_device, discard_voice_recording, cx);
 
+    let has_floating_popover = mention_popover.is_some()
+        || slash_popover.is_some()
+        || mode_picker_popover.is_some()
+        || model_picker_popover.is_some();
+
     let prompt_box = div()
         .w_full()
         .px_3()
@@ -331,10 +336,20 @@ pub(super) fn render_composer_and_meter<V: 'static>(
         .relative()
         .v_flex()
         .gap_1p5()
-        .children(mention_popover)
-        .children(slash_popover)
-        .children(mode_picker_popover)
-        .children(model_picker_popover)
+        .children(has_floating_popover.then(|| {
+            div()
+                .absolute()
+                .bottom_full()
+                .left_3()
+                .right_3()
+                .pb_1()
+                .v_flex()
+                .gap_1p5()
+                .children(mention_popover)
+                .children(slash_popover)
+                .children(mode_picker_popover)
+                .children(model_picker_popover)
+        }))
         .child(
             div()
                 .w_full()

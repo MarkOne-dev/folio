@@ -10,7 +10,7 @@ use crate::shell::chrome::render_custom_window_controls;
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_authoring::workspace::{DocumentLanguage, ProjectLayout, StylePreset};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::gpui::{ClickEvent, PathPromptOptions, WindowControlArea};
+use gpui_kit::gpui::{ClickEvent, WindowControlArea};
 
 pub(super) struct HomeAgentOption {
     pub kind: ThreadKind,
@@ -83,28 +83,6 @@ impl FolioShell {
         self.open_new_project_modal(&ClickEvent::default(), window, cx);
     }
 
-    pub(crate) fn attach_home_file_dialog(cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(SharedString::from("Attach files")),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |shell, cx| {
-                    for path in paths {
-                        if path.is_file() && !shell.agent_panel.attached_files.contains(&path) {
-                            shell.agent_panel.attached_files.push(path);
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     pub(super) fn collect_available_agent_options(&self) -> Vec<HomeAgentOption> {
         let mut options = vec![HomeAgentOption {
             kind: ThreadKind::FolioAgent,
@@ -174,7 +152,7 @@ impl FolioShell {
             });
 
         let body = match self.home_section {
-            HomeSection::Compose => self.render_home_compose(window, cx).into_any_element(),
+            HomeSection::Compose => self.render_home_compose(cx).into_any_element(),
             HomeSection::Projects => self.render_home_projects(cx).into_any_element(),
             HomeSection::Styles => self.render_home_styles(cx).into_any_element(),
             HomeSection::Agents => self.render_home_agents(cx).into_any_element(),
