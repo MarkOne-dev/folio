@@ -241,7 +241,10 @@ impl FolioShell {
                     .bottom_full()
                     .left_0()
                     .mb_1()
-                    .w(px(260.0))
+                    .min_w(px(240.0))
+                    .max_w(px(420.0))
+                    .max_h(px(280.0))
+                    .overflow_y_scrollbar()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
@@ -265,31 +268,13 @@ impl FolioShell {
                                 this.agent_panel.model_picker_open = false;
                                 cx.notify();
                             }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(icon)
-                                            .child(opt.label)
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(opt.badge),
-                                            ),
-                                    )
-                                    .when(active, |el| {
-                                        el.child(Icon::new(IconName::Check).xsmall())
-                                    }),
-                            )
+                            .child(render_popover_check_row(
+                                icon,
+                                opt.label.into(),
+                                Some(opt.badge),
+                                active,
+                                cx,
+                            ))
                     })),
             )
             .with_priority(2)
@@ -365,7 +350,10 @@ impl FolioShell {
                     .bottom_full()
                     .left_0()
                     .mb_1()
-                    .w(px(280.0))
+                    .min_w(px(260.0))
+                    .max_w(px(440.0))
+                    .max_h(px(300.0))
+                    .overflow_y_scrollbar()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
@@ -388,25 +376,13 @@ impl FolioShell {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_home_project(Some(path.clone()), cx);
                             }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(Icon::new(IconName::FolderOpen).xsmall())
-                                            .child(name),
-                                    )
-                                    .when(is_sel, |el| {
-                                        el.child(Icon::new(IconName::Check).xsmall())
-                                    }),
-                            )
+                            .child(render_popover_check_row(
+                                Icon::new(IconName::FolderOpen).xsmall().into_any_element(),
+                                name.into(),
+                                None,
+                                is_sel,
+                                cx,
+                            ))
                     }))
                     .child(div().my_0p5().h(px(1.0)).bg(cx.theme().border))
                     .child(
@@ -512,7 +488,8 @@ impl FolioShell {
                     .bottom_full()
                     .left_0()
                     .mb_1()
-                    .w(px(250.0))
+                    .min_w(px(240.0))
+                    .max_w(px(420.0))
                     .max_h(px(240.0))
                     .overflow_y_scrollbar()
                     .rounded(cx.theme().radius_lg)
@@ -534,8 +511,12 @@ impl FolioShell {
                             .gap_1p5()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(Icon::new(IconName::FolderOpen).xsmall())
-                            .child(project_name),
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child(Icon::new(IconName::FolderOpen).xsmall()),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(project_name)),
                     )
                     .children(branches.into_iter().enumerate().map(|(ix, branch)| {
                         let bname = branch.name.clone();
@@ -545,30 +526,61 @@ impl FolioShell {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.checkout_home_project_branch(&bname, cx);
                             }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(Icon::new(LucideIcon::GitBranch).xsmall())
-                                            .child(branch.name),
-                                    )
-                                    .when(branch.is_current, |el| {
-                                        el.child(Icon::new(IconName::Check).xsmall())
-                                    }),
-                            )
+                            .child(render_popover_check_row(
+                                Icon::new(LucideIcon::GitBranch).xsmall().into_any_element(),
+                                branch.name.into(),
+                                None,
+                                branch.is_current,
+                                cx,
+                            ))
                     })),
             )
             .with_priority(2)
         })
     }
+}
+
+fn render_popover_check_row(
+    icon: AnyElement,
+    label: SharedString,
+    badge: Option<&'static str>,
+    selected: bool,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .w_full()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_shrink_0().child(icon))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when_some(badge, |el, badge_text| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(badge_text),
+                    )
+                }),
+        )
+        .when(selected, |el| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .child(Icon::new(IconName::Check).xsmall()),
+            )
+        })
+        .into_any_element()
 }
 
 fn render_project_action_row(
@@ -582,11 +594,13 @@ fn render_project_action_row(
         .selected(selected)
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .h_flex()
                 .items_center()
                 .gap_2()
-                .child(Icon::new(icon).xsmall())
-                .child(label.into()),
+                .child(div().flex_shrink_0().child(Icon::new(icon).xsmall()))
+                .child(div().flex_1().min_w_0().truncate().child(label.into())),
         )
 }
 
