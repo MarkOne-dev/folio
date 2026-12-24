@@ -498,7 +498,7 @@ pub(crate) fn read_platform_clipboard_attachments() -> Vec<PathBuf> {
         let stdout = String::from_utf8_lossy(&output.stdout);
         for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if line == "IMAGE" && img_path.is_file() {
-                out.push(img_path.clone());
+                out.push(img_path);
                 return out;
             }
             let p = PathBuf::from(line);
