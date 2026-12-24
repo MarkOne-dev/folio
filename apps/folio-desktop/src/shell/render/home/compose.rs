@@ -7,6 +7,7 @@ use folio_agent::infrastructure::provider::AgentProviderKind;
 use folio_agent::infrastructure::threads::ThreadKind;
 use folio_settings::i18n::locales::keys;
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -154,7 +155,7 @@ impl FolioShell {
             .gap_1p5()
             .child(self.render_home_agent_selector(&active_kind, cx))
             .child(self.render_home_project_selector(cx))
-            .children(self.render_home_branch_selector(cx));
+            .child(self.render_home_branch_selector(cx));
 
         div()
             .w_full()
@@ -254,8 +255,7 @@ impl FolioShell {
                 Button::new("home-agent-selector-btn")
                     .ghost()
                     .xsmall()
-                    .label(active_label)
-                    .icon(IconName::ChevronDown)
+                    .label(format!("{active_label} ▾"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.home_agent_picker_open = !this.home_agent_picker_open;
                         this.home_project_picker_open = false;
@@ -289,7 +289,7 @@ impl FolioShell {
                     .ghost()
                     .xsmall()
                     .icon(IconName::FolderOpen)
-                    .label(project_label)
+                    .label(format!("{project_label} ▾"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.home_project_picker_open = !this.home_project_picker_open;
                         this.home_agent_picker_open = false;
@@ -396,20 +396,62 @@ impl FolioShell {
         })
     }
 
-    fn render_home_branch_selector(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.home_selected_project.as_ref()?;
-        if self.home_project_branches.is_empty() {
-            return None;
-        }
-        let current_branch: SharedString = self
-            .home_project_branches
-            .iter()
-            .find(|b| b.is_current)
-            .map_or_else(|| "main".to_owned(), |b| b.name.clone())
+    fn render_home_branch_selector(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let project_name: SharedString = self
+            .home_selected_project
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map_or_else(
+                || "No Project".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            )
             .into();
-        let branches = self.home_project_branches.clone();
+        let has_branches =
+            self.home_selected_project.is_some() && !self.home_project_branches.is_empty();
+        let current_branch: String = if has_branches {
+            self.home_project_branches
+                .iter()
+                .find(|b| b.is_current)
+                .map_or_else(|| "main".to_owned(), |b| b.name.clone())
+        } else {
+            "No branch".to_owned()
+        };
+        let popover = self.render_home_branch_popover(has_branches, project_name, cx);
 
-        let popover = self.home_branch_picker_open.then(|| {
+        div()
+            .relative()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new("home-branch-selector-btn")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::GitBranch)
+                    .label(if has_branches {
+                        format!("{current_branch} ▾")
+                    } else {
+                        current_branch
+                    })
+                    .disabled(!has_branches)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_branch_picker_open = !this.home_branch_picker_open;
+                        this.home_agent_picker_open = false;
+                        this.home_project_picker_open = false;
+                        this.agent_panel.model_picker_open = false;
+                        this.agent_panel.mode_picker_open = false;
+                        cx.notify();
+                    })),
+            )
+            .children(popover)
+    }
+
+    fn render_home_branch_popover(
+        &self,
+        has_branches: bool,
+        project_name: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        (self.home_branch_picker_open && has_branches).then(|| {
+            let branches = self.home_project_branches.clone();
             deferred(
                 div()
                     .id("home-branch-picker-popover")
@@ -417,7 +459,7 @@ impl FolioShell {
                     .bottom_full()
                     .left_0()
                     .mb_1()
-                    .w(px(240.0))
+                    .w(px(250.0))
                     .max_h(px(240.0))
                     .overflow_y_scrollbar()
                     .rounded(cx.theme().radius_lg)
@@ -428,6 +470,19 @@ impl FolioShell {
                     .shadow_lg()
                     .v_flex()
                     .gap_0p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Icon::new(IconName::FolderOpen).xsmall())
+                            .child(project_name),
+                    )
                     .children(branches.into_iter().enumerate().map(|(ix, branch)| {
                         let bname = branch.name.clone();
                         ListItem::new(("home-branch-opt", ix))
@@ -443,7 +498,14 @@ impl FolioShell {
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
-                                    .child(branch.name)
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(Icon::new(LucideIcon::GitBranch).xsmall())
+                                            .child(branch.name),
+                                    )
                                     .when(branch.is_current, |el| {
                                         el.child(Icon::new(IconName::Check).xsmall())
                                     }),
@@ -451,29 +513,7 @@ impl FolioShell {
                     })),
             )
             .with_priority(2)
-        });
-
-        Some(
-            div()
-                .relative()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Button::new("home-branch-selector-btn")
-                        .ghost()
-                        .xsmall()
-                        .icon(LucideIcon::GitBranch)
-                        .label(current_branch)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.home_branch_picker_open = !this.home_branch_picker_open;
-                            this.home_agent_picker_open = false;
-                            this.home_project_picker_open = false;
-                            this.agent_panel.model_picker_open = false;
-                            this.agent_panel.mode_picker_open = false;
-                            cx.notify();
-                        })),
-                )
-                .children(popover),
-        )
+        })
     }
 }
 
