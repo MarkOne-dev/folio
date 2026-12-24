@@ -351,9 +351,9 @@ impl FolioShell {
             let is_expanded = self.expanded_skill_id.as_deref() == Some(detail_key.as_str());
             let detail_skill_name = skill.name.clone();
             let folio_skills_url =
-                format!("https://skills.sh/markone-dev/folio-skills/{}", skill.name);
+                format!("https://skills.sh/folio-ide/folio-skills/{}", skill.name);
             let tooltip_path = skill.path.as_ref().map_or_else(
-                || "MarkOne-dev/folio-skills · View on skills.sh".to_owned(),
+                || "folio-IDE/folio-skills · View on skills.sh".to_owned(),
                 |p| p.display().to_string(),
             );
 

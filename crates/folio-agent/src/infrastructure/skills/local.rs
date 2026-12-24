@@ -70,7 +70,7 @@ pub fn load_workspace_instructions(workspace_root: &Path) -> Option<String> {
     None
 }
 
-/// Discovers Agent Skills from cached `MarkOne-dev/folio-skills` catalog, global `~/.agents/skills`,
+/// Discovers Agent Skills from cached `folio-IDE/folio-skills` catalog, global `~/.agents/skills`,
 /// and workspace `.agents/skills` / `.folio/skills`.
 #[must_use]
 pub fn discover_skills(workspace_root: &Path) -> Vec<AgentSkill> {

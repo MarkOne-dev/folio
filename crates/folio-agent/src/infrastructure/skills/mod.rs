@@ -1,5 +1,5 @@
 //! Open-standard workspace instructions (`AGENTS.md`) and Agent Skills (`.agents/skills/`),
-//! backed by `MarkOne-dev/folio-skills` and the public `skills.sh` directory.
+//! backed by `folio-IDE/folio-skills` and the public `skills.sh` directory.
 
 mod frontmatter;
 mod local;
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Official Folio skills repository slug on GitHub / `skills.sh`.
-pub const FOLIO_SKILLS_REPO: &str = "MarkOne-dev/folio-skills";
+pub const FOLIO_SKILLS_REPO: &str = "folio-IDE/folio-skills";
 
 /// Essential official skills auto-provisioned into Folio workspaces when available.
 pub const ESSENTIAL_FOLIO_SKILLS: &[&str] = &[
@@ -53,7 +53,7 @@ pub enum SkillOrigin {
     Workspace,
     /// Installed globally in `~/.agents/skills`.
     Global,
-    /// Listed in the cached remote `MarkOne-dev/folio-skills` catalog (installed on demand).
+    /// Listed in the cached remote `folio-IDE/folio-skills` catalog (installed on demand).
     RemoteCatalog,
 }
 
@@ -76,11 +76,11 @@ pub struct RemoteSkillEntry {
     pub name: String,
     /// Short description for discovery & UI.
     pub description: String,
-    /// Relative path inside `MarkOne-dev/folio-skills` (e.g., `skills/folio-project-migration/SKILL.md`).
+    /// Relative path inside `folio-IDE/folio-skills` (e.g., `skills/folio-project-migration/SKILL.md`).
     pub path: String,
 }
 
-/// Top-level `skills-manifest.json` served from `MarkOne-dev/folio-skills`.
+/// Top-level `skills-manifest.json` served from `folio-IDE/folio-skills`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSkillManifest {
     /// Schema version.
