@@ -12,6 +12,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Styled as _, div, px,
@@ -42,6 +43,7 @@ pub fn render_composer_and_meter<V: 'static>(
     active_model: &str,
     configured_providers: &[AgentProviderKind],
     active_thread: Option<&AgentThread>,
+    submenu_on_right: bool,
     toggle_skill_rc: &Rc<AgentArgCb<String>>,
     attach_file_rc: &Rc<AgentArgCb<PathBuf>>,
     remove_file_rc: &Rc<AgentArgCb<usize>>,
@@ -131,6 +133,7 @@ pub fn render_composer_and_meter<V: 'static>(
                 state.acp_quota_loading,
                 state.hovered_acp_model_id.as_deref(),
                 state.hovered_usage,
+                submenu_on_right,
                 select_acp_model_rc,
                 set_acp_cfg_rc,
                 hover_acp_model_rc,
@@ -323,8 +326,8 @@ pub fn render_composer_and_meter<V: 'static>(
 
     let recording_bar = voice_bar::render_voice_recording_bar(state, toggle_voice_rc, cycle_voice_device, discard_voice_recording, cx);
 
-    let has_floating_popover = mention_popover.is_some()
-        || slash_popover.is_some()
+    let is_wide_popover = mention_popover.is_some() || slash_popover.is_some();
+    let has_floating_popover = is_wide_popover
         || mode_picker_popover.is_some()
         || model_picker_popover.is_some();
 
@@ -342,7 +345,7 @@ pub fn render_composer_and_meter<V: 'static>(
                     .absolute()
                     .bottom_full()
                     .left_3()
-                    .right_3()
+                    .when(is_wide_popover, gpui_kit::Styled::right_3)
                     .pb_1()
                     .v_flex()
                     .gap_1p5()

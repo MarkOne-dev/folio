@@ -93,6 +93,7 @@ impl FolioShell {
             &active_model,
             &configured_providers,
             active_thread,
+            true,
             &Rc::new(callbacks.toggle_skill),
             &Rc::new(callbacks.attach_file),
             &Rc::new(callbacks.remove_attached_file),

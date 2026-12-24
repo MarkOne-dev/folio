@@ -178,7 +178,8 @@ pub fn render_model_picker_popover<V: 'static>(
 ) -> impl IntoElement {
     let mut pop = div()
         .id("agent-model-picker-popover")
-        .w_full()
+        .w(px(330.0))
+        .max_w_full()
         .max_h(px(260.0))
         .overflow_y_scrollbar()
         .v_flex()

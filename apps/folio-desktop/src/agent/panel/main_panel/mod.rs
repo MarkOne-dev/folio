@@ -418,6 +418,7 @@ pub fn render_agent_panel<V: 'static>(
         active_model,
         configured_providers,
         active_thread,
+        false,
         &toggle_skill_rc,
         &attach_file_rc,
         &remove_file_rc,
