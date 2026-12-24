@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, div, px,
+    IntoElement, MouseButton, ParentElement as _, Styled as _, div, px,
 };
 
 use super::pickers::{
@@ -349,6 +349,7 @@ pub fn render_composer_and_meter<V: 'static>(
                     .pb_1()
                     .v_flex()
                     .gap_1p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(mention_popover)
                     .children(slash_popover)
                     .children(mode_picker_popover)
@@ -366,6 +367,7 @@ pub fn render_composer_and_meter<V: 'static>(
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().background)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(has_chips.then_some(chips_row))
                 .children(recording_bar)
                 .child(
