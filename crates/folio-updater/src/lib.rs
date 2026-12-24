@@ -12,7 +12,7 @@ pub use release::{
 };
 
 /// Repository slug used to query GitHub Releases.
-pub const REPO_SLUG: &str = "MarkOne-dev/folio";
+pub const REPO_SLUG: &str = "folio-IDE/folio-desktop-app";
 
 /// Errors returned while checking, verifying, or applying an application update.
 #[derive(Debug, Error)]

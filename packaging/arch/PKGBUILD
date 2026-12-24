@@ -1,16 +1,16 @@
-# Maintainer: MarkOne-dev <https://github.com/MarkOne-dev/folio>
+# Maintainer: folio-IDE <https://github.com/folio-IDE/folio-desktop-app>
 pkgname=folio-bin
 pkgver=0.2.2
 pkgrel=1
 pkgdesc="High-performance desktop IDE for Typst, Pandoc Markdown, and Docs-as-Code workflows"
 arch=('x86_64' 'aarch64')
-url="https://github.com/MarkOne-dev/folio"
+url="https://github.com/folio-IDE/folio-desktop-app"
 license=('MIT' 'Apache-2.0')
 depends=('wayland' 'libxkbcommon' 'vulkan-icd-loader' 'openssl' 'alsa-lib' 'fontconfig')
 provides=('folio')
 conflicts=('folio')
-source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::https://github.com/MarkOne-dev/folio/releases/download/v${pkgver}/folio-linux-x86_64.tar.gz")
-source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::https://github.com/MarkOne-dev/folio/releases/download/v${pkgver}/folio-linux-aarch64.tar.gz")
+source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::https://github.com/folio-IDE/folio-desktop-app/releases/download/v${pkgver}/folio-linux-x86_64.tar.gz")
+source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::https://github.com/folio-IDE/folio-desktop-app/releases/download/v${pkgver}/folio-linux-aarch64.tar.gz")
 sha256sums_x86_64=('SKIP')
 sha256sums_aarch64=('SKIP')
 

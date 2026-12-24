@@ -12,7 +12,7 @@ If you discover a security vulnerability in Folio, please report it responsibly 
 
 Instead, please report it privately using GitHub Security Advisories:
 
-- https://github.com/MarkOne-dev/folio/security/advisories/new
+- https://github.com/folio-IDE/folio-desktop-app/security/advisories/new
 
 Please include as much detail as possible to help reproduce and assess the issue:
 

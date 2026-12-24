@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "High-performance desktop IDE for Markdown + Typst technical writing via Pandoc"
-repository = "https://github.com/MarkOne-dev/folio"
+repository = "https://github.com/folio-IDE/folio-desktop-app"
 
 [package.metadata.packager]
 product_name = "Folio"
