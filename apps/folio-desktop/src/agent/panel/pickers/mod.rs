@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::types::{AgentArgCb, AgentConfigOptionCb, AgentModelSelectCb, AgentClickCb};
 
 mod acp_model_picker;
-pub(super) use acp_model_picker::render_acp_model_picker_popover;
+pub use acp_model_picker::render_acp_model_picker_popover;
 
 #[expect(clippy::too_many_lines)]
 pub(super) fn render_acp_mode_picker_popover<V: 'static>(
@@ -167,7 +167,7 @@ pub(super) fn render_acp_mode_picker_popover<V: 'static>(
     box_el
 }
 
-pub(super) fn render_model_picker_popover<V: 'static>(
+pub fn render_model_picker_popover<V: 'static>(
     active_provider: AgentProviderKind,
     active_model: &str,
     configured_providers: &[AgentProviderKind],

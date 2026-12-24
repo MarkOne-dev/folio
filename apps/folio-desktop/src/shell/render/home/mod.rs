@@ -1,0 +1,263 @@
+mod compose;
+mod sections;
+mod sidebar;
+
+use std::path::Path;
+
+use super::*;
+use crate::shell::HomeSection;
+use crate::shell::chrome::render_custom_window_controls;
+use folio_agent::infrastructure::threads::ThreadKind;
+use folio_authoring::workspace::{DocumentLanguage, ProjectLayout, StylePreset};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::gpui::{ClickEvent, PathPromptOptions, WindowControlArea};
+
+pub(super) struct HomeAgentOption {
+    pub kind: ThreadKind,
+    pub label: String,
+    pub badge: &'static str,
+}
+
+impl FolioShell {
+    pub(crate) fn submit_home_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt_text = self.agent_prompt_input.read(cx).value().trim().to_owned();
+        if prompt_text.is_empty() && self.agent_panel.attached_files.is_empty() {
+            return;
+        }
+        if self.workspace.is_some() {
+            self.agent_panel.open = true;
+            self.send_agent_prompt(window, cx);
+            return;
+        }
+
+        let slug = slugify_prompt_project(&prompt_text);
+        let base_dir = self.new_project_parent_dir.clone();
+        let project_name = unique_project_dir_name(&base_dir, &slug);
+        let preset = self.available_style_packs.first().cloned().unwrap_or_else(|| StylePreset {
+            id: "default".to_owned(),
+            label: "Default".to_owned(),
+            style_typ_source: None,
+            paper: "a4".to_owned(),
+            margin: "normal".to_owned(),
+        });
+
+        match folio_authoring::workspace::scaffold_preset_project(
+            &base_dir,
+            &project_name,
+            &preset,
+            self.default_document_language(),
+            ProjectLayout::Academic,
+            true,
+        ) {
+            Ok(result) => {
+                self.load_workspace(&result.root, window, cx);
+                self.open_document_path(&result.entry_file, window, cx);
+                self.agent_panel.open = true;
+                self.send_agent_prompt(window, cx);
+            }
+            Err(err) => {
+                self.status_error = Some(err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn default_document_language(&self) -> DocumentLanguage {
+        if self.locale == UiLocale::Spanish {
+            DocumentLanguage::Es
+        } else {
+            DocumentLanguage::En
+        }
+    }
+
+    pub(crate) fn open_home_style_pack(
+        &mut self,
+        preset_id: &str,
+        language: DocumentLanguage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        "hybrid".clone_into(&mut self.new_project_template_id);
+        preset_id.clone_into(&mut self.new_project_preset_id);
+        self.new_project_language = language;
+        self.open_new_project_modal(&ClickEvent::default(), window, cx);
+    }
+
+    pub(crate) fn attach_home_file_dialog(cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Attach files")),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |shell, cx| {
+                    for path in paths {
+                        if path.is_file() && !shell.agent_panel.attached_files.contains(&path) {
+                            shell.agent_panel.attached_files.push(path);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn collect_available_agent_options(&self) -> Vec<HomeAgentOption> {
+        let mut options = vec![HomeAgentOption {
+            kind: ThreadKind::FolioAgent,
+            label: "Folio AI".to_owned(),
+            badge: "Built-in",
+        }];
+        for agent in &self.agent_panel.acp_registry {
+            if folio_extensions::infrastructure::acp_registry::resolve_installed_acp_command(
+                agent,
+            )
+            .is_some()
+            {
+                options.push(HomeAgentOption {
+                    kind: ThreadKind::AcpAgent {
+                        id: agent.id.clone(),
+                        name: agent.name.clone(),
+                    },
+                    label: agent.name.clone(),
+                    badge: "ACP",
+                });
+            }
+        }
+        for cli in &self.agent_panel.external_agents {
+            if cli.installed {
+                options.push(HomeAgentOption {
+                    kind: ThreadKind::ExternalAgent {
+                        command: cli.command.clone(),
+                        name: cli.name.clone(),
+                    },
+                    label: cli.name.clone(),
+                    badge: "CLI",
+                });
+            }
+        }
+        options
+    }
+
+    pub(crate) fn render_home_view(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sidebar = self.render_home_sidebar(cx);
+        let window_controls_bar = div()
+            .w_full()
+            .h(px(38.0))
+            .px_3()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .window_control_area(WindowControlArea::Drag)
+            .child(div().when(self.home_section != HomeSection::Compose, |el| {
+                el.child(
+                    Button::new("home-back-compose")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ChevronRight)
+                        .label("Inicio")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.home_section = HomeSection::Compose;
+                            cx.notify();
+                        })),
+                )
+            }))
+            .when(!cfg!(target_os = "macos"), |el| {
+                el.child(render_custom_window_controls(window, false, cx))
+            });
+
+        let body = match self.home_section {
+            HomeSection::Compose => self.render_home_compose(window, cx).into_any_element(),
+            HomeSection::Projects => self.render_home_projects(cx).into_any_element(),
+            HomeSection::Styles => self.render_home_styles(cx).into_any_element(),
+            HomeSection::Agents => self.render_home_agents(cx).into_any_element(),
+        };
+
+        div()
+            .size_full()
+            .h_flex()
+            .bg(cx.theme().sidebar)
+            .child(sidebar)
+            .child(
+                div().flex_1().h_full().p_2().child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .v_flex()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .shadow_sm()
+                        .overflow_hidden()
+                        .child(window_controls_bar)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .px_8()
+                                .py_6()
+                                .child(body),
+                        )
+                        .children(self.render_home_whats_new_overlay(cx)),
+                ),
+            )
+    }
+}
+
+fn slugify_prompt_project(prompt: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in prompt.chars().take(48) {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 28 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        format!(
+            "folio-doc-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        )
+    } else {
+        trimmed
+    }
+}
+
+fn unique_project_dir_name(base_dir: &Path, slug: &str) -> String {
+    if !base_dir.join(slug).exists() {
+        return slug.to_owned();
+    }
+    for idx in 2..=99 {
+        let candidate = format!("{slug}-{idx}");
+        if !base_dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!(
+        "{slug}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    )
+}
