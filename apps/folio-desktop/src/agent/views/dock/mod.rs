@@ -29,7 +29,25 @@ use gpui_kit::prelude::FluentBuilder as _;
 use std::path::PathBuf;
 
 impl FolioShell {
-    #[expect(clippy::too_many_lines)]
+    pub(crate) fn sync_agent_scroller(&mut self, cx: &mut Context<Self>) {
+        let (thread_id, row_count, tail_sig) = agent_feed_sync_signature(&self.agent_panel);
+        let (prev_thread_id, prev_count, prev_tail_sig) = &self.agent_scroller_sync;
+        if &thread_id != prev_thread_id || row_count < *prev_count {
+            self.agent_scroller
+                .update(cx, |scroller, cx| scroller.reset(row_count, cx));
+        } else if row_count > *prev_count {
+            let delta = row_count - *prev_count;
+            self.agent_scroller.update(cx, |scroller, cx| {
+                scroller.append(delta, cx);
+            });
+        } else if row_count > 0 && tail_sig != *prev_tail_sig {
+            self.agent_scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(row_count - 1..row_count, cx);
+            });
+        }
+        self.agent_scroller_sync = (thread_id, row_count, tail_sig);
+    }
+
     pub(crate) fn render_agent_dock(
         &mut self,
         window: &mut Window,
@@ -74,6 +92,7 @@ impl FolioShell {
             None
         };
 
+        self.sync_agent_scroller(cx);
         let active_ws = self
             .workspace
             .as_ref()
@@ -86,23 +105,6 @@ impl FolioShell {
             self.config.agent.model.clone()
         };
         let configured_providers = self.configured_agent_providers();
-        let (thread_id, row_count, tail_sig) = agent_feed_sync_signature(&self.agent_panel);
-        let (prev_thread_id, prev_count, prev_tail_sig) = &self.agent_scroller_sync;
-        if &thread_id != prev_thread_id || row_count < *prev_count {
-            self.agent_scroller
-                .update(cx, |scroller, cx| scroller.reset(row_count, cx));
-        } else if row_count > *prev_count {
-            let delta = row_count - *prev_count;
-            self.agent_scroller
-                .update(cx, |scroller, cx| {
-                    scroller.append(delta, cx);
-                });
-        } else if row_count > 0 && tail_sig != *prev_tail_sig {
-            self.agent_scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(row_count - 1..row_count, cx);
-            });
-        }
-        self.agent_scroller_sync = (thread_id, row_count, tail_sig);
 
         let callbacks = Self::build_agent_panel_callbacks(cx);
         let suggestion_bar = self

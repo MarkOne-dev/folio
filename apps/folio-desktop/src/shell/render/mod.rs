@@ -335,7 +335,10 @@ impl Render for FolioShell {
                 .into_any_element()
         });
 
-        let is_home_mode = self.workspace.is_none() && !self.settings_open && !self.onboarding_open;
+        let is_home_mode =
+            (!self.editor_workspace_mode || self.workspace.is_none())
+                && !self.settings_open
+                && !self.onboarding_open;
         let main_area = if self.onboarding_open {
             self.render_onboarding_wizard(window, cx)
         } else if is_home_mode {

@@ -266,6 +266,7 @@ impl FolioShell {
             app_menu_open: false,
             project_switcher_open: false,
             settings_open: false,
+            editor_workspace_mode: false,
             home_section: crate::shell::HomeSection::Compose,
             home_agent_picker_open: false,
             home_project_picker_open: false,

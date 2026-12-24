@@ -61,8 +61,10 @@ impl FolioShell {
                     .px_3()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .on_click(cx.listener(move |this, _, win, cx| {
-                        this.load_workspace(&path, win, cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_home_project(Some(path.clone()), cx);
+                        this.home_section = HomeSection::Compose;
+                        cx.notify();
                     }))
                     .child(render_section_row(name, full, false, cx))
             }));
